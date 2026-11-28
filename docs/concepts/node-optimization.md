@@ -37,14 +37,22 @@ the tools below.
 
 ## What k8s-sustain reads of the nodes
 
-k8s-sustain reads Nodes for one thing: the capacity of the largest `Ready`,
-schedulable node, so that a recommendation never asks for more than any node
-can hold (see [Node fit](recommendation-pipeline.md#node-fit)). It needs only
-`get`/`list`/`watch` on `nodes` for that. It still does not manage nodes: it
-never creates, resizes, cordons, drains or deletes one, and it does not choose
-instance types or node pools. A cluster whose large nodes are provisioned on
-demand is not sized down to the small nodes present at a given moment either:
-the fit never lowers a request below the usage it observed.
+k8s-sustain reads Nodes for two things. The first is the capacity of the
+largest `Ready`, schedulable node, so that a recommendation never asks for more
+than any node can hold (see [Node fit](recommendation-pipeline.md#node-fit)).
+The second is each node's size, its CPU cores and its memory to the nearest
+GiB: a DaemonSet's pod stays on one node for life, so a DaemonSet gets one
+recommendation per node size, computed from its pods on nodes of that size and
+fitted to them (see
+[DaemonSets and node sizes](recommendation-pipeline.md#variants)).
+
+It needs only `get`/`list`/`watch` on `nodes` for that. It still does not
+manage nodes: it never creates, resizes, cordons, drains or deletes one, and it
+does not choose instance types or node pools. A node's size is read, never
+chosen. A cluster whose large nodes are provisioned on demand is not sized down
+to the small nodes present at a given moment either: the fit never lowers a
+request below the usage it observed, and a node size that has scaled to zero
+keeps its recommendation for the retention window.
 
 ## Recommended node autoscalers
 

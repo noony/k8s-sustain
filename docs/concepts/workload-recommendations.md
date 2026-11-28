@@ -20,7 +20,7 @@ The object's name is `<lowercase-kind>-<workload-name>` in the workload's namesp
 | --- | --- | --- |
 | **Request** (webhook) | A pod is admitted for an identity with no object, or one the controller keeps no live view of | Creates an empty-status [stub](#cold-start-stub-recommendations) carrying the pod's containers in `status.observedResources`; refreshes that snapshot for a departed identity. Never touches a Recommendation |
 | **Ensure** (controller, claim) | Every reconcile, for each live identity the Policy governs | Creates the object or adopts it (`spec.policy` and the `k8s.sustain.io/policy` label become the governing Policy's), replaces `status.observedResources` with the members' containers when it differs, clears `status.departed` and restamps `status.servableUntil` for a live identity |
-| **Record** (controller, computation) | Every reconcile, once per identity on the work-list, and for each Conflicted identity the Policy is party to | One status write with the pass's decision: `status.outcome`, `status.departed`, for `Computed` the Recommendation, its `trace`, `observedAt` and `computedBy`, and [`servableUntil`](#how-long-a-recommendation-is-served). An unchanged decision costs no write |
+| **Record** (controller, computation) | Every reconcile, once per identity on the work-list, and for each Conflicted identity the Policy is party to | One status write with the pass's decision: `status.outcome`, `status.departed`, for `Computed` the Recommendation, its `trace`, `observedAt` and `computedBy`, a DaemonSet's [`variants`](#schema), and [`servableUntil`](#how-long-a-recommendation-is-served). An unchanged decision costs no write |
 
 Record is the only writer of the Recommendation and the only one that marks an identity departed, so a departed identity whose samples are still in its query window costs at most one status write per 10 minutes, the interval after which an unchanged Recommendation is rewritten only to refresh `observedAt`, and with it `servableUntil`. That keeps a stable workload's Recommendation served while etcd writes scale with change rather than workload count.
 
@@ -168,6 +168,27 @@ status:
           value: 200Mi
         - stage: guard              # ...raised to the request it fell below
           value: 264Mi
+  variants:                         # a DaemonSet only: one Recommendation per node size
+    8c-31Gi:                        # <cores>c-<GiB>Gi of the nodes' capacity
+      since: 2026-04-28T09:12:00Z   # when the DaemonSet first had data for the size
+      lastSeen: 2026-05-01T12:30:00Z # when the cluster last had a node of the size
+      containers:                   # as status.containers, from the pods on these nodes
+        agent:
+          cpuRequest: 60m
+          memoryRequest: 96Mi
+      trace:                        # as status.trace, for these values
+        agent:
+          cpu:
+            request:
+            - stage: percentile     # the busiest pod on nodes of this size
+              value: 59500u
+            - stage: headroom
+              value: 60m
+            - stage: clamp
+              value: 60m
+    64c-252Gi:                      # first seen under 10 minutes ago: no values yet
+      since: 2026-05-01T12:28:00Z
+      lastSeen: 2026-05-01T12:30:00Z
   observedResources:                # what the workload actually ran with
     app:
       cpuRequest: "1"
@@ -185,6 +206,8 @@ status:
 `computedBy` is written with every `Computed` outcome and kept by every other one, like `containers`. It differs from `spec.policy` only after another Policy adopted the identity and before that Policy computed a Recommendation of its own; the webhook then withholds `containers` from every pod (see [above](#a-recommendation-is-served-only-to-its-policy)).
 
 `trace` is the record of how each container's values were derived: per resource, the list of [stages](recommendation-pipeline.md#stages) that ran on the request, in order, then those that ran on the limit (the strategy, any limit-side signal, the LimitRange bound, the guard). Each entry has a `stage` name, its `value` (or `removed: true` for a stripped limit; neither on a limit stage means the container has no limit) and the stage's own `facts`; the [Trace](recommendation-pipeline.md#trace) section lists them. A stage that did not run is absent: `oomFloor` without a recent OOM kill, `coordination` without autoscaler coordination, `percentile` for memory anchored on an OOM kill alone, `nodeFit` when the pod already fits the largest node, `limitRange` when the namespace's LimitRanges moved nothing, `integerCPU` unless the Policy keeps integer CPU and the request of a container declaring it was not an integer, `guard` when the limit was not below the request; a resource whose request is kept has no trace. `percentile` is stored at full precision (nanocores, bytes). The `oomFloor` stage's `determined` fact says the floor set the final request: it beat the percentile and no clamp, before or after coordination, node fit or LimitRange replaced it. The trace is written together with `containers`; a pass whose values are unchanged but whose trace moved (a percentile that rounds to the same request) writes nothing, so the trace can lag the latest samples by up to the 10-minute refresh.
+
+`variants` holds, for a DaemonSet whose Policy [sizes it per node size](recommendation-pipeline.md#variants), one entry per node size the DaemonSet has had data for; no other identity has any. `containers` and `trace` above stay the Recommendation over all its nodes, which is what its pods are injected and resized with. An entry's `since` is when the DaemonSet first had data for the size and never moves: until the size is as old as the minimum workload age, 10 minutes, the entry holds no `containers`, unless an OOM kill on a node of that size excuses it. `lastSeen` is when the cluster last had a node of the size, rewritten at most every 10 minutes; the entry is removed once that is longer ago than `--recommendation-retention`, and created only while the cluster has a node of the size. An entry's `containers` are written by a `Computed` outcome only, with their `trace`, and are `computedBy`'s like the rest: after another Policy adopts the identity and computes, an entry it did not compute holds none. A trace moving alone, or `lastSeen` under 10 minutes old, costs no write. `outcome`, `observedAt` and `servableUntil` are the object's, not an entry's. A Policy set to `daemonSetSizing: AllNodes` removes them all at its next pass.
 
 `observedResources` is written by the controller's claim from the union of the identity's governed members' containers (or by the webhook from the admitted pod, for an identity the controller sees no live member of). It keeps current-vs-recommended visible on the dashboard after the workload is gone, and supplies the container list for identities with no workload object.
 

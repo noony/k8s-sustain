@@ -11,7 +11,7 @@ The project is pre-1.0 and under active development. The earliest tags predate s
 The chart creates two ServiceAccounts, each bound to a ClusterRole (`charts/k8s-sustain/templates/rbac.yaml`):
 
 - **`<fullname>`**, shared by the controller and the webhook.
-- **`<fullname>-dashboard`**, for the dashboard (only when `dashboard.enabled`), with a strictly narrower role: `get`/`list`/`watch` only, no pod patch, resize or eviction, and no writes to any k8s-sustain resource. It reads `nodes` and `limitranges` as the controller does, so a Simulation is fitted to the largest node and kept within its namespace's LimitRanges as a Recommendation is.
+- **`<fullname>-dashboard`**, for the dashboard (only when `dashboard.enabled`), with a strictly narrower role: `get`/`list`/`watch` only, no pod patch, resize or eviction, and no writes to any k8s-sustain resource. It reads `nodes` and `limitranges` as the controller does, so a Simulation is fitted to the largest node, assembled per node size for a DaemonSet, and kept within its namespace's LimitRanges as a Recommendation is.
 
 The controller/webhook ClusterRole grants:
 
@@ -26,7 +26,7 @@ The controller/webhook ClusterRole grants:
 | `pods/eviction` | create | PDB-respecting eviction |
 | Deployments, StatefulSets, DaemonSets, ReplicaSets, Jobs, CronJobs, Argo Rollouts, Namespaces | get, list, watch | discovery and owner resolution — workload specs are never written |
 | HPAs, KEDA `ScaledObject`s | get, list, watch | [autoscaler coordination](concepts/autoscaler-coordination.md) |
-| `nodes` | get, list, watch | the capacity of the largest node, which requests are [fitted](concepts/recommendation-pipeline.md#node-fit) to — nodes are never written |
+| `nodes` | get, list, watch | the capacity of the largest node, which requests are [fitted](concepts/recommendation-pipeline.md#node-fit) to, and each node's size, which a DaemonSet's [variants](concepts/recommendation-pipeline.md#variants) are computed and fitted per — nodes are never written |
 | `limitranges` | get, list, watch | what a namespace's LimitRanges ask of its containers, which a Recommendation is [kept within](concepts/recommendation-pipeline.md#limitranges) — LimitRanges are never written |
 | `leases` | full | leader election |
 | `events` (core and `events.k8s.io`) | create, patch | reconcile and resize events |

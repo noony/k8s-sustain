@@ -28,6 +28,10 @@ An identity whose members are governed by different Policies. No Policy governs 
 **Too young**:
 An identity younger than its Policy's minimum age, which gets no Recommendation yet.
 
+**Node size**:
+A node's CPU cores and its memory rounded to the GiB. Nodes of one size are treated alike.
+_Avoid_: instance type, node pool, node group
+
 ### Recommendations
 
 **Policy**:
@@ -38,8 +42,12 @@ The stored record of one identity's Recommendation, the Policy that computed it,
 _Avoid_: cache entry, wlrec (outside kubectl)
 
 **Recommendation**:
-The requests and limits an identity's pods should run, as held in its WorkloadRecommendation. It fits the largest node of the cluster, never below what its signals read. It satisfies the LimitRanges of its namespace, which win over the Policy's own bounds. It is served only to pods of the Policy that computed it: an identity another Policy adopts gets none until that Policy computes its own. It is served until the time the controller stamped when storing it: a staleness budget past its last computation for a live identity, the retention window for a Departed or Conflicted one. Applying it (resizing, evicting, injecting) is a separate step that recommend-only, OnCreate, a suppressed decrease or an eviction that would take a workload's last Ready pod can withhold; a change to limits alone, or a request increase too small to evict for, resizes pods in place or waits for their replacements, never evicting one; and applying never leaves a container's request above its limit: where it would, the limit is raised to the request.
+The requests and limits an identity's pods should run, as held in its WorkloadRecommendation. A DaemonSet's holds one variant per node size beside its all-nodes value. It fits the largest node of the cluster, never below what its signals read. It satisfies the LimitRanges of its namespace, which win over the Policy's own bounds. It is served only to pods of the Policy that computed it: an identity another Policy adopts gets none until that Policy computes its own. It is served until the time the controller stamped when storing it: a staleness budget past its last computation for a live identity, the retention window for a Departed or Conflicted one. Applying it (resizing, evicting, injecting) is a separate step that recommend-only, OnCreate, a suppressed decrease or an eviction that would take a workload's last Ready pod can withhold; a change to limits alone, or a request increase too small to evict for, resizes pods in place or waits for their replacements, never evicting one; and applying never leaves a container's request above its limit: where it would, the limit is raised to the request.
 _Avoid_: applied recommendation, current recommendation
+
+**Variant**:
+The Recommendation of a DaemonSet for one node size, computed like any Recommendation from the pods on nodes of that size. A pod gets the variant of its node's size, or the DaemonSet's all-nodes Recommendation while that size has none.
+_Avoid_: per-node recommendation, size bucket
 
 **Signal**:
 An observed input that contributes one stage to a Recommendation: the CPU and memory usage of the busiest replica, which set the requests, and recent OOM kills, which can only raise the memory request and excuse a Too young identity. A signal's stage shapes either a request or a limit. Of the signals that set a request, the highest contribution wins; one that adjusts a request or shapes a limit can only raise it. An identity whose usage cannot be read gets no Recommendation; one whose OOM kills cannot be read is recommended without them.
