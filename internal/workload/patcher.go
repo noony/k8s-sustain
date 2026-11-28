@@ -570,7 +570,7 @@ var (
 	// no node for longer than a replacement may take to arrive.
 	errUnschedulable = errors.New("pod carrying the recommendation is unschedulable; evicting nothing")
 	// errShortOfPods: before the loop, the member has fewer live pods than
-	// it wants.
+	// it wants and none of its pods is terminating.
 	errShortOfPods = errors.New("fewer live pods than the workload wants; evicting nothing")
 	// errEvictedPodRemains, errReplacementNotCreated and
 	// errReplacementNotReady are what the wait for a replacement timed out
@@ -615,12 +615,18 @@ func (p *Patcher) evictionGateFor(ctx context.Context, m Member, pods []*corev1.
 			return gate
 		}
 	}
-	// Nothing dates a shortfall, so it fails at once: a pass landing between
-	// a scale-up and the pod's creation fails once, and the next clears it.
+	// A member short of pods while one of its own is terminating is being
+	// rolled, restarted or drained: that pod is on its way to being replaced.
+	// Short with none terminating, no replacement is being created. Nothing
+	// dates that shortfall, so it fails at once: a pass landing between a
+	// scale-up and the pod's creation fails once, and the next clears it.
 	live := liveCount(pods)
+	terminating := slices.IndexFunc(pods, func(pod *corev1.Pod) bool { return pod.DeletionTimestamp != nil })
 	switch desired, err := p.desiredPods(ctx, m); {
 	case err != nil:
 		gate.halted = err
+	case live < desired && terminating >= 0:
+		gate.held = fmt.Sprintf("%d live pods of %d wanted while %s is terminating", live, desired, pods[terminating].Name)
 	case live < desired:
 		gate.halted = fmt.Errorf("%w: %d live, %d wanted", errShortOfPods, live, desired)
 	case unschedulable != nil:

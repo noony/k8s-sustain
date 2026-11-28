@@ -12,6 +12,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -309,7 +310,7 @@ func TestApply_EvictsNothingWhileReplacementsAreUnhealthy(t *testing.T) {
 			wantErr: errUnschedulable,
 		},
 		{
-			name:    "a member short of a pod",
+			name:    "a member short of a pod, none terminating",
 			wantErr: errShortOfPods,
 		},
 	} {
@@ -334,6 +335,54 @@ func TestApply_EvictsNothingWhileReplacementsAreUnhealthy(t *testing.T) {
 			}
 			if out.Kind != ResultDone || !out.Counted || out.Pods != tc.wantPods {
 				t.Errorf("result = kind %v err %v pods %+v, want done with %+v", out.Kind, out.Err, out.Pods, tc.wantPods)
+			}
+		})
+	}
+}
+
+// terminating is pod on its way out: deleted, not yet gone.
+func terminating(pod *corev1.Pod) *corev1.Pod {
+	pod.DeletionTimestamp = ptr.To(metav1.Now())
+	pod.Finalizers = []string{"k8s-sustain.io/test"}
+	return pod
+}
+
+// A member short of a pod while one of its own is terminating is being
+// rolled, restarted or drained: its controller replaces that pod, so the pass
+// holds its evictions without failing. A terminating pod that merely shares
+// the member's labels says nothing about the member.
+func TestApply_ShortMemberWithATerminatingPod(t *testing.T) {
+	bystander := terminating(cpuPod("c", "50m"))
+	bystander.OwnerReferences = nil
+	for _, tc := range []struct {
+		name    string
+		leaving *corev1.Pod
+		wantErr error
+	}{
+		{name: "one of its own pods terminating", leaving: terminating(cpuPod("c", "50m"))},
+		{name: "a bystander terminating", leaving: bystander, wantErr: errShortOfPods},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := wanting(testMember(), 3)
+			var evicted []string
+			c := clusterOf(t, m).
+				WithObjects(cpuPod("a", "50m"), cpuPod("b", "50m"), tc.leaving).
+				WithInterceptorFuncs(replacingEvictions(&evicted, applyRecs)).
+				Build()
+
+			out := New(c, false, hourOpts()...).Apply(context.Background(), m, applyRecs, ApplySettings{})
+
+			if len(evicted) != 0 {
+				t.Errorf("evicted %v from a member short of a pod", evicted)
+			}
+			if tc.wantErr != nil {
+				if out.Kind != ResultFailed || out.Step != StepPatch || !errors.Is(out.Err, tc.wantErr) {
+					t.Errorf("result = kind %v step %q err %v, want failed at %q on %q", out.Kind, out.Step, out.Err, StepPatch, tc.wantErr)
+				}
+				return
+			}
+			if want := (PodCounts{Total: 2, Stale: 2}); out.Kind != ResultDone || !out.Counted || out.Pods != want {
+				t.Errorf("result = kind %v err %v pods %+v, want done with %+v", out.Kind, out.Err, out.Pods, want)
 			}
 		})
 	}
