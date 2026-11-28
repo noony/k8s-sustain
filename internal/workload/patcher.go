@@ -179,10 +179,11 @@ func newChanges() *changes {
 	return &changes{fixed: map[types.UID]bool{}, containers: map[string]bool{}}
 }
 
-// resized records an in-place resize of pod that changed containers.
-func (c *changes) resized(pod *corev1.Pod, containers []string) {
+// resized records an in-place resize of pod that changed containers, planned
+// by plan.
+func (c *changes) resized(pod *corev1.Pod, containers []string, plan podPlan) {
 	c.res.Resized = append(c.res.Resized, pod.Name)
-	c.fixed[pod.UID] = true
+	c.fixed[pod.UID] = plan.settledByResize()
 	for _, name := range containers {
 		c.containers[name] = true
 	}
@@ -232,27 +233,34 @@ func (p *Patcher) resizeInPlaceOnly(ctx context.Context, pods []*corev1.Pod, rec
 		}
 		plan := planFor(pod, recs, s.Tolerance)
 		observeSuppressed(recs, plan.recs, c.res.countSuppressed)
+		processed++
+		if why := p.givenUp(plan); why != "" {
+			logger.Info("staged in-place resize of a request given up on, the pod keeps its resources until it ends", "pod", pod.Name, "reason", why)
+			continue
+		}
 		written, err := p.resizePodInPlaceNoEvict(ctx, pod, plan)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("pod %s: %w", pod.Name, err))
 		}
 		if len(written) > 0 {
-			c.resized(pod, written)
+			c.resized(pod, written, plan)
 		}
-		processed++
 	}
 	logger.Info("in-place resize pass complete", "processed", processed, "skipped", skipped, "resized", len(c.res.Resized), "errors", len(errs))
 	return c.result(pods, recs, s.Tolerance, errors.Join(errs...))
 }
 
-// unapplyStrategy decides what happens when an in-place resize cannot be
-// applied. Both hooks return (evicted, err).
+// givenUp is why the pass no longer resizes the pod of plan in place, or ""
+// while it does.
+func (p *Patcher) givenUp(plan podPlan) string {
+	return plan.staged.givenUp(p.clock.Now(), p.resizeDeferredTimeout)
+}
+
+// unapplyStrategy decides what happens when the apiserver rejects an
+// in-place resize as invalid for the pod. The hook returns (evicted, err).
 type unapplyStrategy struct {
 	unappliedLog string
-	// onGivenUp is called with why a staged resize of a request is no longer
-	// left to the kubelet.
-	onGivenUp   func(ctx context.Context, pod *corev1.Pod, why string) (bool, error)
-	onUnapplied func(ctx context.Context, pod *corev1.Pod) (bool, error)
+	onUnapplied  func(ctx context.Context, pod *corev1.Pod) (bool, error)
 }
 
 // resizePodInPlaceNoEvict mirrors patchPodInPlace but never evicts, for
@@ -261,9 +269,6 @@ type unapplyStrategy struct {
 func (p *Patcher) resizePodInPlaceNoEvict(ctx context.Context, pod *corev1.Pod, plan podPlan) ([]string, error) {
 	written, _, err := p.resizePodInPlaceWith(ctx, pod, plan, unapplyStrategy{
 		unappliedLog: "in-place resize not applied, the pod keeps its resources until it is replaced",
-		onGivenUp: func(context.Context, *corev1.Pod, string) (bool, error) {
-			return false, nil
-		},
 		onUnapplied: func(context.Context, *corev1.Pod) (bool, error) {
 			return false, nil
 		},
@@ -272,24 +277,16 @@ func (p *Patcher) resizePodInPlaceNoEvict(ctx context.Context, pod *corev1.Pod, 
 }
 
 // resizePodInPlaceWith is the in-place resize body shared by patchPodInPlace
-// and resizePodInPlaceNoEvict. It returns the containers the resizes it
-// submitted changed, whether it evicted the pod instead, and the error.
-//
-// The kubelet's verdict is only consulted when the spec already carries the
-// target: a verdict refers to the staged resize, so a changed recommendation
-// is submitted and re-evaluated.
+// and resizePodInPlaceNoEvict, for a pod the pass has not given up resizing.
+// It returns the containers the resizes it submitted changed, whether it
+// evicted the pod instead, and the error.
 func (p *Patcher) resizePodInPlaceWith(ctx context.Context, pod *corev1.Pod, plan podPlan, strat unapplyStrategy) (written []string, evicted bool, err error) {
 	logger := log.FromContext(ctx).WithValues("pod", pod.Name, "namespace", pod.Namespace)
 
 	base := pod.DeepCopy()
 	r := resized(logger, pod, plan.recs)
 	if len(r.regular) == 0 && len(r.sidecars) == 0 {
-		staged := plan.staged
-		switch why := staged.givenUp(p.clock.Now(), p.resizeDeferredTimeout); {
-		case why != "":
-			logger.Info("staged in-place resize of a request is not left to the kubelet", "reason", why)
-			evicted, err = strat.onGivenUp(ctx, pod, why)
-			return nil, evicted, err
+		switch staged := plan.staged; {
 		case staged.unenacted():
 			logger.Info("staged in-place resize of a request not enacted, left to the kubelet", "verdict", staged.verdict)
 		case staged.verdict != "":
@@ -368,7 +365,16 @@ func (p *Patcher) recycle(ctx context.Context, rule applyRule, m Member, pods []
 			evicted bool
 			err     error
 		)
-		switch inPlace := p.inPlace && pod.Status.Phase == corev1.PodRunning; {
+		inPlace := p.inPlace && pod.Status.Phase == corev1.PodRunning
+		var why string
+		if inPlace {
+			why = p.givenUp(plan)
+		}
+		switch {
+		// Before anything is submitted: the Recommendation moving between
+		// passes must not keep a pod from its eviction.
+		case why != "":
+			evicted, err = p.submitEviction(ctx, pod, why, gate)
 		case inPlace && plan.change == limitChange:
 			written, err = p.resizePodInPlaceNoEvict(ctx, pod, plan)
 		case inPlace:
@@ -398,7 +404,7 @@ func (p *Patcher) recycle(ctx context.Context, rule applyRule, m Member, pods []
 		}
 		processed++
 		if len(written) > 0 {
-			c.resized(pod, written)
+			c.resized(pod, written, plan)
 		}
 		if !evicted {
 			continue
@@ -418,15 +424,11 @@ func (p *Patcher) recycle(ctx context.Context, rule applyRule, m Member, pods []
 }
 
 // patchPodInPlace resizes a pod whose requests change in place, falling back
-// to eviction when the resize is rejected as Invalid, or when a staged resize
-// of a request is no longer left to the kubelet. It returns what
+// to eviction when the resize is rejected as Invalid. It returns what
 // resizePodInPlaceWith does.
 func (p *Patcher) patchPodInPlace(ctx context.Context, pod *corev1.Pod, plan podPlan, gate evictionGate) ([]string, bool, error) {
 	return p.resizePodInPlaceWith(ctx, pod, plan, unapplyStrategy{
 		unappliedLog: "falling back to eviction",
-		onGivenUp: func(ctx context.Context, pod *corev1.Pod, why string) (bool, error) {
-			return p.submitEviction(ctx, pod, why, gate)
-		},
 		onUnapplied: func(ctx context.Context, pod *corev1.Pod) (bool, error) {
 			return p.submitEviction(ctx, pod, "stale resources", gate)
 		},

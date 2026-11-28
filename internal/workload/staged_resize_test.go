@@ -191,38 +191,116 @@ func TestApply_DryRun_CountsAStagedRequestTheKubeletHasNotEnacted(t *testing.T) 
 	}
 }
 
-// A verdict speaks of the resize it was given on. A Recommendation that has
-// changed since is submitted, the kubelet judges it afresh, and the pod counts
-// as fixed for the pass that resized it: the verdict it still carries is the
-// old one.
-func TestApply_ChangedRecommendationIsSubmittedPastAnOldVerdict(t *testing.T) {
-	for _, kind := range []string{"Deployment", "Job"} {
-		for _, verdict := range []string{corev1.PodReasonDeferred, corev1.PodReasonInfeasible, corev1.PodReasonError} {
-			t.Run(kind+"/"+verdict, func(t *testing.T) {
-				m, pod, objs := stagedFixture(t, kind)
-				if verdict == corev1.PodReasonError {
-					errored(pod)
-				} else {
-					pendingSince(pod, verdict, stagedNow.Add(-time.Hour))
-				}
-				pod.Status.ContainerStatuses = []corev1.ContainerStatus{{Name: "app", Resources: cpuResources("100m", "400m")}}
-				var acts podActions
-				p := New(acts.client(t, objs...), true, WithClock(clocktesting.NewFakeClock(stagedNow)), WithResizeDeferredTimeout(deferredTimeout))
-				recs := map[string]ContainerRecommendation{"app": {CPURequest: qtyp("150m"), CPULimit: qtyp("400m")}}
+// The kubelet's verdict counts whether or not the Recommendation has moved
+// since the resize it was given on. A pod waiting on the kubelet for a request
+// stays stale through a new resize, and one the pass has given up resizing is
+// evicted, or left where its kind is never evicted, unless the Recommendation
+// now asks less than the staged request: only that may fit where the staged
+// resize did not. Otherwise a Recommendation moving by a millicore between
+// passes would keep the pod from its deadline for ever.
+func TestApply_ChangedRecommendationOnAStagedResize(t *testing.T) {
+	increase, limitsAlone, enacted := cpuResources("100m", "400m"), cpuResources("200m", "200m"), cpuResources("200m", "400m")
+	const overdue, young = 6 * time.Minute, 4 * time.Minute
+	for _, tc := range []struct {
+		name string
+		// kind defaults to Deployment.
+		kind string
+		// verdict is the kubelet's on the staged 200m, empty for none.
+		verdict     string
+		deferredFor time.Duration
+		running     *corev1.ResourceRequirements
+		// request and limit are the Recommendation's; limit defaults to the
+		// staged 400m.
+		request, limit string
+		wantEvicted    bool
+		wantResized    bool
+		wantStale      int
+	}{
+		{name: "deferred past the deadline, the Recommendation 1m higher", verdict: corev1.PodReasonDeferred, deferredFor: overdue, running: increase, request: "201m", wantEvicted: true},
+		{
+			name: "deferred past the deadline, the Recommendation 1m higher, on a Job", kind: "Job",
+			verdict: corev1.PodReasonDeferred, deferredFor: overdue, running: increase, request: "201m", wantStale: 1,
+		},
+		{
+			name:    "deferred past the deadline, the Recommendation below the staged request",
+			verdict: corev1.PodReasonDeferred, deferredFor: overdue, running: increase, request: "150m", wantResized: true, wantStale: 1,
+		},
+		{
+			name: "deferred past the deadline, the Recommendation below the staged request, on a Job", kind: "Job",
+			verdict: corev1.PodReasonDeferred, deferredFor: overdue, running: increase, request: "150m", wantResized: true, wantStale: 1,
+		},
+		{
+			name:    "deferred past the deadline, the Recommendation back at what the pod runs",
+			verdict: corev1.PodReasonDeferred, deferredFor: overdue, running: increase, request: "100m", wantResized: true,
+		},
+		{
+			name:    "deferred past the deadline, only the limit moved",
+			verdict: corev1.PodReasonDeferred, deferredFor: overdue, running: increase, request: "200m", limit: "500m", wantEvicted: true,
+		},
+		{
+			name:    "deferred for less than the deadline, the Recommendation 1m higher",
+			verdict: corev1.PodReasonDeferred, deferredFor: young, running: increase, request: "201m", wantResized: true, wantStale: 1,
+		},
+		{name: "infeasible, the Recommendation 1m higher", verdict: corev1.PodReasonInfeasible, running: increase, request: "201m", wantEvicted: true},
+		{name: "infeasible, the Recommendation 1m higher, on a Job", kind: "Job", verdict: corev1.PodReasonInfeasible, running: increase, request: "201m", wantStale: 1},
+		{
+			name:    "infeasible, the Recommendation below the staged request",
+			verdict: corev1.PodReasonInfeasible, running: increase, request: "150m", wantResized: true, wantStale: 1,
+		},
+		{name: "errored, the Recommendation 1m higher", verdict: corev1.PodReasonError, running: increase, request: "201m", wantEvicted: true},
+		// Nothing shows what the staged resize raised, so a lower request
+		// may be one that fits.
+		{name: "infeasible, nothing reported, the Recommendation 1m higher", verdict: corev1.PodReasonInfeasible, request: "201m", wantEvicted: true},
+		{
+			name:    "infeasible, nothing reported, the Recommendation below the staged request",
+			verdict: corev1.PodReasonInfeasible, request: "150m", wantResized: true, wantStale: 1,
+		},
+		// The verdict is on limits alone: the pod runs the staged request,
+		// and a resize of its request fixes it like any other pod.
+		{name: "infeasible limits alone, the Recommendation's request higher", verdict: corev1.PodReasonInfeasible, running: limitsAlone, request: "250m", wantResized: true},
+		{name: "no verdict, the Recommendation's request higher", running: enacted, request: "250m", wantResized: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			kind := tc.kind
+			if kind == "" {
+				kind = "Deployment"
+			}
+			m, pod, objs := stagedFixture(t, kind)
+			switch tc.verdict {
+			case "":
+			case corev1.PodReasonError:
+				errored(pod)
+			default:
+				pendingSince(pod, tc.verdict, stagedNow.Add(-tc.deferredFor))
+			}
+			pod.Status.ContainerStatuses = []corev1.ContainerStatus{{Name: "app", Resources: tc.running}}
+			limit := tc.limit
+			if limit == "" {
+				limit = "400m"
+			}
+			recs := map[string]ContainerRecommendation{"app": {CPURequest: qtyp(tc.request), CPULimit: qtyp(limit)}}
+			var acts podActions
+			p := New(acts.client(t, objs...), true, WithClock(clocktesting.NewFakeClock(stagedNow)), WithResizeDeferredTimeout(deferredTimeout))
 
-				out := p.Apply(context.Background(), m, recs, ApplySettings{})
+			out := p.Apply(context.Background(), m, recs, ApplySettings{})
 
-				if out.Kind != ResultDone {
-					t.Fatalf("result = kind %v err %v, want done", out.Kind, out.Err)
-				}
-				if want := []string{"p"}; !slices.Equal(acts.resized, want) || len(acts.evicted) != 0 {
-					t.Errorf("resized %v evicted %v, want resized %v and nothing evicted", acts.resized, acts.evicted, want)
-				}
-				if want := (PodCounts{Total: 1}); out.Pods != want {
-					t.Errorf("counts = %+v, want %+v", out.Pods, want)
-				}
-			})
-		}
+			if out.Kind != ResultDone {
+				t.Fatalf("result = kind %v err %v, want done", out.Kind, out.Err)
+			}
+			var wantEvicted, wantResized []string
+			if tc.wantEvicted {
+				wantEvicted = []string{"p"}
+			}
+			if tc.wantResized {
+				wantResized = []string{"p"}
+			}
+			if !slices.Equal(acts.evicted, wantEvicted) || !slices.Equal(acts.resized, wantResized) {
+				t.Errorf("evicted %v resized %v, want evicted %v resized %v", acts.evicted, acts.resized, wantEvicted, wantResized)
+			}
+			if want := (PodCounts{Total: 1, Stale: tc.wantStale}); out.Pods != want {
+				t.Errorf("counts = %+v, want %+v", out.Pods, want)
+			}
+		})
 	}
 }
 

@@ -56,19 +56,28 @@ type podPlan struct {
 	recs map[string]ContainerRecommendation
 	// change is what applying recs changes in the pod's spec.
 	change podChange
-	// staged is the kubelet's verdict on the resize the spec carries. The pass
-	// acts on it only when recs changes nothing: a changed Recommendation is
-	// submitted, and the kubelet judges it afresh.
+	// staged is the kubelet's verdict on the resize the spec carries, which
+	// counts whether or not recs changes the spec: a Recommendation that
+	// moves between passes must not hide a request the pod never got
+	// (docs/adr/0011).
 	staged stagedResize
 }
 
 // planFor plans applying recs to pod under tol. Only regular and sidecar
 // containers count: a classic init container has already exited.
 func planFor(pod *corev1.Pod, recs map[string]ContainerRecommendation, tol Tolerance) podPlan {
-	pl := podPlan{recs: clampRecsToTolerance(podContainers(pod), recs, tol), staged: stagedResizeOf(pod)}
+	pl := podPlan{recs: clampRecsToTolerance(podContainers(pod), recs, tol)}
+	pl.staged.verdict, pl.staged.since = resizeVerdict(pod)
+	enacted := enactedResources(pod)
 	for _, c := range resizable(pod) {
+		target := c.Resources
 		if rec, ok := pl.recs[c.Name]; ok {
+			target, _, _ = applyTo(c.Resources, rec)
 			pl.change = max(pl.change, containerChange(c.Resources, rec))
+		}
+		if pl.staged.verdict != "" {
+			running, reported := enacted[c.Name]
+			pl.staged.observe(c.Resources, target, running, reported)
 		}
 	}
 	return pl
@@ -81,6 +90,12 @@ func planFor(pod *corev1.Pod, recs map[string]ContainerRecommendation, tol Toler
 // waits for the pod's replacement, and like a suppressed decrease it is not
 // drift.
 func (pl podPlan) stale() bool { return pl.change == requestChange || pl.staged.unenacted() }
+
+// settledByResize reports whether a resize submitted on the plan leaves the
+// pod counted as fixed for the pass. One submitted onto a request the kubelet
+// had not enacted does not: the pod still runs something else, and the count
+// after the pass reads it again.
+func (pl podPlan) settledByResize() bool { return !pl.staged.unenacted() }
 
 // resizable returns the containers of pod a resize can change: the regular
 // ones and the sidecars.
@@ -102,63 +117,68 @@ type stagedResize struct {
 	// reports none: nothing is staged, or the resize is in progress.
 	verdict string
 	// since is when the kubelet gave a pending verdict. The kubelet keeps it
-	// while the reason stays the same, and loses it when it restarts.
+	// while the reason stays the same, a newer resize deferred too included,
+	// and loses it when it restarts.
 	since time.Time
 	// requests: the staged resize changes a request, or the kubelet reports
 	// no resources for a container, which may hide one.
 	requests bool
 	// raises: the staged resize raises a request the kubelet reports.
 	raises bool
+	// eased: the Recommendation now asks less than the staged value for a
+	// request the staged resize raised, or may have in a container the
+	// kubelet reports no resources for. The kubelet may enact that where it
+	// could not the staged resize.
+	eased bool
 }
 
-// stagedResizeOf reads the kubelet's verdict on pod. A pending verdict wins
-// over an in-progress error since it refers to the latest spec.
-func stagedResizeOf(pod *corev1.Pod) stagedResize {
-	var s stagedResize
+// resizeVerdict reads the kubelet's verdict on pod and when a pending one was
+// given. A pending verdict wins over an in-progress error since it refers to
+// the latest spec.
+func resizeVerdict(pod *corev1.Pod) (string, time.Time) {
 	errored := false
 	for _, c := range pod.Status.Conditions {
 		if c.Status != corev1.ConditionTrue {
 			continue
 		}
 		switch {
-		case c.Type == corev1.PodResizePending && s.verdict == "":
-			s.verdict, s.since = c.Reason, c.LastTransitionTime.Time
+		case c.Type == corev1.PodResizePending && c.Reason != "":
+			return c.Reason, c.LastTransitionTime.Time
 		case c.Type == corev1.PodResizeInProgress && c.Reason == corev1.PodReasonError:
 			errored = true
 		}
 	}
-	if s.verdict == "" && errored {
-		s.verdict = corev1.PodReasonError
+	if errored {
+		return corev1.PodReasonError, time.Time{}
 	}
-	if s.verdict == "" {
-		return stagedResize{}
+	return "", time.Time{}
+}
+
+// observe adds one container to s: the resources its spec carries, those the
+// Recommendation asks for it, and those the kubelet reports it runs, if any.
+func (s *stagedResize) observe(spec, target, running corev1.ResourceRequirements, reported bool) {
+	for _, name := range []corev1.ResourceName{corev1.ResourceCPU, corev1.ResourceMemory} {
+		staged, asked, ran := spec.Requests[name], target.Requests[name], running.Requests[name]
+		raised := reported && staged.Cmp(ran) > 0
+		s.requests = s.requests || !reported || staged.Cmp(ran) != 0
+		s.raises = s.raises || raised
+		s.eased = s.eased || ((raised || !reported) && asked.Cmp(staged) < 0)
 	}
-	enacted := enactedResources(pod)
-	for _, c := range resizable(pod) {
-		r, ok := enacted[c.Name]
-		if !ok {
-			s.requests = true
-			continue
-		}
-		s.requests = s.requests || !requestsEqual(c.Resources, r)
-		s.raises = s.raises ||
-			c.Resources.Requests.Cpu().Cmp(*r.Requests.Cpu()) > 0 ||
-			c.Resources.Requests.Memory().Cmp(*r.Requests.Memory()) > 0
-	}
-	return s
 }
 
 // unenacted reports whether the spec carries a request the pod does not run
 // and the kubelet is not enacting.
 func (s stagedResize) unenacted() bool { return s.verdict != "" && s.requests }
 
-// givenUp is why, at now, the staged resize of a request is no longer left
-// to the kubelet, or "" while it is: the kubelet reports it Infeasible or
+// givenUp is why, at now, the pod is no longer resized in place, or "" while
+// it is: the kubelet reports the staged resize of a request Infeasible or
 // Error, or has Deferred a request increase for longer than deferredTimeout
-// (docs/adr/0011). A decrease, a change to limits alone and a verdict the
-// kubelet did not date are left to it for as long as it takes.
+// (docs/adr/0011). A Recommendation asking at least as much cannot fare
+// better, so it is not submitted; one that eases a request is, since it may
+// fit. A decrease, a change to limits alone and a verdict the kubelet did not
+// date are left to the kubelet for as long as it takes.
 func (s stagedResize) givenUp(now time.Time, deferredTimeout time.Duration) string {
-	if !s.unenacted() {
+	if !s.unenacted() || s.eased {
 		return ""
 	}
 	switch s.verdict {
