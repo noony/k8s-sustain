@@ -69,6 +69,22 @@ describe('RecommendationTrace', () => {
     expect(got['Fit to the largest node']).toEqual(['4000m · capacity: 4 · podRequest: 4500m', '–'])
   })
 
+  it('names the rounding to integer CPU and shows what it rounded and what bounded it', () => {
+    const got = cells({
+      cpu: {
+        request: [
+          { stage: 'clamp', value: '2100m' },
+          { stage: 'integerCPU', value: '2', facts: { from: '2100m', bounded: 'maxAllowed' } },
+        ],
+      },
+    })
+
+    expect(got['Rounded to integer CPU']).toEqual([
+      '2000m · bounded: maxAllowed · from: 2100m',
+      '–',
+    ])
+  })
+
   it('names the LimitRange stage by the side it bound, with the bound that moved the value', () => {
     const got = cells({
       cpu: {

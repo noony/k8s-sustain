@@ -118,6 +118,7 @@ export interface PolicySpec {
       autoscalerCoordination?: AutoscalerCoordination
       excludeInitContainers?: boolean
       nodeFit?: NodeFit
+      keepIntegerCPU?: boolean
     }
   }
   // top-level update map is also exposed by the backend (flat snapshot of spec.rightSizing.update.types)
@@ -323,6 +324,7 @@ export interface SimulationSettings {
   autoscalerCoordination: AutoscalerCoordination
   excludeInitContainers?: boolean
   nodeFit?: NodeFit
+  keepIntegerCPU?: boolean
 }
 
 export type Resource = keyof SimulationSettings['resourcesConfigs']

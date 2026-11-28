@@ -197,6 +197,22 @@ describe('SimulatorView', () => {
     expect((w.find('[data-test="node-fit"]').element as HTMLInputElement).checked).toBe(false)
   })
 
+  it('shows whether the Policy keeps integer CPU, and sends the setting turned on', async () => {
+    vi.useFakeTimers()
+    const bodies = serveSimulator(async () => simulation())
+    const w = mountOpened()
+    await flushPromises()
+
+    expect((w.find('[data-test="integer-cpu"]').element as HTMLInputElement).checked).toBe(false)
+
+    await w.find('[data-test="integer-cpu"]').setValue(true)
+    vi.advanceTimersByTime(400)
+    await flushPromises()
+
+    expect(bodies[1].override).toEqual({ keepIntegerCPU: true })
+    expect((w.find('[data-test="integer-cpu"]').element as HTMLInputElement).checked).toBe(true)
+  })
+
   it('says nothing of the autoscaler when the Simulation does not coordinate with it', async () => {
     const uncoordinated = withHistory()
     uncoordinated.effective.autoscalerCoordination.enabled = false
