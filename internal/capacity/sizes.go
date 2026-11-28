@@ -98,6 +98,12 @@ func (s Sizes) Capacity(size string, own ...types.UID) Room {
 	return out
 }
 
+// SizesOf is the Sizes of a cluster holding nodes and pods, as a Reader reads
+// it.
+func SizesOf(nodes []corev1.Node, pods []corev1.Pod) Sizes {
+	return sizesOf(nodes, reservedOn(pods))
+}
+
 func sizesOf(nodes []corev1.Node, reserved map[string]map[types.UID]corev1.ResourceList) Sizes {
 	out := Sizes{byNode: map[string]string{}, bySize: map[string][]sizedNode{}}
 	for i := range nodes {

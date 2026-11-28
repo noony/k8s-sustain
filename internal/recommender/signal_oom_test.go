@@ -28,6 +28,10 @@ type oomSource map[string]*oomwatch.OOMRecord
 
 func (s oomSource) ByWorkload(promclient.WorkloadIdentity) map[string]*oomwatch.OOMRecord { return s }
 
+func (oomSource) BySize(promclient.WorkloadIdentity) map[string]map[string]*oomwatch.OOMRecord {
+	return nil
+}
+
 // fixedInputs is an InputsFetcher serving the same inputs and history to
 // every identity, and failing those in failed.
 type fixedInputs struct {
@@ -121,7 +125,7 @@ func TestOOMFloor_QueryReadsItsRulesForTheShard(t *testing.T) {
 	want := `{__name__=~"k8s_sustain:workload_oom_24h|k8s_sustain:container_peak_memory_24h:bytes|k8s_sustain:container_oom_limit_24h:bytes",` +
 		`namespace="prod",owner_kind="Deployment",owner_name=~"payments\\.worker|api"}`
 
-	if got := (oomFloor{}).query(sustainv1alpha1.ResourcesConfigs{}, dottedShard); got != want {
+	if got := (oomFloor{}).query(sustainv1alpha1.ResourcesConfigs{}, dottedShard, false); got != want {
 		t.Errorf("got  %s\nwant %s", got, want)
 	}
 }

@@ -26,20 +26,26 @@ const (
 	factFloor = "floor"
 )
 
-// daemonSetKind is never fitted: a DaemonSet's pods must fit every node the
-// DaemonSet targets, not the largest one (docs/adr/0014).
+// daemonSetKind is never fitted to the largest node: a DaemonSet's pods must
+// fit every node the DaemonSet targets (docs/adr/0014). Its all-nodes
+// Recommendation stays unfitted, and each of its variants is fitted to the
+// nodes of its own size (docs/adr/0016).
 const daemonSetKind = "DaemonSet"
 
-// Capacity reads the most a pod can request on any node now. capacity.Reader
-// reads it from the cluster.
+// Capacity reads what a pod can request on the cluster's nodes now: the most
+// on any node, and the nodes by size. capacity.Reader reads both from the
+// cluster.
 type Capacity interface {
 	Largest(ctx context.Context) (capacity.Largest, error)
+	Sizes(ctx context.Context) (capacity.Sizes, error)
 }
 
 // podFit is what the node fit judges a Request's containers against, as one
 // pod.
 type podFit struct {
-	capacity capacity.Largest
+	// capacity is what the pod is fitted to: the largest node, or for a
+	// DaemonSet's variant the nodes of its size.
+	capacity capacity.Room
 	// alone names the Request's classic init containers. Each runs before the
 	// pod's long-running containers, so it is fitted on its own.
 	alone map[string]struct{}
@@ -81,10 +87,19 @@ func fits(spec sustainv1alpha1.RightSizingSpec, id *inventory.Identity) bool {
 // not. An identity the inventory has not seen is one pod of long-running
 // containers.
 func podFitOf(spec sustainv1alpha1.RightSizingSpec, id *inventory.Identity, largest capacity.Largest, bounds limitrange.Bounds) *podFit {
-	if len(largest) == 0 || !fits(spec, id) {
+	if !fits(spec, id) {
 		return nil
 	}
-	fit := &podFit{capacity: largest, alone: map[string]struct{}{}}
+	return fitTo(spec, id, largest, bounds)
+}
+
+// fitTo is how id's pod is fitted to room under spec, nil when no capacity is
+// known.
+func fitTo(spec sustainv1alpha1.RightSizingSpec, id *inventory.Identity, room capacity.Room, bounds limitrange.Bounds) *podFit {
+	if len(room) == 0 {
+		return nil
+	}
+	fit := &podFit{capacity: room, alone: map[string]struct{}{}}
 	for _, c := range id.InitContainers {
 		switch {
 		case !sidecar(c):

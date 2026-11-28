@@ -33,6 +33,7 @@ From **kube-state-metrics**:
 - `kube_pod_container_status_restarts_total` / `kube_pod_container_status_last_terminated_reason` — OOM kills of containers that restart after them
 - `kube_pod_container_status_terminated_reason` / `kube_pod_restart_policy` — OOM kills of containers that never restart (pods with `restartPolicy: Never`). Without them, those kills are not counted: no memory floor, no At risk state. See [`k8s_sustain:container_oom_kills`](../reference/recording-rules.md#k8s_sustaincontainer_oom_kills)
 - `kube_node_status_allocatable` — cluster capacity for the headroom panels
+- `kube_pod_info` / `kube_node_status_capacity` — the node each DaemonSet pod runs on and that node's CPU and memory capacity, from which the recording rules size a DaemonSet [per node size](../concepts/recommendation-pipeline.md#variants). Both must keep kube-state-metrics' own `node` label (`honor_labels: true`, as its `namespace` and `pod` labels already need). Without them every DaemonSet keeps one Recommendation over all its nodes, as any other workload has, and the controller logs the DaemonSets it has no per-size data for
 
 From **cAdvisor**:
 

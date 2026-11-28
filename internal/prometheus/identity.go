@@ -58,6 +58,7 @@ func shardSamples(vec model.Vector) []ShardSample {
 			Identity:  id,
 			Container: container,
 			Metric:    string(s.Metric[model.MetricNameLabel]),
+			NodeSize:  string(s.Metric[LabelNodeSize]),
 			Value:     float64(s.Value),
 		})
 	}

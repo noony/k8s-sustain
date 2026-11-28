@@ -38,7 +38,7 @@ func (listedSignal) required() bool { return true }
 
 func (listedSignal) samplesPerContainer(sustainv1alpha1.ResourcesConfigs) int { return 10 }
 
-func (listedSignal) query(_ sustainv1alpha1.ResourcesConfigs, shard promclient.Shard) string {
+func (listedSignal) query(_ sustainv1alpha1.ResourcesConfigs, shard promclient.Shard, _ bool) string {
 	return listedSignalRule + shard.Selector()
 }
 
@@ -162,14 +162,15 @@ type noValues struct{}
 func (noValues) observed() []string { return nil }
 func (noValues) excusesAge() bool   { return false }
 
-func (p probe) name() string                                                  { return p.label }
-func (probe) required() bool                                                  { return false }
-func (probe) samplesPerContainer(sustainv1alpha1.ResourcesConfigs) int        { return 0 }
-func (probe) query(sustainv1alpha1.ResourcesConfigs, promclient.Shard) string { return "" }
-func (probe) historyQuery(promclient.Shard, time.Duration) string             { return "" }
-func (probe) contract() PromContract                                          { return PromContract{} }
-func (probe) collect([]promclient.ShardSample) signalValues                   { return noValues{} }
-func (p probe) slot() slot                                                    { return p.at }
+func (p probe) name() string                                                        { return p.label }
+func (probe) required() bool                                                        { return false }
+func (probe) samplesPerContainer(sustainv1alpha1.ResourcesConfigs) int              { return 0 }
+func (probe) query(sustainv1alpha1.ResourcesConfigs, promclient.Shard, bool) string { return "" }
+func (probe) historyQuery(promclient.Shard, time.Duration) string                   { return "" }
+func (probe) contract() PromContract                                                { return PromContract{} }
+
+func (probe) collect([]promclient.ShardSample) signalValues { return noValues{} }
+func (p probe) slot() slot                                  { return p.at }
 
 func (p probe) contribute(sc stageContext) (contribution, bool) {
 	*p.seen = append(*p.seen, sc)
@@ -232,12 +233,15 @@ type fixedBase struct {
 	value float64
 }
 
-func (f fixedBase) name() string                                                  { return f.label }
-func (fixedBase) required() bool                                                  { return false }
-func (fixedBase) samplesPerContainer(sustainv1alpha1.ResourcesConfigs) int        { return 0 }
-func (fixedBase) query(sustainv1alpha1.ResourcesConfigs, promclient.Shard) string { return "" }
-func (fixedBase) historyQuery(promclient.Shard, time.Duration) string             { return "" }
-func (fixedBase) contract() PromContract                                          { return PromContract{} }
+func (f fixedBase) name() string { return f.label }
+
+func (fixedBase) required() bool                                                        { return false }
+func (fixedBase) samplesPerContainer(sustainv1alpha1.ResourcesConfigs) int              { return 0 }
+func (fixedBase) query(sustainv1alpha1.ResourcesConfigs, promclient.Shard, bool) string { return "" }
+
+func (fixedBase) historyQuery(promclient.Shard, time.Duration) string { return "" }
+
+func (fixedBase) contract() PromContract { return PromContract{} }
 
 func (fixedBase) collect([]promclient.ShardSample) signalValues { return noValues{} }
 
@@ -296,7 +300,9 @@ func rulesIn(query string) []string {
 
 // Listing a signal is enough for its contract to be checked against the
 // chart, and each contract declares exactly the rules its signal's query
-// reads, and as history rules exactly those its history read alone reads.
+// reads, as per-size rules exactly those it reads besides for a shard sized
+// per node size, and as history rules exactly those its history read alone
+// reads.
 func TestSignals_ContractDeclaresTheRulesItsQueryReads(t *testing.T) {
 	withSignals(t, append(slices.Clone(signals), listedSignal{})...)
 
@@ -310,9 +316,13 @@ func TestSignals_ContractDeclaresTheRulesItsQueryReads(t *testing.T) {
 		if c.Signal != s.name() {
 			t.Errorf("contract %d is %q's, want %q's", i, c.Signal, s.name())
 		}
-		read := rulesIn(s.query(sustainv1alpha1.ResourcesConfigs{}, dottedShard))
+		read := rulesIn(s.query(sustainv1alpha1.ResourcesConfigs{}, dottedShard, false))
 		if want := slices.Sorted(slices.Values(c.Rules)); !slices.Equal(read, want) {
 			t.Errorf("%s reads %v, its contract declares %v", s.name(), read, want)
+		}
+		perSize := rulesIn(s.query(sustainv1alpha1.ResourcesConfigs{}, dottedShard, true))
+		if want := slices.Sorted(slices.Values(slices.Concat(c.Rules, c.NodeSizeRules))); !slices.Equal(perSize, want) {
+			t.Errorf("%s reads %v per node size, its contract declares %v", s.name(), perSize, want)
 		}
 		history := rulesIn(s.historyQuery(dottedShard, time.Minute))
 		if want := slices.Sorted(slices.Values(c.HistoryRules)); !slices.Equal(history, want) {
@@ -322,12 +332,14 @@ func TestSignals_ContractDeclaresTheRulesItsQueryReads(t *testing.T) {
 }
 
 // Each signal's collect reads a sample of every rule its contract declares,
-// history rules included, named as Prometheus returns it: with the test
-// above, a series its queries can return is never dropped for a metric name
-// its collect does not handle.
+// history and per-size rules included, named as Prometheus returns it: with
+// the test above, a series its queries can return is never dropped for a
+// metric name its collect does not handle. A per-size rule's sample reads as
+// the sample of the rule it is the per-size form of.
 func TestSignals_CollectReadsEveryRuleItsContractDeclares(t *testing.T) {
 	for _, s := range signals {
-		for _, rule := range slices.Concat(s.contract().Rules, s.contract().HistoryRules) {
+		c := s.contract()
+		for _, rule := range slices.Concat(c.Rules, c.HistoryRules, c.NodeSizeRules) {
 			t.Run(s.name()+"/"+rule, func(t *testing.T) {
 				none := s.collect(nil)
 
@@ -337,6 +349,18 @@ func TestSignals_CollectReadsEveryRuleItsContractDeclares(t *testing.T) {
 					t.Errorf("collect left %+v as no samples would: it drops %s", read, rule)
 				}
 			})
+		}
+		if len(c.NodeSizeRules) != len(c.Rules) {
+			t.Errorf("%s declares %d per-size rules for %d rules, want one each", s.name(), len(c.NodeSizeRules), len(c.Rules))
+			continue
+		}
+		for i, rule := range c.Rules {
+			of := func(metric string) signalValues {
+				return s.collect([]promclient.ShardSample{{Identity: prodID("api"), Container: "app", Metric: metric, Value: 1}})
+			}
+			if all, sized := of(rule), of(c.NodeSizeRules[i]); !reflect.DeepEqual(all, sized) {
+				t.Errorf("%s collects %+v from %s and %+v from %s, want the same values", s.name(), all, rule, sized, c.NodeSizeRules[i])
+			}
 		}
 	}
 }

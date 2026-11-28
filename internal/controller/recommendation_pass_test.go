@@ -25,10 +25,15 @@ import (
 // fakeOOMSource is a canned oomwatch.Source for live-OOM tests.
 type fakeOOMSource struct {
 	records map[string]*oomwatch.OOMRecord
+	bySize  map[string]map[string]*oomwatch.OOMRecord
 }
 
 func (f *fakeOOMSource) ByWorkload(promclient.WorkloadIdentity) map[string]*oomwatch.OOMRecord {
 	return f.records
+}
+
+func (f *fakeOOMSource) BySize(promclient.WorkloadIdentity) map[string]map[string]*oomwatch.OOMRecord {
+	return f.bySize
 }
 
 func histogramCount(t *testing.T, vec *prom.HistogramVec, labels ...string) uint64 {

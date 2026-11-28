@@ -110,10 +110,12 @@ func (f *memberAutoscalers) ForIdentity(_ context.Context, namespace, _ string, 
 	return autoscaler.Group{Info: autoscaler.Info{Kind: autoscaler.KindNone}}, nil
 }
 
-// nodeCapacity knows no capacity: no identity is fitted to a node.
+// nodeCapacity knows no capacity and no node: no identity is fitted to a
+// node, and the cluster has no node size.
 type nodeCapacity struct{}
 
 func (nodeCapacity) Largest(context.Context) (capacity.Largest, error) { return nil, nil }
+func (nodeCapacity) Sizes(context.Context) (capacity.Sizes, error)     { return capacity.Sizes{}, nil }
 
 // noBounds is a cluster without a LimitRange.
 type noBounds struct{}
