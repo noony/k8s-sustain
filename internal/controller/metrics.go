@@ -111,8 +111,8 @@ var (
 
 	recycleSuppressedTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "k8s_sustain_recycle_suppressed_total",
-		Help: "Resource decreases not applied because they fell below the policy's downsizeThreshold, by resource. Counted once per resource per pod processed per reconcile.",
-	}, []string{"namespace", "owner_kind", "owner_name", "resource"})
+		Help: "Changes a policy's thresholds withheld from a pod, by resource and direction: a decrease below downsizeThreshold, or a request increase below upsizeThreshold that the pod was neither resized nor evicted for. Counted once per resource per pod processed per reconcile.",
+	}, []string{"namespace", "owner_kind", "owner_name", "resource", "direction"})
 
 	// policyBatchRequested and policyBatchResolved are a coverage pair, kept
 	// separate from policyBatchFailuresTotal below: an identity can resolve

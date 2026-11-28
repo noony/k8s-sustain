@@ -41,12 +41,12 @@ type identitySeries struct {
 }
 
 // memberSeries is one live member: the Recommendation it holds per
-// container, and the decreases the downsize threshold held back on its pods
-// this pass, per resource.
+// container, and the changes the Policy's thresholds withheld on its pods
+// this pass, per resource and direction.
 type memberSeries struct {
 	kind, name string
 	containers []containerSeries
-	suppressed map[string]int
+	suppressed map[workload.Suppression]int
 }
 
 // containerSeries is the Recommendation a member's container holds, next to
@@ -165,8 +165,8 @@ func (id *published) publishIdentity(s identitySeries) {
 		id.counters.add(workloadRetryAttempts, float64(s.health.Attempts), ns, kind, name)
 	}
 	for _, m := range s.members {
-		for res, n := range m.suppressed {
-			id.counters.add(recycleSuppressedTotal, float64(n), ns, kind, name, res)
+		for held, n := range m.suppressed {
+			id.counters.add(recycleSuppressedTotal, float64(n), ns, kind, name, string(held.Resource), string(held.Direction))
 		}
 	}
 	if s.tooYoung {

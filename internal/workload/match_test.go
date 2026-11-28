@@ -23,7 +23,9 @@ func TestContainerChange(t *testing.T) {
 		name    string
 		current corev1.ResourceRequirements
 		rec     ContainerRecommendation
-		want    podChange
+		// upsize is the upsize threshold, none when unset.
+		upsize Thresholds
+		want   podChange
 	}{
 		{
 			name:    "exact match cpu+mem requests",
@@ -68,7 +70,7 @@ func TestContainerChange(t *testing.T) {
 			name:    "unset limit vs nonzero rec differs",
 			current: corev1.ResourceRequirements{},
 			rec:     ContainerRecommendation{CPULimit: qtyp("500m")},
-			want:    limitChange,
+			want:    nonEvictingChange,
 		},
 		{
 			name:    "limit matches",
@@ -80,14 +82,14 @@ func TestContainerChange(t *testing.T) {
 			name:    "limit drift",
 			current: corev1.ResourceRequirements{Limits: reqs("", "512Mi")},
 			rec:     ContainerRecommendation{MemoryLimit: qtyp("1Gi")},
-			want:    limitChange,
+			want:    nonEvictingChange,
 		},
 		{
 			// RemoveCPULimit with a limit still present → applying deletes it → mismatch.
 			name:    "remove limit when present differs",
 			current: corev1.ResourceRequirements{Limits: reqs("500m", "")},
 			rec:     ContainerRecommendation{RemoveCPULimit: true},
-			want:    limitChange,
+			want:    nonEvictingChange,
 		},
 		{
 			// RemoveCPULimit with no limit present → no-op → match.
@@ -145,13 +147,90 @@ func TestContainerChange(t *testing.T) {
 			name:    "a limit lowered to the running request changes limits alone",
 			current: reqsRR("500m", "", "800m", ""),
 			rec:     ContainerRecommendation{CPULimit: qtyp("400m")},
-			want:    limitChange,
+			want:    nonEvictingChange,
+		},
+		{
+			name:    "a request rising by less than the minimum increase never evicts",
+			current: reqsRR("100m", "", "", ""),
+			rec:     ContainerRecommendation{CPURequest: qtyp("109m")},
+			upsize:  bands5,
+			want:    nonEvictingChange,
+		},
+		{
+			name:    "a request rising by the minimum increase is a request change",
+			current: reqsRR("100m", "", "", ""),
+			rec:     ContainerRecommendation{CPURequest: qtyp("110m")},
+			upsize:  bands5,
+			want:    requestChange,
+		},
+		{
+			name:    "a request rising by less than the percentage never evicts",
+			current: reqsRR("1000m", "", "", ""),
+			rec:     ContainerRecommendation{CPURequest: qtyp("1049m")},
+			upsize:  bands5,
+			want:    nonEvictingChange,
+		},
+		{
+			name:    "a request rising by the percentage is a request change",
+			current: reqsRR("1000m", "", "", ""),
+			rec:     ContainerRecommendation{CPURequest: qtyp("1050m")},
+			upsize:  bands5,
+			want:    requestChange,
+		},
+		{
+			name:    "a memory request rising by less than its own minimum never evicts",
+			current: reqsRR("", "100Mi", "", ""),
+			rec:     ContainerRecommendation{MemoryRequest: qtyp("114Mi")},
+			upsize:  bands5,
+			want:    nonEvictingChange,
+		},
+		{
+			name:    "a memory request rising by its own minimum is a request change",
+			current: reqsRR("", "100Mi", "", ""),
+			rec:     ContainerRecommendation{MemoryRequest: qtyp("115Mi")},
+			upsize:  bands5,
+			want:    requestChange,
+		},
+		{
+			name:    "one small and one large increase are a request change",
+			current: reqsRR("100m", "100Mi", "", ""),
+			rec:     ContainerRecommendation{CPURequest: qtyp("101m"), MemoryRequest: qtyp("200Mi")},
+			upsize:  bands5,
+			want:    requestChange,
+		},
+		{
+			name:    "a small increase with its limit never evicts",
+			current: reqsRR("100m", "", "200m", ""),
+			rec:     ContainerRecommendation{CPURequest: qtyp("105m"), CPULimit: qtyp("400m")},
+			upsize:  bands5,
+			want:    nonEvictingChange,
+		},
+		{
+			name:    "a small increase the guard raises the limit for never evicts",
+			current: reqsRR("100m", "", "100m", ""),
+			rec:     ContainerRecommendation{CPURequest: qtyp("105m")},
+			upsize:  bands5,
+			want:    nonEvictingChange,
+		},
+		{
+			name:    "a small first request never evicts",
+			current: corev1.ResourceRequirements{},
+			rec:     ContainerRecommendation{CPURequest: qtyp("5m")},
+			upsize:  bands5,
+			want:    nonEvictingChange,
+		},
+		{
+			name:    "a decrease is a request change whatever the upsize threshold",
+			current: reqsRR("100m", "", "", ""),
+			rec:     ContainerRecommendation{CPURequest: qtyp("99m")},
+			upsize:  bands5,
+			want:    requestChange,
 		},
 	}
 
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			if got := containerChange(c.current, c.rec); got != c.want {
+			if got := containerChange(c.current, c.rec, c.upsize); got != c.want {
 				t.Errorf("containerChange = %v, want %v", got, c.want)
 			}
 		})
@@ -177,8 +256,12 @@ func reqsRR(cpuReq, memReq, cpuLim, memLim string) corev1.ResourceRequirements {
 	return r
 }
 
-// tol5 is the default-shaped tolerance: 5% with 10m CPU / 15Mi memory floors.
-var tol5 = Tolerance{CPUPercent: 5, CPUFloor: resource.MustParse("10m"), MemPercent: 5, MemFloor: resource.MustParse("15Mi")}
+// bands5 is the default-shaped threshold: 5% with 10m CPU / 15Mi memory
+// floors. tol5 is the default-shaped tolerance, bands5 in both directions.
+var (
+	bands5 = Thresholds{CPU: Band{Percent: 5, Floor: resource.MustParse("10m")}, Memory: Band{Percent: 5, Floor: resource.MustParse("15Mi")}}
+	tol5   = Tolerance{Downsize: bands5, Upsize: bands5}
+)
 
 func assertQtyEq(t *testing.T, field string, want, got *resource.Quantity) {
 	t.Helper()
@@ -198,18 +281,18 @@ func TestClampDecreaseToTolerance(t *testing.T) {
 		name       string
 		current    corev1.ResourceRequirements
 		rec        ContainerRecommendation
-		tol        Tolerance
+		tol        Thresholds
 		wantCPUReq *resource.Quantity // nil => expect cleared
 		wantMemReq *resource.Quantity
 	}{
-		{name: "cpu increase always kept", current: reqsRR("100m", "", "", ""), rec: ContainerRecommendation{CPURequest: qtyp("110m")}, tol: tol5, wantCPUReq: qtyp("110m")},
-		{name: "cpu small decrease below percent and floor cleared", current: reqsRR("1000m", "", "", ""), rec: ContainerRecommendation{CPURequest: qtyp("995m")}, tol: tol5, wantCPUReq: nil},
-		{name: "cpu decrease above percent kept", current: reqsRR("1000m", "", "", ""), rec: ContainerRecommendation{CPURequest: qtyp("900m")}, tol: tol5, wantCPUReq: qtyp("900m")},
-		{name: "cpu tiny absolute decrease below floor cleared", current: reqsRR("4m", "", "", ""), rec: ContainerRecommendation{CPURequest: qtyp("2m")}, tol: tol5, wantCPUReq: nil},
-		{name: "memory decrease below 15Mi floor cleared", current: reqsRR("", "100Mi", "", ""), rec: ContainerRecommendation{MemoryRequest: qtyp("90Mi")}, tol: tol5, wantMemReq: nil},
-		{name: "memory decrease above floor kept", current: reqsRR("", "100Mi", "", ""), rec: ContainerRecommendation{MemoryRequest: qtyp("80Mi")}, tol: tol5, wantMemReq: qtyp("80Mi")},
-		{name: "memory large workload percent dominates kept", current: reqsRR("", "2Gi", "", ""), rec: ContainerRecommendation{MemoryRequest: qtyp("1900Mi")}, tol: tol5, wantMemReq: qtyp("1900Mi")},
-		{name: "zero tolerance keeps every decrease", current: reqsRR("1000m", "", "", ""), rec: ContainerRecommendation{CPURequest: qtyp("999m")}, tol: Tolerance{}, wantCPUReq: qtyp("999m")},
+		{name: "cpu increase always kept", current: reqsRR("100m", "", "", ""), rec: ContainerRecommendation{CPURequest: qtyp("110m")}, tol: bands5, wantCPUReq: qtyp("110m")},
+		{name: "cpu small decrease below percent and floor cleared", current: reqsRR("1000m", "", "", ""), rec: ContainerRecommendation{CPURequest: qtyp("995m")}, tol: bands5, wantCPUReq: nil},
+		{name: "cpu decrease above percent kept", current: reqsRR("1000m", "", "", ""), rec: ContainerRecommendation{CPURequest: qtyp("900m")}, tol: bands5, wantCPUReq: qtyp("900m")},
+		{name: "cpu tiny absolute decrease below floor cleared", current: reqsRR("4m", "", "", ""), rec: ContainerRecommendation{CPURequest: qtyp("2m")}, tol: bands5, wantCPUReq: nil},
+		{name: "memory decrease below 15Mi floor cleared", current: reqsRR("", "100Mi", "", ""), rec: ContainerRecommendation{MemoryRequest: qtyp("90Mi")}, tol: bands5, wantMemReq: nil},
+		{name: "memory decrease above floor kept", current: reqsRR("", "100Mi", "", ""), rec: ContainerRecommendation{MemoryRequest: qtyp("80Mi")}, tol: bands5, wantMemReq: qtyp("80Mi")},
+		{name: "memory large workload percent dominates kept", current: reqsRR("", "2Gi", "", ""), rec: ContainerRecommendation{MemoryRequest: qtyp("1900Mi")}, tol: bands5, wantMemReq: qtyp("1900Mi")},
+		{name: "zero tolerance keeps every decrease", current: reqsRR("1000m", "", "", ""), rec: ContainerRecommendation{CPURequest: qtyp("999m")}, tol: Thresholds{}, wantCPUReq: qtyp("999m")},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -225,7 +308,7 @@ func TestClampDecreaseToTolerance(t *testing.T) {
 func TestClampLimitRemovalAlwaysKept(t *testing.T) {
 	cur := reqsRR("", "", "200m", "256Mi")
 	rec := ContainerRecommendation{RemoveCPULimit: true, RemoveMemoryLimit: true}
-	got := clampDecreaseToTolerance(cur, rec, tol5)
+	got := clampDecreaseToTolerance(cur, rec, bands5)
 	if !got.RemoveCPULimit {
 		t.Fatal("cpu limit removal must never be suppressed")
 	}
@@ -242,7 +325,7 @@ func TestClampRecsToTolerance(t *testing.T) {
 			"app":     {CPURequest: qtyp("995m")}, // sub-threshold decrease -> cleared
 			"sidecar": {CPURequest: qtyp("3m")},   // no current -> passes through unchanged
 		}
-		got := clampRecsToTolerance(containers, recs, tol5)
+		got := clampRecsToTolerance(containers, recs, bands5)
 		if got["app"].CPURequest != nil {
 			t.Fatalf("app: want cleared, got %s", got["app"].CPURequest.String())
 		}
@@ -257,7 +340,7 @@ func TestClampRecsToTolerance(t *testing.T) {
 
 	t.Run("empty recs returns same map", func(t *testing.T) {
 		recs := map[string]ContainerRecommendation{}
-		if got := clampRecsToTolerance(containers, recs, tol5); len(got) != 0 {
+		if got := clampRecsToTolerance(containers, recs, bands5); len(got) != 0 {
 			t.Fatalf("want empty, got %d entries", len(got))
 		}
 	})
@@ -270,7 +353,74 @@ func TestContainerChange_MissingResourceMaps(t *testing.T) {
 	current := corev1.ResourceRequirements{}
 	// A rec that wants concrete values must report a mismatch.
 	rec := ContainerRecommendation{CPURequest: qtyp("100m"), MemoryLimit: qtyp("256Mi")}
-	if containerChange(current, rec) != requestChange {
+	if containerChange(current, rec, Thresholds{}) != requestChange {
 		t.Error("expected a request change: nil resource maps vs concrete recommendation")
+	}
+}
+
+// The plan of a pod of two containers, "app" and "side", each running 100m CPU
+// and 100Mi memory: the pod's change is the largest of its containers', and a
+// pod is stale only for a request change.
+func TestPlanFor_Thresholds(t *testing.T) {
+	noUpsize := Tolerance{Downsize: bands5}
+	for _, tc := range []struct {
+		name string
+		tol  Tolerance
+		recs map[string]ContainerRecommendation
+		want podChange
+	}{
+		{
+			name: "a small increase", tol: tol5,
+			recs: map[string]ContainerRecommendation{"app": {CPURequest: qtyp("101m")}},
+			want: nonEvictingChange,
+		},
+		{
+			name: "an increase at the threshold", tol: tol5,
+			recs: map[string]ContainerRecommendation{"app": {CPURequest: qtyp("110m")}},
+			want: requestChange,
+		},
+		{
+			name: "one container's small increase and another's large one", tol: tol5,
+			recs: map[string]ContainerRecommendation{"app": {CPURequest: qtyp("101m")}, "side": {CPURequest: qtyp("200m")}},
+			want: requestChange,
+		},
+		{
+			name: "small increases in both containers", tol: tol5,
+			recs: map[string]ContainerRecommendation{"app": {CPURequest: qtyp("101m")}, "side": {MemoryRequest: qtyp("101Mi")}},
+			want: nonEvictingChange,
+		},
+		{
+			name: "a small increase beside a decrease the downsize threshold withholds", tol: tol5,
+			recs: map[string]ContainerRecommendation{"app": {CPURequest: qtyp("101m"), MemoryRequest: qtyp("99Mi")}},
+			want: nonEvictingChange,
+		},
+		{
+			name: "a small increase beside a decrease past the downsize threshold", tol: tol5,
+			recs: map[string]ContainerRecommendation{"app": {CPURequest: qtyp("101m"), MemoryRequest: qtyp("50Mi")}},
+			want: requestChange,
+		},
+		{
+			name: "a decrease the downsize threshold withholds", tol: tol5,
+			recs: map[string]ContainerRecommendation{"app": {MemoryRequest: qtyp("99Mi")}},
+			want: noChange,
+		},
+		{
+			name: "a small increase, the upsize threshold at zero", tol: noUpsize,
+			recs: map[string]ContainerRecommendation{"app": {CPURequest: qtyp("101m")}},
+			want: requestChange,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pod := &corev1.Pod{Spec: corev1.PodSpec{Containers: []corev1.Container{
+				{Name: "app", Resources: reqsRR("100m", "100Mi", "", "")},
+				{Name: "side", Resources: reqsRR("100m", "100Mi", "", "")},
+			}}}
+
+			plan := planFor(pod, tc.recs, tc.tol)
+
+			if plan.change != tc.want || plan.stale() != (tc.want == requestChange) {
+				t.Errorf("change = %v stale = %v, want %v, stale only for a request change", plan.change, plan.stale(), tc.want)
+			}
+		})
 	}
 }

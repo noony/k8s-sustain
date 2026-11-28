@@ -3,6 +3,7 @@ package workload
 import (
 	"context"
 	"errors"
+	"maps"
 	"slices"
 	"sync"
 	"testing"
@@ -452,7 +453,11 @@ func TestApply_InPlace_PendingPod(t *testing.T) {
 
 func TestApplySettingsFor(t *testing.T) {
 	ongoing, onCreate := sustainv1alpha1.UpdateModeOngoing, sustainv1alpha1.UpdateModeOnCreate
-	defaults := Tolerance{CPUPercent: 5, CPUFloor: resource.MustParse("10m"), MemPercent: 5, MemFloor: resource.MustParse("15Mi")}
+	band := func(percent int32, floor string) Band {
+		return Band{Percent: percent, Floor: resource.MustParse(floor)}
+	}
+	defaultBands := Thresholds{CPU: band(5, "10m"), Memory: band(5, "15Mi")}
+	defaults := Tolerance{Downsize: defaultBands, Upsize: defaultBands}
 	cases := []struct {
 		name   string
 		kind   string
@@ -482,28 +487,55 @@ func TestApplySettingsFor(t *testing.T) {
 			want: ApplySettings{IgnoreSafeToEvict: true, Tolerance: defaults},
 		},
 		{
-			name: "a threshold overrides its resource's defaults only", kind: "Deployment",
+			name: "a downsize threshold overrides its resource's defaults only", kind: "Deployment",
 			mutate: func(rs *sustainv1alpha1.RightSizingSpec) {
 				rs.ResourcesConfigs.CPU.DownsizeThreshold = &sustainv1alpha1.DownsizeThreshold{Percent: ptr.To[int32](20), MinDecrease: ptr.To(resource.MustParse("50m"))}
 			},
-			want: ApplySettings{Tolerance: Tolerance{CPUPercent: 20, CPUFloor: resource.MustParse("50m"), MemPercent: 5, MemFloor: resource.MustParse("15Mi")}},
+			want: ApplySettings{Tolerance: Tolerance{Downsize: Thresholds{CPU: band(20, "50m"), Memory: band(5, "15Mi")}, Upsize: defaultBands}},
 		},
 		{
-			name: "an unset half of a threshold keeps its default", kind: "Deployment",
+			name: "an unset half of a downsize threshold keeps its default", kind: "Deployment",
 			mutate: func(rs *sustainv1alpha1.RightSizingSpec) {
 				rs.ResourcesConfigs.CPU.DownsizeThreshold = &sustainv1alpha1.DownsizeThreshold{Percent: ptr.To[int32](30)}
 				rs.ResourcesConfigs.Memory.DownsizeThreshold = &sustainv1alpha1.DownsizeThreshold{MinDecrease: ptr.To(resource.MustParse("40Mi"))}
 			},
-			want: ApplySettings{Tolerance: Tolerance{CPUPercent: 30, CPUFloor: resource.MustParse("10m"), MemPercent: 5, MemFloor: resource.MustParse("40Mi")}},
+			want: ApplySettings{Tolerance: Tolerance{Downsize: Thresholds{CPU: band(30, "10m"), Memory: band(5, "40Mi")}, Upsize: defaultBands}},
 		},
 		{
-			name: "zero thresholds act on every decrease", kind: "Deployment",
+			name: "zero downsize thresholds act on every decrease", kind: "Deployment",
 			mutate: func(rs *sustainv1alpha1.RightSizingSpec) {
 				zero := &sustainv1alpha1.DownsizeThreshold{Percent: ptr.To[int32](0), MinDecrease: ptr.To(resource.MustParse("0"))}
 				rs.ResourcesConfigs.CPU.DownsizeThreshold, rs.ResourcesConfigs.Memory.DownsizeThreshold = zero, zero
 			},
-			want: ApplySettings{Tolerance: Tolerance{CPUFloor: resource.MustParse("0"), MemFloor: resource.MustParse("0")}},
+			want: ApplySettings{Tolerance: Tolerance{Downsize: Thresholds{CPU: band(0, "0"), Memory: band(0, "0")}, Upsize: defaultBands}},
 		},
+		{
+			name: "an upsize threshold overrides its resource's defaults only", kind: "Deployment",
+			mutate: func(rs *sustainv1alpha1.RightSizingSpec) {
+				rs.ResourcesConfigs.Memory.UpsizeThreshold = &sustainv1alpha1.UpsizeThreshold{Percent: ptr.To[int32](20), MinIncrease: ptr.To(resource.MustParse("64Mi"))}
+			},
+			want: ApplySettings{Tolerance: Tolerance{Downsize: defaultBands, Upsize: Thresholds{CPU: band(5, "10m"), Memory: band(20, "64Mi")}}},
+		},
+		{
+			name: "an unset half of an upsize threshold keeps its default", kind: "Deployment",
+			mutate: func(rs *sustainv1alpha1.RightSizingSpec) {
+				rs.ResourcesConfigs.CPU.UpsizeThreshold = &sustainv1alpha1.UpsizeThreshold{Percent: ptr.To[int32](30)}
+				rs.ResourcesConfigs.Memory.UpsizeThreshold = &sustainv1alpha1.UpsizeThreshold{MinIncrease: ptr.To(resource.MustParse("40Mi"))}
+			},
+			want: ApplySettings{Tolerance: Tolerance{Downsize: defaultBands, Upsize: Thresholds{CPU: band(30, "10m"), Memory: band(5, "40Mi")}}},
+		},
+		{
+			name: "zero upsize thresholds evict for every increase", kind: "Deployment",
+			mutate: func(rs *sustainv1alpha1.RightSizingSpec) {
+				zero := &sustainv1alpha1.UpsizeThreshold{Percent: ptr.To[int32](0), MinIncrease: ptr.To(resource.MustParse("0"))}
+				rs.ResourcesConfigs.CPU.UpsizeThreshold, rs.ResourcesConfigs.Memory.UpsizeThreshold = zero, zero
+			},
+			want: ApplySettings{Tolerance: Tolerance{Downsize: defaultBands, Upsize: Thresholds{CPU: band(0, "0"), Memory: band(0, "0")}}},
+		},
+	}
+	sameBands := func(a, b Thresholds) bool {
+		same := func(a, b Band) bool { return a.Percent == b.Percent && a.Floor.Cmp(b.Floor) == 0 }
+		return same(a.CPU, b.CPU) && same(a.Memory, b.Memory)
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -517,8 +549,7 @@ func TestApplySettingsFor(t *testing.T) {
 			if got.RecommendOnly != tc.want.RecommendOnly || got.DryRun != tc.want.DryRun || got.IgnoreSafeToEvict != tc.want.IgnoreSafeToEvict {
 				t.Errorf("settings = %+v, want %+v", got, tc.want)
 			}
-			g, w := got.Tolerance, tc.want.Tolerance
-			if g.CPUPercent != w.CPUPercent || g.MemPercent != w.MemPercent || g.CPUFloor.Cmp(w.CPUFloor) != 0 || g.MemFloor.Cmp(w.MemFloor) != 0 {
+			if g, w := got.Tolerance, tc.want.Tolerance; !sameBands(g.Downsize, w.Downsize) || !sameBands(g.Upsize, w.Upsize) {
 				t.Errorf("tolerance = %+v, want %+v", g, w)
 			}
 		})
@@ -648,13 +679,22 @@ func TestApply_ContainersAreWhatChangedOnThePods(t *testing.T) {
 	}
 }
 
-// A change to limits alone never evicts a pod (docs/adr/0009): it is resized
-// in place where the cluster supports it, and otherwise waits for the pod's
-// replacement, which the webhook gives the new limits. Either way the pod is
-// not stale. A limit the guard raises with a rising request belongs to a
-// request change, applied as any other.
-func TestApply_LimitsAloneNeverEvict(t *testing.T) {
+// A change that never evicts, limits alone (docs/adr/0009) or a request
+// increase below the upsize threshold (docs/adr/0012), is resized in place
+// where the cluster supports it, and otherwise waits for the pod's
+// replacement, which the webhook gives the Recommendation. Either way the pod
+// is not stale, and an increase left unapplied is counted as suppressed. An
+// increase at the threshold in any container makes the whole pod a request
+// change, and so does a limit the guard raises with such a request.
+//
+// The pod runs "app" at 100m CPU (limit 200m) and 100Mi memory: under tol5 its
+// CPU request may rise by less than 10m without an eviction.
+func TestApply_ChangesThatNeverEvict(t *testing.T) {
+	cpu := func(request string) map[string]ContainerRecommendation {
+		return map[string]ContainerRecommendation{"app": {CPURequest: qtyp(request)}}
+	}
 	limitsAlone := map[string]ContainerRecommendation{"app": {CPURequest: qtyp("100m"), CPULimit: qtyp("400m")}}
+	heldCPUIncrease := map[Suppression]int{{corev1.ResourceCPU, Increase}: 1}
 	invalid := apierrors.NewInvalid(corev1.SchemeGroupVersion.WithKind("Pod").GroupKind(), "p", nil)
 	for _, tc := range []struct {
 		name         string
@@ -662,10 +702,16 @@ func TestApply_LimitsAloneNeverEvict(t *testing.T) {
 		inPlace      bool
 		pending      bool
 		rejectResize bool
-		recs         map[string]ContainerRecommendation
-		wantResized  []string
-		wantEvicted  []string
-		wantStale    int
+		// side, when set, is the CPU request of a second container, "side".
+		side        string
+		safeToEvict string
+		// tol defaults to tol5.
+		tol            *Tolerance
+		recs           map[string]ContainerRecommendation
+		wantResized    []string
+		wantEvicted    []string
+		wantStale      int
+		wantSuppressed map[Suppression]int
 	}{
 		{name: "limits alone, resized in place", member: testMember(), inPlace: true, recs: limitsAlone, wantResized: []string{"p"}},
 		{name: "limits alone without in-place resize", member: testMember(), recs: limitsAlone},
@@ -673,16 +719,75 @@ func TestApply_LimitsAloneNeverEvict(t *testing.T) {
 		{name: "limits alone, resize rejected", member: testMember(), inPlace: true, rejectResize: true, recs: limitsAlone},
 		{
 			name: "limits alone beside a request decrease the tolerance withholds", member: testMember(),
-			recs: map[string]ContainerRecommendation{"app": {CPURequest: qtyp("98m"), CPULimit: qtyp("400m")}},
+			recs:           map[string]ContainerRecommendation{"app": {CPURequest: qtyp("98m"), CPULimit: qtyp("400m")}},
+			wantSuppressed: map[Suppression]int{{corev1.ResourceCPU, Decrease}: 1},
 		},
 		{name: "limits alone on an in-place-only kind without in-place resize", member: jobMember(), recs: limitsAlone},
 		{
 			name: "a request rising past the limit the guard raises, evicted", member: testMember(),
-			recs: map[string]ContainerRecommendation{"app": {CPURequest: qtyp("300m")}}, wantEvicted: []string{"p"},
+			recs: cpu("300m"), wantEvicted: []string{"p"},
 		},
 		{
 			name: "a request rising past the limit the guard raises, resized", member: testMember(), inPlace: true,
-			recs: map[string]ContainerRecommendation{"app": {CPURequest: qtyp("300m")}}, wantResized: []string{"p"},
+			recs: cpu("300m"), wantResized: []string{"p"},
+		},
+
+		{name: "a small increase without in-place resize", member: testMember(), recs: cpu("101m"), wantSuppressed: heldCPUIncrease},
+		{name: "a small increase, resized in place", member: testMember(), inPlace: true, recs: cpu("101m"), wantResized: []string{"p"}},
+		{name: "a small increase on a Pending pod", member: testMember(), inPlace: true, pending: true, recs: cpu("101m"), wantSuppressed: heldCPUIncrease},
+		{name: "a small increase on a Pending pod without in-place resize", member: testMember(), pending: true, recs: cpu("101m"), wantSuppressed: heldCPUIncrease},
+		{
+			name: "a small increase, resize rejected", member: testMember(), inPlace: true, rejectResize: true,
+			recs: cpu("101m"), wantSuppressed: heldCPUIncrease,
+		},
+		{name: "a small increase on an in-place-only kind without in-place resize", member: jobMember(), recs: cpu("101m")},
+		{name: "a small increase on an in-place-only kind, resized", member: jobMember(), inPlace: true, recs: cpu("101m"), wantResized: []string{"p"}},
+		{
+			name: "a small increase on an in-place-only kind, resize rejected", member: jobMember(), inPlace: true, rejectResize: true,
+			recs: cpu("101m"), wantSuppressed: heldCPUIncrease,
+		},
+		{name: "an increase just below the threshold", member: testMember(), recs: cpu("109m"), wantSuppressed: heldCPUIncrease},
+		{name: "an increase at the threshold, evicted", member: testMember(), recs: cpu("110m"), wantEvicted: []string{"p"}},
+		{name: "an increase at the threshold, resized", member: testMember(), inPlace: true, recs: cpu("110m"), wantResized: []string{"p"}},
+		{
+			name: "an increase at the threshold, resize rejected", member: testMember(), inPlace: true, rejectResize: true,
+			recs: cpu("110m"), wantEvicted: []string{"p"},
+		},
+		{name: "an increase at the threshold on a Pending pod", member: testMember(), inPlace: true, pending: true, recs: cpu("110m"), wantEvicted: []string{"p"}},
+		{
+			name: "a small increase beside a decrease the tolerance withholds", member: testMember(),
+			recs:           map[string]ContainerRecommendation{"app": {CPURequest: qtyp("101m"), MemoryRequest: qtyp("99Mi")}},
+			wantSuppressed: map[Suppression]int{{corev1.ResourceCPU, Increase}: 1, {corev1.ResourceMemory, Decrease}: 1},
+		},
+		{
+			name: "a small increase beside a decrease past its threshold", member: testMember(),
+			recs:        map[string]ContainerRecommendation{"app": {CPURequest: qtyp("101m"), MemoryRequest: qtyp("50Mi")}},
+			wantEvicted: []string{"p"},
+		},
+		{
+			name: "one container's small increase beside another's large one, evicted", member: testMember(), side: "100m",
+			recs:        map[string]ContainerRecommendation{"app": {CPURequest: qtyp("101m")}, "side": {CPURequest: qtyp("200m")}},
+			wantEvicted: []string{"p"},
+		},
+		{
+			name: "one container's small increase beside another's large one, resized", member: testMember(), inPlace: true, side: "100m",
+			recs:        map[string]ContainerRecommendation{"app": {CPURequest: qtyp("101m")}, "side": {CPURequest: qtyp("200m")}},
+			wantResized: []string{"p"},
+		},
+		{
+			// What keeps the pod as it is is not the upsize threshold.
+			name: "one container's small increase beside another's large one, the pod not safe to evict", member: testMember(), side: "100m", safeToEvict: "false",
+			recs:      map[string]ContainerRecommendation{"app": {CPURequest: qtyp("101m")}, "side": {CPURequest: qtyp("200m")}},
+			wantStale: 1,
+		},
+		{
+			name: "small increases in two containers", member: testMember(), side: "100m",
+			recs:           map[string]ContainerRecommendation{"app": {CPURequest: qtyp("101m")}, "side": {CPURequest: qtyp("101m")}},
+			wantSuppressed: heldCPUIncrease,
+		},
+		{
+			name: "a small increase, the upsize threshold at zero", member: testMember(), tol: &Tolerance{Downsize: bands5},
+			recs: cpu("101m"), wantEvicted: []string{"p"},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -690,10 +795,19 @@ func TestApply_LimitsAloneNeverEvict(t *testing.T) {
 			if tc.member.Kind == "Job" {
 				newPod = jobPod
 			}
-			pod := newPod("p", corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("100m")})
+			pod := newPod("p", corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("100m"), corev1.ResourceMemory: resource.MustParse("100Mi")})
 			pod.Spec.Containers[0].Resources.Limits = corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("200m")}
+			if tc.side != "" {
+				pod.Spec.Containers = append(pod.Spec.Containers, corev1.Container{
+					Name:      "side",
+					Resources: corev1.ResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse(tc.side)}},
+				})
+			}
 			if tc.pending {
 				pod.Status.Phase, pod.Status.Conditions = corev1.PodPending, nil
+			}
+			if tc.safeToEvict != "" {
+				withSafeToEvictAnnotation(pod, tc.safeToEvict)
 			}
 			var acts podActions
 			c := acts.client(t, pod, tc.member.Object)
@@ -704,8 +818,12 @@ func TestApply_LimitsAloneNeverEvict(t *testing.T) {
 					},
 				})
 			}
+			tol := tol5
+			if tc.tol != nil {
+				tol = *tc.tol
+			}
 
-			out := New(c, tc.inPlace, testEvictionOpts()...).Apply(context.Background(), tc.member, tc.recs, ApplySettings{Tolerance: tol5})
+			out := New(c, tc.inPlace, testEvictionOpts()...).Apply(context.Background(), declaring(tc.member, pod), tc.recs, ApplySettings{Tolerance: tol})
 
 			if out.Kind != ResultDone {
 				t.Fatalf("result = %+v, want done", out)
@@ -715,6 +833,9 @@ func TestApply_LimitsAloneNeverEvict(t *testing.T) {
 			}
 			if out.Pods != (PodCounts{Total: 1, Stale: tc.wantStale}) {
 				t.Errorf("counts = %+v, want {1 %d}", out.Pods, tc.wantStale)
+			}
+			if !maps.Equal(out.Suppressed, tc.wantSuppressed) {
+				t.Errorf("suppressed = %v, want %v", out.Suppressed, tc.wantSuppressed)
 			}
 		})
 	}

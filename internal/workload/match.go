@@ -2,6 +2,7 @@ package workload
 
 import (
 	"fmt"
+	"slices"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -16,13 +17,18 @@ type podChange int
 
 const (
 	noChange podChange = iota
-	// limitChange: the requests already match and only limits differ. It
-	// never evicts a pod (docs/adr/0009).
-	limitChange
-	// requestChange: a request differs. A limit the guard raises along with
-	// a rising request is part of it, not a change to limits alone.
+	// nonEvictingChange: only limits differ (docs/adr/0009), or requests rise
+	// by less than the upsize threshold (docs/adr/0012). It is resized in
+	// place where the pod can be, never evicts a pod and is not stale.
+	nonEvictingChange
+	// requestChange: a request falls, or rises by at least the upsize
+	// threshold. Everything else the Recommendation changes on the pod is
+	// applied with it: a limit the guard raises along with the request, a
+	// smaller increase of another request.
 	requestChange
 )
+
+var cpuAndMemory = []corev1.ResourceName{corev1.ResourceCPU, corev1.ResourceMemory}
 
 // containerChange is what applying rec to a container changes in its
 // CPU/memory requests and limits, the limit Inject raises to a request
@@ -36,15 +42,21 @@ const (
 // request/limit reads as a zero Quantity, so unset and explicit zero compare
 // equal. Remove*Limit changes nothing when the current limit is unset or zero.
 // Comparison is numeric, so 1000m and 1 match while 100m and 101m do not.
-func containerChange(current corev1.ResourceRequirements, rec ContainerRecommendation) podChange {
+//
+// rec is read as it is: a decrease the downsize threshold withholds must
+// already be cleared from it.
+func containerChange(current corev1.ResourceRequirements, rec ContainerRecommendation, upsize Thresholds) podChange {
 	out, _, changed := applyTo(current, rec)
-	switch {
-	case !changed:
+	if !changed {
 		return noChange
-	case !requestsEqual(current, out):
-		return requestChange
 	}
-	return limitChange
+	for _, name := range cpuAndMemory {
+		from, to := current.Requests[name], out.Requests[name]
+		if moved := to.Cmp(from); moved < 0 || (moved > 0 && !upsize.of(name).smallIncrease(from, to)) {
+			return requestChange
+		}
+	}
+	return nonEvictingChange
 }
 
 // podPlan is what applying a Recommendation means for one pod. Both what the
@@ -61,23 +73,44 @@ type podPlan struct {
 	// moves between passes must not hide a request the pod never got
 	// (docs/adr/0011).
 	staged stagedResize
+	// small lists the request increases below the upsize threshold: those
+	// applying recs makes, and those of a staged resize the kubelet reports a
+	// verdict on.
+	small []smallIncrease
+}
+
+// smallIncrease is a request of a container rising by less than the upsize
+// threshold.
+type smallIncrease struct {
+	container string
+	resource  corev1.ResourceName
 }
 
 // planFor plans applying recs to pod under tol. Only regular and sidecar
 // containers count: a classic init container has already exited.
 func planFor(pod *corev1.Pod, recs map[string]ContainerRecommendation, tol Tolerance) podPlan {
-	pl := podPlan{recs: clampRecsToTolerance(podContainers(pod), recs, tol)}
+	pl := podPlan{recs: clampRecsToTolerance(podContainers(pod), recs, tol.Downsize)}
 	pl.staged.verdict, pl.staged.since = resizeVerdict(pod)
 	enacted := enactedResources(pod)
 	for _, c := range resizable(pod) {
 		target := c.Resources
 		if rec, ok := pl.recs[c.Name]; ok {
 			target, _, _ = applyTo(c.Resources, rec)
-			pl.change = max(pl.change, containerChange(c.Resources, rec))
+			pl.change = max(pl.change, containerChange(c.Resources, rec, tol.Upsize))
 		}
+		var (
+			running  corev1.ResourceRequirements
+			reported bool
+		)
 		if pl.staged.verdict != "" {
-			running, reported := enacted[c.Name]
-			pl.staged.observe(c.Resources, target, running, reported)
+			running, reported = enacted[c.Name]
+			pl.staged.observe(c.Resources, target, running, reported, tol.Upsize)
+		}
+		for _, name := range cpuAndMemory {
+			band, staged := tol.Upsize.of(name), c.Resources.Requests[name]
+			if band.smallIncrease(staged, target.Requests[name]) || (reported && band.smallIncrease(running.Requests[name], staged)) {
+				pl.small = append(pl.small, smallIncrease{container: c.Name, resource: name})
+			}
 		}
 	}
 	return pl
@@ -86,10 +119,27 @@ func planFor(pod *corev1.Pod, recs map[string]ContainerRecommendation, tol Toler
 // stale reports whether the pod counts stale: a request it runs differs from
 // the Recommendation by more than the Policy tolerates. Its spec differs, or
 // its spec carries a request the kubelet has not enacted and reports a
-// verdict on (docs/adr/0011). A change to limits alone is resized in place or
-// waits for the pod's replacement, and like a suppressed decrease it is not
-// drift.
+// verdict on (docs/adr/0011). A change that never evicts (limits alone, a
+// request increase below the upsize threshold) is resized in place or waits
+// for the pod's replacement, and like a suppressed decrease it is not drift.
 func (pl podPlan) stale() bool { return pl.change == requestChange || pl.staged.unenacted() }
+
+// heldIncreases names the resources whose small request increase the upsize
+// threshold left unapplied on the pod, in a pass that evicted nothing and
+// resized the containers written. A stale pod has none: the threshold is not
+// what keeps it as it is.
+func (pl podPlan) heldIncreases(written []string) []corev1.ResourceName {
+	if pl.stale() {
+		return nil
+	}
+	var out []corev1.ResourceName
+	for _, inc := range pl.small {
+		if !slices.Contains(written, inc.container) && !slices.Contains(out, inc.resource) {
+			out = append(out, inc.resource)
+		}
+	}
+	return out
+}
 
 // settledByResize reports whether a resize submitted on the plan leaves the
 // pod counted as fixed for the pass. One submitted onto a request the kubelet
@@ -120,10 +170,14 @@ type stagedResize struct {
 	// while the reason stays the same, a newer resize deferred too included,
 	// and loses it when it restarts.
 	since time.Time
-	// requests: the staged resize changes a request, or the kubelet reports
-	// no resources for a container, which may hide one.
+	// requests: the staged resize lowers a request or raises one by at least
+	// the upsize threshold, measured from what the kubelet enacted, or the
+	// kubelet reports no resources for a container, which may hide either. A
+	// smaller raise is no more a reason to evict the pod, or to count it
+	// stale, staged than it was when it was submitted (docs/adr/0012).
 	requests bool
-	// raises: the staged resize raises a request the kubelet reports.
+	// raises: the staged resize raises a request the kubelet reports by at
+	// least the upsize threshold.
 	raises bool
 	// eased: the Recommendation now asks less than the staged value for a
 	// request the staged resize raised, or may have in a container the
@@ -156,12 +210,13 @@ func resizeVerdict(pod *corev1.Pod) (string, time.Time) {
 
 // observe adds one container to s: the resources its spec carries, those the
 // Recommendation asks for it, and those the kubelet reports it runs, if any.
-func (s *stagedResize) observe(spec, target, running corev1.ResourceRequirements, reported bool) {
-	for _, name := range []corev1.ResourceName{corev1.ResourceCPU, corev1.ResourceMemory} {
+func (s *stagedResize) observe(spec, target, running corev1.ResourceRequirements, reported bool, upsize Thresholds) {
+	for _, name := range cpuAndMemory {
 		staged, asked, ran := spec.Requests[name], target.Requests[name], running.Requests[name]
 		raised := reported && staged.Cmp(ran) > 0
-		s.requests = s.requests || !reported || staged.Cmp(ran) != 0
-		s.raises = s.raises || raised
+		small := raised && upsize.of(name).smallIncrease(ran, staged)
+		s.requests = s.requests || !reported || (staged.Cmp(ran) != 0 && !small)
+		s.raises = s.raises || (raised && !small)
 		s.eased = s.eased || ((raised || !reported) && asked.Cmp(staged) < 0)
 	}
 }
@@ -175,8 +230,8 @@ func (s stagedResize) unenacted() bool { return s.verdict != "" && s.requests }
 // Error, or has Deferred a request increase for longer than deferredTimeout
 // (docs/adr/0011). A Recommendation asking at least as much cannot fare
 // better, so it is not submitted; one that eases a request is, since it may
-// fit. A decrease, a change to limits alone and a verdict the kubelet did not
-// date are left to the kubelet for as long as it takes.
+// fit. A decrease, a change that never evicts and a verdict the kubelet did
+// not date are left to the kubelet for as long as it takes.
 func (s stagedResize) givenUp(now time.Time, deferredTimeout time.Duration) string {
 	if !s.unenacted() || s.eased {
 		return ""
@@ -192,71 +247,110 @@ func (s stagedResize) givenUp(now time.Time, deferredTimeout time.Duration) stri
 	return ""
 }
 
-// Default downsize threshold of a Policy that configures none: 5% of the
-// current value, at least 10m CPU or 15Mi memory.
-const defaultDownsizePercent int32 = 5
+// Default thresholds of a Policy that configures none, downsize and upsize
+// alike: 5% of the current value, at least 10m CPU or 15Mi memory.
+const defaultThresholdPercent int32 = 5
 
 var (
-	defaultCPUDownsizeFloor    = resource.MustParse("10m")
-	defaultMemoryDownsizeFloor = resource.MustParse("15Mi")
+	defaultCPUThresholdFloor    = resource.MustParse("10m")
+	defaultMemoryThresholdFloor = resource.MustParse("15Mi")
 )
 
-// Tolerance carries the per-resource asymmetric downsize bands. The zero value
-// disables suppression (band 0 => every decrease is acted on).
-type Tolerance struct {
-	CPUPercent int32
-	CPUFloor   resource.Quantity
-	MemPercent int32
-	MemFloor   resource.Quantity
+// Band is the size below which a change is too small to act on:
+// max(Percent% of the current value, Floor).
+type Band struct {
+	Percent int32
+	Floor   resource.Quantity
 }
 
-// toleranceOf resolves a Policy's per-resource downsize thresholds, each unset
-// value taking its default. Setting both percent and minDecrease to 0 acts on
-// every decrease of that resource.
-func toleranceOf(rs sustainv1alpha1.ResourcesConfigs) Tolerance {
-	cp, cf := downsizeThreshold(rs.CPU.DownsizeThreshold, defaultCPUDownsizeFloor)
-	mp, mf := downsizeThreshold(rs.Memory.DownsizeThreshold, defaultMemoryDownsizeFloor)
-	return Tolerance{CPUPercent: cp, CPUFloor: cf, MemPercent: mp, MemFloor: mf}
+// Thresholds holds one Band per resource.
+type Thresholds struct {
+	CPU, Memory Band
 }
 
-func downsizeThreshold(t *sustainv1alpha1.DownsizeThreshold, defFloor resource.Quantity) (int32, resource.Quantity) {
-	pct, floor := defaultDownsizePercent, defFloor
-	if t != nil {
-		if t.Percent != nil {
-			pct = *t.Percent
-		}
-		if t.MinDecrease != nil {
-			floor = *t.MinDecrease
-		}
+func (t Thresholds) of(name corev1.ResourceName) Band {
+	if name == corev1.ResourceMemory {
+		return t.Memory
 	}
-	return pct, floor
+	return t.CPU
 }
 
-// withinDecrease reports whether rec is a DECREASE from current that is smaller
-// than the band max(percent% of current, floor) and should therefore be left
-// alone. A nil rec, an increase, or an exact match return false — those are
-// handled unchanged downstream (nil = leave alone; increase/equal flow through
-// containerChange).
+// Tolerance carries a Policy's thresholds for the changes too small to disturb
+// a pod for. The zero value tolerates nothing: every decrease is acted on and
+// every request increase may evict.
+type Tolerance struct {
+	// Downsize withholds a decrease of a request or a limit below its band.
+	Downsize Thresholds
+	// Upsize keeps a pod from being evicted, and from counting stale, for a
+	// request increase below its band. A resize in place applies the increase
+	// all the same (docs/adr/0012).
+	Upsize Thresholds
+}
+
+// toleranceOf resolves a Policy's per-resource thresholds, each unset value
+// taking its default. Setting both the percent and the minimum of one to 0
+// tolerates nothing in that direction for that resource.
+func toleranceOf(rs sustainv1alpha1.ResourcesConfigs) Tolerance {
+	return Tolerance{
+		Downsize: Thresholds{CPU: downsizeBand(rs.CPU, defaultCPUThresholdFloor), Memory: downsizeBand(rs.Memory, defaultMemoryThresholdFloor)},
+		Upsize:   Thresholds{CPU: upsizeBand(rs.CPU, defaultCPUThresholdFloor), Memory: upsizeBand(rs.Memory, defaultMemoryThresholdFloor)},
+	}
+}
+
+func downsizeBand(rc sustainv1alpha1.ResourceConfig, defFloor resource.Quantity) Band {
+	if t := rc.DownsizeThreshold; t != nil {
+		return bandOf(t.Percent, t.MinDecrease, defFloor)
+	}
+	return bandOf(nil, nil, defFloor)
+}
+
+func upsizeBand(rc sustainv1alpha1.ResourceConfig, defFloor resource.Quantity) Band {
+	if t := rc.UpsizeThreshold; t != nil {
+		return bandOf(t.Percent, t.MinIncrease, defFloor)
+	}
+	return bandOf(nil, nil, defFloor)
+}
+
+func bandOf(percent *int32, floor *resource.Quantity, defFloor resource.Quantity) Band {
+	b := Band{Percent: defaultThresholdPercent, Floor: defFloor}
+	if percent != nil {
+		b.Percent = *percent
+	}
+	if floor != nil {
+		b.Floor = *floor
+	}
+	return b
+}
+
+// covers reports whether a change of delta from current is smaller than the
+// band.
 //
 // Arithmetic is in milli-units (MilliValue) so CPU (millicores) and memory
-// (milli-bytes) share one code path. percent is divided into current first to
-// keep the multiplication well clear of int64 overflow for realistic sizes.
-func withinDecrease(current, rec *resource.Quantity, percent int32, floor resource.Quantity) bool {
+// (milli-bytes) share one code path.
+func (b Band) covers(current, delta int64) bool {
+	// /100 before *percent keeps the product clear of int64 overflow; it rounds
+	// the band down by sub-percent amounts, which errs toward acting (the floor
+	// rescues small workloads where the rounding would otherwise bite).
+	return delta < max(current/100*int64(b.Percent), b.Floor.MilliValue())
+}
+
+// smallIncrease reports whether to is an increase from from that the band
+// covers.
+func (b Band) smallIncrease(from, to resource.Quantity) bool {
+	delta := to.MilliValue() - from.MilliValue()
+	return delta > 0 && b.covers(from.MilliValue(), delta)
+}
+
+// withinDecrease reports whether rec is a DECREASE from current that the band
+// covers and should therefore be left alone. A nil rec, an increase, or an
+// exact match return false — those are handled unchanged downstream (nil =
+// leave alone; increase/equal flow through containerChange).
+func withinDecrease(current, rec *resource.Quantity, band Band) bool {
 	if rec == nil {
 		return false
 	}
 	delta := current.MilliValue() - rec.MilliValue()
-	if delta <= 0 {
-		return false // increase or exact match
-	}
-	// /100 before *percent keeps the product clear of int64 overflow; it rounds
-	// the band down by sub-percent amounts, which errs toward acting (the floor
-	// rescues small workloads where the rounding would otherwise bite).
-	band := current.MilliValue() / 100 * int64(percent)
-	if fm := floor.MilliValue(); fm > band {
-		band = fm
-	}
-	return delta < band
+	return delta > 0 && band.covers(current.MilliValue(), delta)
 }
 
 // clampDecreaseToTolerance returns a copy of rec in which each dimension that is
@@ -265,18 +359,18 @@ func withinDecrease(current, rec *resource.Quantity, percent int32, floor resour
 // removals are always significant and never cleared. containerChange and
 // Inject treat the cleared (nil) dimensions as no-ops, so this is the single
 // enforcement point for the asymmetric downsize threshold.
-func clampDecreaseToTolerance(current corev1.ResourceRequirements, rec ContainerRecommendation, tol Tolerance) ContainerRecommendation {
+func clampDecreaseToTolerance(current corev1.ResourceRequirements, rec ContainerRecommendation, downsize Thresholds) ContainerRecommendation {
 	out := rec
-	if withinDecrease(current.Requests.Cpu(), out.CPURequest, tol.CPUPercent, tol.CPUFloor) {
+	if withinDecrease(current.Requests.Cpu(), out.CPURequest, downsize.CPU) {
 		out.CPURequest = nil
 	}
-	if !out.RemoveCPULimit && withinDecrease(current.Limits.Cpu(), out.CPULimit, tol.CPUPercent, tol.CPUFloor) {
+	if !out.RemoveCPULimit && withinDecrease(current.Limits.Cpu(), out.CPULimit, downsize.CPU) {
 		out.CPULimit = nil
 	}
-	if withinDecrease(current.Requests.Memory(), out.MemoryRequest, tol.MemPercent, tol.MemFloor) {
+	if withinDecrease(current.Requests.Memory(), out.MemoryRequest, downsize.Memory) {
 		out.MemoryRequest = nil
 	}
-	if !out.RemoveMemoryLimit && withinDecrease(current.Limits.Memory(), out.MemoryLimit, tol.MemPercent, tol.MemFloor) {
+	if !out.RemoveMemoryLimit && withinDecrease(current.Limits.Memory(), out.MemoryLimit, downsize.Memory) {
 		out.MemoryLimit = nil
 	}
 	return out
@@ -286,7 +380,7 @@ func clampDecreaseToTolerance(current corev1.ResourceRequirements, rec Container
 // whose container is present in current, keyed by container name. Recs whose
 // container is not found pass through unchanged (tolerance can't be evaluated
 // without a current value). The input map is never mutated.
-func clampRecsToTolerance(current []corev1.Container, recs map[string]ContainerRecommendation, tol Tolerance) map[string]ContainerRecommendation {
+func clampRecsToTolerance(current []corev1.Container, recs map[string]ContainerRecommendation, downsize Thresholds) map[string]ContainerRecommendation {
 	if len(recs) == 0 {
 		return recs
 	}
@@ -297,7 +391,7 @@ func clampRecsToTolerance(current []corev1.Container, recs map[string]ContainerR
 	out := make(map[string]ContainerRecommendation, len(recs))
 	for name, rec := range recs {
 		if c, ok := byName[name]; ok {
-			out[name] = clampDecreaseToTolerance(c.Resources, rec, tol)
+			out[name] = clampDecreaseToTolerance(c.Resources, rec, downsize)
 		} else {
 			out[name] = rec
 		}
@@ -305,21 +399,21 @@ func clampRecsToTolerance(current []corev1.Container, recs map[string]ContainerR
 	return out
 }
 
-// observeSuppressed reports every dimension cleared between orig and clamped
-// (same keys) through observe — observe("cpu") and/or observe("memory") once
-// each for any dimension present in orig but cleared in clamped. observe may be
-// nil.
-func observeSuppressed(orig, clamped map[string]ContainerRecommendation, observe func(resource string)) {
-	if observe == nil {
-		return
-	}
+// suppressedDecreases names the resources with a decrease, of a request or a
+// limit of any container, present in orig and cleared in clamped (same keys).
+func suppressedDecreases(orig, clamped map[string]ContainerRecommendation) []corev1.ResourceName {
+	var cpu, memory bool
 	for name, o := range orig {
 		c := clamped[name]
-		if (o.CPURequest != nil && c.CPURequest == nil) || (o.CPULimit != nil && c.CPULimit == nil) {
-			observe("cpu")
-		}
-		if (o.MemoryRequest != nil && c.MemoryRequest == nil) || (o.MemoryLimit != nil && c.MemoryLimit == nil) {
-			observe("memory")
-		}
+		cpu = cpu || (o.CPURequest != nil && c.CPURequest == nil) || (o.CPULimit != nil && c.CPULimit == nil)
+		memory = memory || (o.MemoryRequest != nil && c.MemoryRequest == nil) || (o.MemoryLimit != nil && c.MemoryLimit == nil)
 	}
+	var out []corev1.ResourceName
+	if cpu {
+		out = append(out, corev1.ResourceCPU)
+	}
+	if memory {
+		out = append(out, corev1.ResourceMemory)
+	}
+	return out
 }

@@ -821,30 +821,38 @@ func TestSeries_IdentityHealthAggregatesMembers(t *testing.T) {
 	}
 }
 
-// A decrease the downsize threshold withholds is counted under the identity,
-// never under the owner-name member whose pod it was withheld from.
+// What the Policy's thresholds withhold from a pod is counted under the
+// identity, by resource and direction, never under the owner-name member whose
+// pod it was withheld from: a decrease below the downsize threshold, and a
+// request increase below the upsize threshold that the pod cannot be resized
+// for.
 func TestSeries_RecycleSuppressedCountsUnderIdentity(t *testing.T) {
 	const ns = "suppressed"
 	policy := ongoingDeployments("p")
-	policy.Spec.RightSizing.ResourcesConfigs.CPU.DownsizeThreshold = &sustainv1alpha1.DownsizeThreshold{Percent: ptr.To[int32](100)}
-	r := reconcilerWithInputs(t, usageFor(ns, "Deployment", "web"), true,
+	rc := &policy.Spec.RightSizing.ResourcesConfigs
+	rc.CPU.DownsizeThreshold = &sustainv1alpha1.DownsizeThreshold{Percent: ptr.To[int32](100)}
+	rc.Memory.UpsizeThreshold = &sustainv1alpha1.UpsizeThreshold{MinIncrease: ptr.To(resource.MustParse("1Gi"))}
+	r := reconcilerWithInputs(t, usageFor(ns, "Deployment", "web"), false,
 		policy, groupedDeployment(ns, "web-blue", "web", "p"), deploymentPod(ns, "web-blue-pod", "web-blue"))
 
-	counter := func(name string) float64 {
+	counter := func(name, res, direction string) float64 {
 		var v float64
 		for _, m := range seriesForWorkload(t, "k8s_sustain_recycle_suppressed_total", ns, "Deployment", name) {
-			if labelOf(m, "resource") == "cpu" {
+			if labelOf(m, "resource") == res && labelOf(m, "direction") == direction {
 				v += m.GetCounter().GetValue()
 			}
 		}
 		return v
 	}
-	before := counter("web")
+	decreases, increases := counter("web", "cpu", "decrease"), counter("web", "memory", "increase")
 
 	reconcileOnce(t, r, "p")
 
-	if got := counter("web") - before; got != 1 {
+	if got := counter("web", "cpu", "decrease") - decreases; got != 1 {
 		t.Errorf("suppressed cpu decreases under the identity = %v, want 1", got)
+	}
+	if got := counter("web", "memory", "increase") - increases; got != 1 {
+		t.Errorf("suppressed memory increases under the identity = %v, want 1", got)
 	}
 	if got := len(seriesForWorkload(t, "k8s_sustain_recycle_suppressed_total", ns, "Deployment", "web-blue")); got != 0 {
 		t.Errorf("recycle_suppressed_total must not carry the member name, got %d series", got)

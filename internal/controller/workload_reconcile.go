@@ -19,9 +19,9 @@ import (
 type applyResult struct {
 	ledger.Result
 	member *workloadTarget
-	// suppressed counts, per resource, the member's pods on which the
-	// downsize threshold held back a decrease.
-	suppressed map[string]int
+	// suppressed counts, per resource and direction, the member's pods on
+	// which a threshold of the Policy withheld a change.
+	suppressed map[workload.Suppression]int
 }
 
 // applied is res, what the pass did with member t, keyed for the ledger.

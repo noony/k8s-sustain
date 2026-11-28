@@ -323,7 +323,9 @@ func TestApply_EvictsNothingWhileReplacementsAreUnhealthy(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		// peer is the member's other pod, or nil for a member short of one.
-		peer        *corev1.Pod
+		peer *corev1.Pod
+		// tol is the Policy's tolerance, none when unset.
+		tol         Tolerance
 		wantErr     error
 		wantEvicted []string
 		wantPods    PodCounts
@@ -334,6 +336,12 @@ func TestApply_EvictsNothingWhileReplacementsAreUnhealthy(t *testing.T) {
 		},
 		{
 			name: "a crash-looping pod on the recommendation", peer: crashLooping(cpuPod("b", "200m")),
+			wantErr: errCrashLoopBackOff,
+		},
+		{
+			// It is not stale, so it is evidence against the recommendation
+			// like a pod that carries it to the millicore.
+			name: "a crash-looping pod within the upsize threshold of the recommendation", peer: crashLooping(cpuPod("b", "195m")), tol: tol5,
 			wantErr: errCrashLoopBackOff,
 		},
 		{
@@ -358,7 +366,7 @@ func TestApply_EvictsNothingWhileReplacementsAreUnhealthy(t *testing.T) {
 				b = b.WithObjects(tc.peer)
 			}
 
-			out := New(b.Build(), false, hourOpts()...).Apply(context.Background(), m, applyRecs, ApplySettings{})
+			out := New(b.Build(), false, hourOpts()...).Apply(context.Background(), m, applyRecs, ApplySettings{Tolerance: tc.tol})
 
 			if !slices.Equal(evicted, tc.wantEvicted) {
 				t.Errorf("evicted %v, want %v", evicted, tc.wantEvicted)
