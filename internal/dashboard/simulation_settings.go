@@ -53,6 +53,7 @@ var quantityFields = [][]string{
 	{"requests", "minAllowed"},
 	{"requests", "maxAllowed"},
 	{"downsizeThreshold", "minDecrease"},
+	{"upsizeThreshold", "minIncrease"},
 }
 
 // override merges patch, a JSON merge patch (RFC 7386) of simulationSettings,
@@ -165,6 +166,9 @@ func resourceViolations(path string, c sustainv1alpha1.ResourceConfig) []setting
 	}
 	if d := c.DownsizeThreshold; d != nil && d.Percent != nil && (*d.Percent < 0 || *d.Percent > 100) {
 		broken(".downsizeThreshold.percent", "%d must be between 0 and 100", *d.Percent)
+	}
+	if u := c.UpsizeThreshold; u != nil && u.Percent != nil && (*u.Percent < 0 || *u.Percent > 100) {
+		broken(".upsizeThreshold.percent", "%d must be between 0 and 100", *u.Percent)
 	}
 	return out
 }

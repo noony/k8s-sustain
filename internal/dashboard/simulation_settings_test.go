@@ -46,6 +46,9 @@ var invalidOverrides = []struct {
 	{"resourcesConfigs.{r}.downsizeThreshold.percent:minimum", `{"downsizeThreshold":{"percent":-1}}`},
 	{"resourcesConfigs.{r}.downsizeThreshold.percent:maximum", `{"downsizeThreshold":{"percent":101}}`},
 	{"resourcesConfigs.{r}.downsizeThreshold.minDecrease:quantity", `{"downsizeThreshold":{"minDecrease":"a lot"}}`},
+	{"resourcesConfigs.{r}.upsizeThreshold.percent:minimum", `{"upsizeThreshold":{"percent":-1}}`},
+	{"resourcesConfigs.{r}.upsizeThreshold.percent:maximum", `{"upsizeThreshold":{"percent":101}}`},
+	{"resourcesConfigs.{r}.upsizeThreshold.minIncrease:quantity", `{"upsizeThreshold":{"minIncrease":"a lot"}}`},
 }
 
 // baseSettings is a Policy's settings that pass every rule, with a percentile

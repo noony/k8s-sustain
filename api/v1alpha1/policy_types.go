@@ -112,10 +112,13 @@ type ResourceConfig struct {
 	// DownsizeThreshold suppresses decreases smaller than max(percent% of current, minDecrease); defaults to 5% and 10m CPU / 15Mi memory when unset.
 	// +optional
 	DownsizeThreshold *DownsizeThreshold `json:"downsizeThreshold,omitempty"`
+	// UpsizeThreshold keeps a pod from being evicted for a request increase smaller than max(percent% of the current request, minIncrease); defaults to 5% and 10m CPU / 15Mi memory when unset. A resize in place applies every increase.
+	// +optional
+	UpsizeThreshold *UpsizeThreshold `json:"upsizeThreshold,omitempty"`
 }
 
 // DownsizeThreshold gates whether a resource decrease is large enough to
-// justify recycling a pod. Increases are never gated.
+// justify recycling a pod.
 type DownsizeThreshold struct {
 	// Percent is the minimum decrease as a percentage of the current value (default 5).
 	// +optional
@@ -125,6 +128,20 @@ type DownsizeThreshold struct {
 	// MinDecrease is the minimum decrease as an absolute quantity (default 10m for CPU, 15Mi for memory).
 	// +optional
 	MinDecrease *resource.Quantity `json:"minDecrease,omitempty"`
+}
+
+// UpsizeThreshold gates whether a request increase is large enough to justify
+// evicting a pod. It gates evictions alone: a pod that can be resized in place
+// gets every increase.
+type UpsizeThreshold struct {
+	// Percent is the minimum increase as a percentage of the current request (default 5).
+	// +optional
+	// +kubebuilder:validation:Minimum=0
+	// +kubebuilder:validation:Maximum=100
+	Percent *int32 `json:"percent,omitempty"`
+	// MinIncrease is the minimum increase as an absolute quantity (default 10m for CPU, 15Mi for memory).
+	// +optional
+	MinIncrease *resource.Quantity `json:"minIncrease,omitempty"`
 }
 
 // ResourcesConfigs groups CPU and memory recommendation configs.
