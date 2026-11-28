@@ -413,6 +413,280 @@ spec:
                   were derived, stage by stage, request then limit. Written with containers;
                   a trace-only change does not cause a write.
                 type: object
+              variants:
+                additionalProperties:
+                  description: |-
+                    RecommendationVariant is a DaemonSet's Recommendation for one node size,
+                    computed as the Recommendation over all nodes is, from the pods on nodes of
+                    that size alone.
+                  properties:
+                    containers:
+                      additionalProperties:
+                        description: |-
+                          ContainerRecommendation is the per-container recommended resource set. An
+                          unset quantity means "leave the spec entry alone"; RemoveCPULimit and
+                          RemoveMemoryLimit carry the explicit "strip the limit" intent.
+                        properties:
+                          cpuLimit:
+                            anyOf:
+                            - type: integer
+                            - type: string
+                            pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                            x-kubernetes-int-or-string: true
+                          cpuRequest:
+                            anyOf:
+                            - type: integer
+                            - type: string
+                            pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                            x-kubernetes-int-or-string: true
+                          memoryLimit:
+                            anyOf:
+                            - type: integer
+                            - type: string
+                            pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                            x-kubernetes-int-or-string: true
+                          memoryRequest:
+                            anyOf:
+                            - type: integer
+                            - type: string
+                            pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                            x-kubernetes-int-or-string: true
+                          removeCpuLimit:
+                            type: boolean
+                          removeMemoryLimit:
+                            type: boolean
+                        type: object
+                      description: Containers maps container name to recommended resources
+                        for pods on nodes of this size. Empty until the size is trusted.
+                      type: object
+                    lastSeen:
+                      description: LastSeen is when the cluster last had a node of
+                        this size, to within the interval a stored status is refreshed
+                        at. The variant is removed once that is longer ago than the
+                        retention window.
+                      format: date-time
+                      type: string
+                    since:
+                      description: Since is when the DaemonSet first had data for
+                        this node size. The variant has no containers until it is
+                        as old as the minimum workload age, unless an OOM kill on
+                        a node of this size excuses it.
+                      format: date-time
+                      type: string
+                    trace:
+                      additionalProperties:
+                        description: |-
+                          ContainerTrace is the record of how one container's recommendation was
+                          derived. A resource whose request is kept, or that had nothing to recommend
+                          from, has none.
+                        properties:
+                          cpu:
+                            description: |-
+                              ResourceTrace is one resource's computation, stage by stage, in the order
+                              the stages ran: the request's, then the limit's.
+                            properties:
+                              limit:
+                                description: 'Limit lists the stages that shaped the
+                                  limit: the Policy''s limit strategy, each signal
+                                  that may raise the limit, then the guard that raises
+                                  a limit below the request to the request. Unlike
+                                  the request''s, the last stage need not hold the
+                                  limit: a signal''s stage holds what it contributed
+                                  even when that did not raise the limit. The Recommendation
+                                  holds the limit.'
+                                items:
+                                  description: |-
+                                    TraceStage is one stage of a resource's computation. A stage that did not
+                                    run is absent.
+                                  properties:
+                                    facts:
+                                      additionalProperties:
+                                        type: string
+                                      description: Facts are the stage's own details
+                                        as key/values, such as coordination's factors
+                                        or the limit an OOM kill happened at.
+                                      type: object
+                                    removed:
+                                      description: Removed is true on a limit stage
+                                        that strips the limit.
+                                      type: boolean
+                                    stage:
+                                      description: 'Stage names the stage: percentile,
+                                        oomFloor, headroom, clamp, coordination, the
+                                        limit strategy (keepLimit, noLimit, equalsToRequest,
+                                        requestsLimitsRatio, keepLimitRequestRatio),
+                                        guard, or another signal''s name.'
+                                      type: string
+                                    value:
+                                      anyOf:
+                                      - type: integer
+                                      - type: string
+                                      description: Value is what a signal contributed,
+                                        before headroom or rounding; for any other
+                                        stage, the request or the limit after it.
+                                        Unset on a limit stage that leaves the container
+                                        without a limit.
+                                      pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                                      x-kubernetes-int-or-string: true
+                                  required:
+                                  - stage
+                                  type: object
+                                type: array
+                              request:
+                                description: 'Request lists the stages that shaped
+                                  the request: each signal''s contribution, then headroom,
+                                  the min/max clamp and autoscaler coordination. The
+                                  last stage holds the request.'
+                                items:
+                                  description: |-
+                                    TraceStage is one stage of a resource's computation. A stage that did not
+                                    run is absent.
+                                  properties:
+                                    facts:
+                                      additionalProperties:
+                                        type: string
+                                      description: Facts are the stage's own details
+                                        as key/values, such as coordination's factors
+                                        or the limit an OOM kill happened at.
+                                      type: object
+                                    removed:
+                                      description: Removed is true on a limit stage
+                                        that strips the limit.
+                                      type: boolean
+                                    stage:
+                                      description: 'Stage names the stage: percentile,
+                                        oomFloor, headroom, clamp, coordination, the
+                                        limit strategy (keepLimit, noLimit, equalsToRequest,
+                                        requestsLimitsRatio, keepLimitRequestRatio),
+                                        guard, or another signal''s name.'
+                                      type: string
+                                    value:
+                                      anyOf:
+                                      - type: integer
+                                      - type: string
+                                      description: Value is what a signal contributed,
+                                        before headroom or rounding; for any other
+                                        stage, the request or the limit after it.
+                                        Unset on a limit stage that leaves the container
+                                        without a limit.
+                                      pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                                      x-kubernetes-int-or-string: true
+                                  required:
+                                  - stage
+                                  type: object
+                                type: array
+                            type: object
+                          memory:
+                            description: |-
+                              ResourceTrace is one resource's computation, stage by stage, in the order
+                              the stages ran: the request's, then the limit's.
+                            properties:
+                              limit:
+                                description: 'Limit lists the stages that shaped the
+                                  limit: the Policy''s limit strategy, each signal
+                                  that may raise the limit, then the guard that raises
+                                  a limit below the request to the request. Unlike
+                                  the request''s, the last stage need not hold the
+                                  limit: a signal''s stage holds what it contributed
+                                  even when that did not raise the limit. The Recommendation
+                                  holds the limit.'
+                                items:
+                                  description: |-
+                                    TraceStage is one stage of a resource's computation. A stage that did not
+                                    run is absent.
+                                  properties:
+                                    facts:
+                                      additionalProperties:
+                                        type: string
+                                      description: Facts are the stage's own details
+                                        as key/values, such as coordination's factors
+                                        or the limit an OOM kill happened at.
+                                      type: object
+                                    removed:
+                                      description: Removed is true on a limit stage
+                                        that strips the limit.
+                                      type: boolean
+                                    stage:
+                                      description: 'Stage names the stage: percentile,
+                                        oomFloor, headroom, clamp, coordination, the
+                                        limit strategy (keepLimit, noLimit, equalsToRequest,
+                                        requestsLimitsRatio, keepLimitRequestRatio),
+                                        guard, or another signal''s name.'
+                                      type: string
+                                    value:
+                                      anyOf:
+                                      - type: integer
+                                      - type: string
+                                      description: Value is what a signal contributed,
+                                        before headroom or rounding; for any other
+                                        stage, the request or the limit after it.
+                                        Unset on a limit stage that leaves the container
+                                        without a limit.
+                                      pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                                      x-kubernetes-int-or-string: true
+                                  required:
+                                  - stage
+                                  type: object
+                                type: array
+                              request:
+                                description: 'Request lists the stages that shaped
+                                  the request: each signal''s contribution, then headroom,
+                                  the min/max clamp and autoscaler coordination. The
+                                  last stage holds the request.'
+                                items:
+                                  description: |-
+                                    TraceStage is one stage of a resource's computation. A stage that did not
+                                    run is absent.
+                                  properties:
+                                    facts:
+                                      additionalProperties:
+                                        type: string
+                                      description: Facts are the stage's own details
+                                        as key/values, such as coordination's factors
+                                        or the limit an OOM kill happened at.
+                                      type: object
+                                    removed:
+                                      description: Removed is true on a limit stage
+                                        that strips the limit.
+                                      type: boolean
+                                    stage:
+                                      description: 'Stage names the stage: percentile,
+                                        oomFloor, headroom, clamp, coordination, the
+                                        limit strategy (keepLimit, noLimit, equalsToRequest,
+                                        requestsLimitsRatio, keepLimitRequestRatio),
+                                        guard, or another signal''s name.'
+                                      type: string
+                                    value:
+                                      anyOf:
+                                      - type: integer
+                                      - type: string
+                                      description: Value is what a signal contributed,
+                                        before headroom or rounding; for any other
+                                        stage, the request or the limit after it.
+                                        Unset on a limit stage that leaves the container
+                                        without a limit.
+                                      pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                                      x-kubernetes-int-or-string: true
+                                  required:
+                                  - stage
+                                  type: object
+                                type: array
+                            type: object
+                        type: object
+                      description: Trace maps container name to how containers was
+                        derived, as status.trace does for the Recommendation over
+                        all nodes. Written with containers.
+                      type: object
+                  required:
+                  - lastSeen
+                  - since
+                  type: object
+                description: Variants maps a node size (`<cores>c-<GiB>Gi`) to the
+                  Recommendation of a DaemonSet for its pods on nodes of that size.
+                  Containers and trace stay the Recommendation over all nodes, which
+                  a pod on a node whose size has no variant with containers gets.
+                  Only a DaemonSet whose Policy sizes it per node size has any.
+                type: object
             type: object
         type: object
     served: true

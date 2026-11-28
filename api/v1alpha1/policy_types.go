@@ -210,10 +210,14 @@ type RightSizingSpec struct {
 	// RecommendOnly puts every workload governed by this policy in dry-run; it is ORed with the global --recommend-only flag.
 	// +optional
 	RecommendOnly bool `json:"recommendOnly,omitempty"`
-	// NodeFit keeps a pod's requests within what the largest node can hold, never below what its signals read; Disabled leaves them as computed. DaemonSets are never fitted.
+	// NodeFit keeps a pod's requests within what the largest node can hold, never below what its signals read; Disabled leaves them as computed. A DaemonSet is never fitted to the largest node: each of its variants is fitted to the nodes of its own size, and its all-nodes value is left as computed.
 	// +optional
 	// +kubebuilder:default=Largest
 	NodeFit NodeFit `json:"nodeFit,omitempty"`
+	// DaemonSetSizing says whether a DaemonSet gets, beside its Recommendation over all nodes, one variant per node size, computed from its pods on nodes of that size. AllNodes computes and stores the all-nodes Recommendation alone, and removes stored variants.
+	// +optional
+	// +kubebuilder:default=PerNodeSize
+	DaemonSetSizing DaemonSetSizing `json:"daemonSetSizing,omitempty"`
 	// KeepIntegerCPU rounds to an integer CPU the CPU request of every container declaring one whole number of CPUs, at least 1, as its CPU request and limit: up, or down where maxAllowed, the node fit or a LimitRange stops it. For pods the kubelet's static CPU manager gives exclusive cores.
 	// +optional
 	KeepIntegerCPU bool `json:"keepIntegerCPU,omitempty"`
@@ -226,6 +230,16 @@ type NodeFit string
 const (
 	NodeFitLargest  NodeFit = "Largest"
 	NodeFitDisabled NodeFit = "Disabled"
+)
+
+// DaemonSetSizing says which nodes a DaemonSet's Recommendation is computed
+// over.
+// +kubebuilder:validation:Enum=PerNodeSize;AllNodes
+type DaemonSetSizing string
+
+const (
+	DaemonSetSizingPerNodeSize DaemonSetSizing = "PerNodeSize"
+	DaemonSetSizingAllNodes    DaemonSetSizing = "AllNodes"
 )
 
 // UpdateTypes defines the update mode for each supported workload kind.

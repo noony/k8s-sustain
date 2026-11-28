@@ -134,6 +134,10 @@ function fitsLargestNode(): boolean {
   return policy.value?.spec?.rightSizing?.nodeFit !== 'Disabled'
 }
 
+function sizesDaemonSetsPerNodeSize(): boolean {
+  return policy.value?.spec?.rightSizing?.daemonSetSizing !== 'AllNodes'
+}
+
 function keepsIntegerCPU(): boolean {
   return policy.value?.spec?.rightSizing?.keepIntegerCPU === true
 }
@@ -324,6 +328,12 @@ function renderYaml(p: typeof policy.value): string {
         <div class="rec-row">
           <span class="label">Fit requests to the largest node</span>
           <span class="value" data-test="node-fit">{{ fitsLargestNode() ? 'yes' : 'no' }}</span>
+        </div>
+        <div class="rec-row">
+          <span class="label">Size DaemonSets</span>
+          <span class="value" data-test="daemonset-sizing">{{
+            sizesDaemonSetsPerNodeSize() ? 'per node size' : 'over all nodes'
+          }}</span>
         </div>
         <div class="rec-row">
           <span class="label">Keep integer CPU</span>

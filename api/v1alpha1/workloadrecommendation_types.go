@@ -81,9 +81,32 @@ type WorkloadRecommendationStatus struct {
 	// +optional
 	Trace map[string]ContainerTrace `json:"trace,omitempty"`
 
+	// Variants maps a node size (`<cores>c-<GiB>Gi`) to the Recommendation of a DaemonSet for its pods on nodes of that size. Containers and trace stay the Recommendation over all nodes, which a pod on a node whose size has no variant with containers gets. Only a DaemonSet whose Policy sizes it per node size has any.
+	// +optional
+	Variants map[string]RecommendationVariant `json:"variants,omitempty"`
+
 	// ObservedResources maps container name to the requests and limits the container actually ran with when the recommendation was written.
 	// +optional
 	ObservedResources map[string]ObservedContainerResources `json:"observedResources,omitempty"`
+}
+
+// RecommendationVariant is a DaemonSet's Recommendation for one node size,
+// computed as the Recommendation over all nodes is, from the pods on nodes of
+// that size alone.
+type RecommendationVariant struct {
+	// Since is when the DaemonSet first had data for this node size. The variant has no containers until it is as old as the minimum workload age, unless an OOM kill on a node of this size excuses it.
+	Since metav1.Time `json:"since"`
+
+	// LastSeen is when the cluster last had a node of this size, to within the interval a stored status is refreshed at. The variant is removed once that is longer ago than the retention window.
+	LastSeen metav1.Time `json:"lastSeen"`
+
+	// Containers maps container name to recommended resources for pods on nodes of this size. Empty until the size is trusted.
+	// +optional
+	Containers map[string]ContainerRecommendation `json:"containers,omitempty"`
+
+	// Trace maps container name to how containers was derived, as status.trace does for the Recommendation over all nodes. Written with containers.
+	// +optional
+	Trace map[string]ContainerTrace `json:"trace,omitempty"`
 }
 
 // ContainerRecommendation is the per-container recommended resource set. An
