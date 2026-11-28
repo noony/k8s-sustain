@@ -4,10 +4,14 @@
 CLUSTER_NAME       ?= k8s-sustain
 WINDOW             ?= 10m
 RECONCILE          ?= 30s
+RESIZE_DEFERRED_TIMEOUT ?= 1m
 WAIT               ?= 0
 TEST_IMG           ?= k8s-sustain:dev
 SCENARIO_DIR       := hack/scenarios
-SCENARIOS          := steady overprovisioned underprovisioned stepped hpa hpa-coordinated hpa-replica-anchor init-containers oom-kill oom-kill-keep-limit qos-change quota-reject cronjob cronjob-long-running cronjob-overprovisioned job statefulset custom-name bare-pod recommend-only coldstart recurring namespace-optin
+SCENARIOS          := steady overprovisioned underprovisioned stepped hpa hpa-coordinated hpa-replica-anchor init-containers oom-kill oom-kill-keep-limit qos-change quota-reject resize-deferred cronjob cronjob-long-running cronjob-overprovisioned job statefulset custom-name bare-pod recommend-only coldstart recurring namespace-optin
+# Scenarios that fill the node, which defers every other scenario's request
+# increases: applied by name only, never by test-scenario-all.
+SOLO_SCENARIOS     := resize-deferred
 EXPECTED_CONTEXT   := kind-$(CLUSTER_NAME)
 CERT_MANAGER_VERSION ?= v1.16.2
 METRICS_SERVER_URL ?= https://github.com/kubernetes-sigs/metrics-server/releases/latest/download/components.yaml
@@ -69,6 +73,7 @@ test-kind-up: ## Bring up kind cluster with cert-manager + metrics-server, build
 		--set image.tag=$(lastword $(subst :, ,$(TEST_IMG))) \
 		--set image.pullPolicy=Never \
 		--set controller.reconcileInterval=$(RECONCILE) \
+		--set controller.resizeDeferredTimeout=$(RESIZE_DEFERRED_TIMEOUT) \
 		--set controller.logLevel=debug \
 		--set webhook.logLevel=debug \
 		--set dashboard.logLevel=debug \
@@ -121,6 +126,7 @@ test-scenario-clean: ## Delete every scenario-* namespace and its policy
 			kubectl delete policy.k8s.sustain.io scenario-$$s --ignore-not-found; \
 		fi; \
 	done
+	kubectl delete priorityclass -l k8s-sustain.io/scenario --ignore-not-found
 
 .PHONY: test-scenario-logs
 test-scenario-logs: ## Tail controller + webhook logs
@@ -142,9 +148,9 @@ test-scenario-status: ## Print current vs. recommended resources for active scen
 	@bash $(SCENARIO_DIR)/status.sh
 
 .PHONY: test-scenario-all
-test-scenario-all: ## Apply every scenario back-to-back (scenarios are isolated by namespace, so no wait is needed; override with WAIT=...)
+test-scenario-all: ## Apply every scenario but the solo ones back-to-back (scenarios are isolated by namespace, so no wait is needed; override with WAIT=...)
 	$(call check_context)
-	@for s in $(SCENARIOS); do \
+	@for s in $(filter-out $(SOLO_SCENARIOS),$(SCENARIOS)); do \
 		echo "==> applying scenario $$s"; \
 		$(MAKE) test-scenario-$$s WINDOW=$(WINDOW) SKIP_CONTEXT_CHECK=1; \
 		if [ "$(WAIT)" != "0" ]; then \
