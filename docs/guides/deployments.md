@@ -41,6 +41,45 @@ Every `--reconcile-interval` (default `5m`) the controller recomputes the recomm
 
 `OnCreate` skips the recycling step: running pods keep their resources until the next rollout. To check the result, see [Verifying applied resources](../concepts/update-modes.md#verifying-applied-resources).
 
+## Pods with exclusive CPUs
+
+On nodes whose kubelet runs the static CPU manager policy, a container gets exclusive cores only while its pod is Guaranteed and its CPU request is a whole number of CPUs equal to its CPU limit. A workload declared that way:
+
+```yaml
+resources:
+  requests: { cpu: "2", memory: 4Gi }
+  limits:   { cpu: "2", memory: 4Gi }
+```
+
+loses its cores at its next start once its CPU request is recommended at `1870m`, even though the pod stays Guaranteed. Give such workloads a Policy that keeps integer CPU:
+
+```yaml
+apiVersion: k8s.sustain.io/v1alpha1
+kind: Policy
+metadata:
+  name: exclusive-cpus
+spec:
+  rightSizing:
+    keepIntegerCPU: true
+    update:
+      types:
+        deployment: Ongoing
+        statefulSet: Ongoing
+    resourcesConfigs:
+      cpu:
+        requests: { percentile: 95, headroom: 10 }
+        limits:   { keepLimitRequestRatio: true }
+      memory:
+        requests: { percentile: 100, headroom: 20 }
+        limits:   { keepLimitRequestRatio: true }
+```
+
+- `keepIntegerCPU` rounds the CPU request of each container declaring integer CPU up to the next integer CPU: `1870m` becomes `2`, `2100m` becomes `3`, and nothing goes below `1`. It rounds down instead of passing `maxAllowed`, the largest node or a LimitRange's `max`.
+- `keepLimitRequestRatio` on both resources keeps every limit equal to its request for a container declared with a ratio of 1, so the pod stays Guaranteed, and leaves the other containers their own ratio. `equalsToRequest` does the same for every container the Policy manages. The Policy is rejected with any other CPU limit strategy.
+- A container with a fractional CPU request, or a request below its limit, is sized as usual: it runs in the shared pool either way.
+
+The pod's other containers decide with it whether the pod is Guaranteed: a sidecar declared with a request below its limit makes the pod Burstable, and no container of it gets exclusive cores, whatever this Policy does. CPU can then only be right-sized in whole cores for these containers; that is the cost of the exclusive cores. See [Integer CPU](../concepts/recommendation-pipeline.md#integer-cpu).
+
 ## Notes
 
 - **Keeping existing requests.** There is no per-container pinning. `requests.keepRequest: true` on `cpu` or `memory` leaves that request untouched on every container the Policy manages; use a separate Policy for workloads that need it. See the [Policy reference](../reference/policy.md).

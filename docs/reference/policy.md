@@ -25,6 +25,7 @@ spec:
     recommendOnly: false        # set true to dry-run just this policy
     excludeInitContainers: false
     nodeFit: Largest            # Disabled leaves requests as computed
+    keepIntegerCPU: false       # true keeps integer CPU requests integer (static CPU manager)
     update:
       types:
         deployment: Ongoing
@@ -176,6 +177,19 @@ formulas and detection rules.
 
 See [Node fit](../concepts/recommendation-pipeline.md#node-fit) for how the
 capacity is read and what the fit leaves alone.
+
+### `spec.rightSizing.keepIntegerCPU`
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `keepIntegerCPU` | bool | `false` | When `true`, the CPU request of every container that declares a whole number of CPUs, at least 1, as both its CPU request and its CPU limit is rounded up to the next integer CPU. It is rounded down instead where rounding up would pass `maxAllowed`, what the largest node can hold for the pod, or the `max` of a LimitRange in the namespace, never below 1 CPU, `minAllowed` or a LimitRange's `min`. Requires `cpu.limits.equalsToRequest` or `cpu.limits.keepLimitRequestRatio` (enforced by CRD validation), so the CPU limit equals the rounded request. |
+
+For nodes whose kubelet runs the static CPU manager policy, which gives a container exclusive cores only in a Guaranteed pod and only for an integer CPU request equal to its limit. Two things the CRD cannot check are left to the Policy's author:
+
+- **The pod must stay Guaranteed.** Every container needs a memory limit equal to its memory request as well: set `memory.limits.equalsToRequest` or `memory.limits.keepLimitRequestRatio` too.
+- **The container must declare both.** A container with a fractional CPU request (`1500m`), a request below its limit, or a CPU limit and no CPU request is left as computed.
+
+Other containers of the same Policy, and memory, are not rounded. See [Integer CPU](../concepts/recommendation-pipeline.md#integer-cpu) for the bounds and the trace, and the [guide](../guides/deployments.md#pods-with-exclusive-cpus) for a complete Policy.
 
 ### `spec.rightSizing.excludeInitContainers`
 
