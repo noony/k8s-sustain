@@ -65,7 +65,11 @@ under, as Prometheus answers for one with no samples. `Calls()` reports every
 fetch, the instant it was evaluated as of, the settings it ran under and its
 requests, `HistoryCalls()` every history fetch and its span, and
 `Requested(id)` whether an identity was part of any fetch, so a test can
-assert what was fetched and how. Prefer driving
+assert what was fetched and how. The assembly's capacity port has its fake
+there too: `recommendertest.StaticCapacity{Capacity: capacity.Largest{…}}`
+serves one capacity to every read, `StaticCapacity{Err: …}` fails every read,
+and the zero value knows no capacity, so nothing is fitted to a node. Prefer
+driving
 `PolicyReconciler.Reconcile` end to end with the fake client and
 `StaticInputs`. The Prometheus adapter, `recommender.PromInputs`, is the only
 code tested against a fake PromQL server: sharding, retry, the one-identity
@@ -128,19 +132,20 @@ k8s-sustain/
 ├── internal/
 │   ├── autoscaler/        # HPA / KEDA lookup of the members of an identity
 │   ├── cache/             # Shared in-process caches: a TTL LRU, and a read-through over it (one fetch per key, detached fetch deadline, panic → error)
+│   ├── capacity/          # What the largest node can hold, read from Nodes and DaemonSet pods once a minute
 │   ├── config/            # Centralized Viper config (flags, env, file)
 │   ├── controller/        # Policy reconciler: the pass and the publisher of its metric series
 │   ├── dashboard/         # Dashboard HTTP server + embedded Vue SPA (ui/)
 │   ├── governance/        # One decision per pod or pod template: identity, opt-in, governing Policy or refusal
 │   ├── httpx/             # Shared HTTP stack: envelope, middleware, hardened NewServer, shutdown
 │   ├── inventory/         # Workload objects → identities (members, containers, age, Departed, governing Policy or Conflicted)
-│   ├── k8s/               # client.New helper used by webhook + dashboard
+│   ├── k8s/               # client.New helper used by webhook + dashboard, and the cache options of the controller's manager
 │   ├── ledger/            # Member health: retry backoff, Blocked, Warnings, identity health over its members, the requeue
 │   ├── logging/           # Shared zap logger setup
 │   ├── oomwatch/          # Live OOMKilled detection, re-triggers reconciles
 │   ├── prometheus/        # Prometheus HTTP API client + metric name constants
 │   ├── recommender/       # The one Request assembly per identity, recommendation signals (one module each), Compute composing their stages, and the batch-inputs port with its Prometheus adapter
-│   │   └── recommendertest/  # In-memory inputs adapter for tests
+│   │   └── recommendertest/  # In-memory inputs and capacity adapters for tests
 │   ├── version/           # Build version
 │   ├── webhook/           # Admission webhook HTTP handler
 │   ├── wlrcache/          # WorkloadRecommendation lifecycle: every write (Request, Ensure, Record), verdict (Read, Held, Expired) and delete (Sweep, Release, Reap)
@@ -391,8 +396,8 @@ no field to any shared type.
 the caller gives (`FetchInputs`) or at every instant of a span
 (`FetchHistory`), and `Compute` runs
 one chain per resource in a fixed order: on the request side base signals,
-adjusters, headroom, clamp and coordination; on the limit side the Policy's
-limit strategy, limit adjusters and the guard (`limit.go`, whose
+adjusters, headroom, clamp, coordination and the node fit; on the limit side
+the Policy's limit strategy, limit adjusters and the guard (`limit.go`, whose
 `limitStrategies` is the one list of limit strategies, which `WithDefaults`
 reads too). Both sides run their signals alike (`contributionsTo`, then
 `stagesOf` for their trace stages), and every stage of a signal, its
@@ -562,7 +567,7 @@ controller's computation of one identity under what-if settings. It reads the
 identity from the inventory (one it does not hold is simulated from what
 Prometheus reports), starts from the settings of its governing Policy or of
 the Policy the request names (`simulationSettings`: `resourcesConfigs`,
-`autoscalerCoordination`, `excludeInitContainers`), merges the request's
+`autoscalerCoordination`, `excludeInitContainers`, `nodeFit`), merges the request's
 `override` onto them as a JSON merge patch, and hands the result to the same
 [assembly](#the-request-assembly) the controller uses. Without an override it
 is the controller's Request, the live OOM kills aside: the dashboard's inputs
@@ -843,8 +848,7 @@ Before touching `internal/prometheus/transport.go`:
 
 ### Shared caches
 
-`internal/cache` holds the two in-process caches the webhook and the dashboard
-share, so their expiry, concurrency and panic handling are decided in one
+`internal/cache` holds the two in-process caches every binary shares, so their expiry, concurrency and panic handling are decided in one
 place:
 
 - `cache.LRU[K, V]` is a size-bounded least-recently-used cache whose entries
@@ -879,8 +883,10 @@ with none, it serves the partial result, or a 503 for a request that gave up.
 A recovered panic is re-raised on the request goroutine for the recovery
 middleware. The webhook's [stub dedup](#stub-writes-dedup-bounds-and-shutdown)
 is an `LRU` of claims: an admission claims its identity with `SetIfAbsent`,
-and a claim that never reached the apiserver is withdrawn with `DeleteIf`. A
-new cached read is a key, a fetch, a size and a TTL, not a new mechanism.
+and a claim that never reached the apiserver is withdrawn with `DeleteIf`. The
+[node capacity](#node-capacity) is one key served for a minute, by the
+controller and the dashboard alike. A new cached read is a key, a fetch, a
+size and a TTL, not a new mechanism.
 
 ### Governance
 
@@ -910,14 +916,23 @@ The computation unit is the identity, not the workload object: a group of worklo
 
 #### The Request assembly
 
-`recommender.Assemble(ctx, inputs, autoscalers, now, spec, identities)` is the one place an identity becomes what `recommender.Compute` takes, for the controller's pass, a [Simulation](#dashboard-simulations) and a batch simulation alike. In: a Policy's right-sizing spec, `inventory.Identity` values, the inputs port, an `Autoscalers` port (`autoscaler.NamespacedSnapshot`, which lists each namespace's HPAs and ScaledObjects once) and a clock. Out, per identity: its `Request`, the `autoscaler.Group` of its members, or the error that made its inputs unreadable. Behind it:
+`recommender.Assemble(ctx, inputs, autoscalers, nodes, now, spec, identities)` is the one place an identity becomes what `recommender.Compute` takes, for the controller's pass, a [Simulation](#dashboard-simulations) and a batch simulation alike. In: a Policy's right-sizing spec, `inventory.Identity` values, the inputs port, an `Autoscalers` port (`autoscaler.NamespacedSnapshot`, which lists each namespace's HPAs and ScaledObjects once), a `Capacity` port (`capacity.Reader`, the [node capacity](#node-capacity)) and a clock. Out, per identity: its `Request`, the `autoscaler.Group` of its members, or the error that made its inputs unreadable. Behind it:
 
 - the containers recommended (`ContainersOf`, where the controller and Simulations apply `excludeInitContainers`): the identity's, its init containers too unless the spec excludes them, which also sizes the fetch; an identity with no containers at all (one the inventory has not seen) is recommended for every container its inputs report;
 - the autoscaler: each member the identity's containers come from (`Identity.Contributors`) is looked up under its own name, and the first in name order that has one shapes the Recommendation (`ForIdentity`); a departed identity has none. The reads run while the inputs are fetched, each namespace's in order in a goroutine of its own, a few namespaces at once (`autoscalerReadConcurrency`), and the assembly waits for them before it returns. `NamespacedSnapshot` caches no failed read, so the assembly stops reading a namespace once a read of it failed: every identity of that namespace is recommended uncoordinated, at the cost of one failed read and one log line per namespace;
+- the node fit: what the largest node can hold, read from the `Capacity` port once per assembly, while the inputs are fetched, and only when the spec fits an identity of the batch (`nodeFit` is not `Off` and one is not a DaemonSet's). Each fitted identity's Request then carries the capacity with how its containers share a pod: which are classic init containers, fitted alone, and which sidecars the spec excludes, counted with the requests they declare. A failed read is logged once and leaves every identity of the batch unfitted;
 - the spec's resources with every default explicit (`WithDefaults`: the window, the percentile and headroom unless the request is kept, `keepLimit` when no strategy is set), which the fetch and the computation both use and a Simulation returns as its effective settings;
 - one instant per batch, read from `now` once, before the fetch, and handed to it: every query is evaluated as of it, and the live decorator merges only the kills at or before it, so the age gate, the inputs and the live OOM window are judged as of one instant. The caller owns the clock: the controller passes `PolicyReconciler.Clock`, the dashboard `Server.Clock`. Both readers must hold one, and a test fixes the instant with a fake one.
 
 `Request` has no exported field: only the assembly builds one outside the package, so every Request carries its instant (a zero one would make every dated identity Too young) and the identity it fetches for, which `ComputeRange` reads the identity's history with. The dashboard never reads a signal's values itself.
+
+#### Node capacity
+
+`internal/capacity` answers one question: per resource, the most a pod can request on any node now (`capacity.Largest`). `capacity.Reader` lists the Nodes and the Pods, keeps the nodes that are `Ready` and not cordoned, subtracts from each one's `allocatable` what its live DaemonSet-owned pods request (as the scheduler counts a pod: its long-running containers together, or its hungriest init container beside the sidecars started before it, plus overhead), and keeps the highest CPU and the highest memory independently. A node with nothing left is no capacity rather than a capacity of zero, so a cluster with no schedulable node fits nothing.
+
+The controller and the dashboard each hold one `Reader` for the life of the process (`PolicyReconciler.Capacity`, `Server.Capacity`, both required), served through `cache.ReadThrough` for one minute: every pass and every Simulation within the minute share one read, concurrent ones one fetch, and a failed read is not kept. The controller reads through its manager's informers, whose Node informer drops `status.images` (`k8s.ManagerCache`); the dashboard's client is uncached, so its read is two Lists a minute at most, and only while Simulations run.
+
+The stage that uses it, `fitNodes` in `internal/recommender/nodefit.go`, is not a signal: it reads nothing from Prometheus and judges the pod, not a container. `Compute` therefore sizes in three passes (`sizeContainers`): `requestSide` for every container and resource, `fitNodes` per resource over all of them, then `limitSide`, which closes each request trace and runs the limit chain on the fitted request. A stage that must see several containers at once goes between the first and the last pass; one that judges a container alone stays in `requestSide` or the limit chain. A history (`ComputeRange`) runs the same three passes at each instant, with the capacity the Request was assembled with.
 
 #### The Policy pass
 

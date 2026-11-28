@@ -38,7 +38,7 @@ The stored record of one identity's Recommendation, the Policy that computed it,
 _Avoid_: cache entry, wlrec (outside kubectl)
 
 **Recommendation**:
-The requests and limits an identity's pods should run, as held in its WorkloadRecommendation. It is served only to pods of the Policy that computed it: an identity another Policy adopts gets none until that Policy computes its own. It is served until the time the controller stamped when storing it: a staleness budget past its last computation for a live identity, the retention window for a Departed or Conflicted one. Applying it (resizing, evicting, injecting) is a separate step that recommend-only, OnCreate, a suppressed decrease or an eviction that would take a workload's last Ready pod can withhold; a change to limits alone, or a request increase too small to evict for, resizes pods in place or waits for their replacements, never evicting one; and applying never leaves a container's request above its limit: where it would, the limit is raised to the request.
+The requests and limits an identity's pods should run, as held in its WorkloadRecommendation. It fits the largest node of the cluster, never below what its signals read. It is served only to pods of the Policy that computed it: an identity another Policy adopts gets none until that Policy computes its own. It is served until the time the controller stamped when storing it: a staleness budget past its last computation for a live identity, the retention window for a Departed or Conflicted one. Applying it (resizing, evicting, injecting) is a separate step that recommend-only, OnCreate, a suppressed decrease or an eviction that would take a workload's last Ready pod can withhold; a change to limits alone, or a request increase too small to evict for, resizes pods in place or waits for their replacements, never evicting one; and applying never leaves a container's request above its limit: where it would, the limit is raised to the request.
 _Avoid_: applied recommendation, current recommendation
 
 **Signal**:
@@ -46,14 +46,14 @@ An observed input that contributes one stage to a Recommendation: the CPU and me
 _Avoid_: metric, input (when one source is meant)
 
 **Trace**:
-The record of how a Recommendation was derived: for each container and resource, the stages that ran, in order, each with its value and its own facts — on the request (each signal's contribution, headroom, min/max clamp, autoscaler coordination and its factors), then on the limit (the Policy's limit strategy, any signal that raises the limit, and the guard that raises a limit below the request to the request). Stored in the WorkloadRecommendation with the Recommendation it explains, never on its own.
+The record of how a Recommendation was derived: for each container and resource, the stages that ran, in order, each with its value and its own facts — on the request (each signal's contribution, headroom, min/max clamp, autoscaler coordination and its factors, the fit to the largest node), then on the limit (the Policy's limit strategy, any signal that raises the limit, and the guard that raises a limit below the request to the request). Stored in the WorkloadRecommendation with the Recommendation it explains, never on its own.
 _Avoid_: breakdown, explanation, debug info
 
 **Running resources**:
 The requests and limits a pod is actually running with: what the kubelet enacted, which lags the pod's spec while a resize is staged.
 
 **Simulation**:
-A recommendation recomputed on demand by the dashboard: the computation the controller would run for an identity, from its governing Policy's settings or another Policy's, with any what-if changes merged in. With none, it differs from the controller's only by the OOM kills the controller has seen live and Prometheus does not hold yet. Its history is the same computation at each past instant of a range, request and limit, from what every signal read as of that instant; only what has no history, the autoscaler it coordinates with and the containers' own requests and limits, is today's. It is never what gets applied.
+A recommendation recomputed on demand by the dashboard: the computation the controller would run for an identity, from its governing Policy's settings or another Policy's, with any what-if changes merged in. With none, it differs from the controller's only by the OOM kills the controller has seen live and Prometheus does not hold yet. Its history is the same computation at each past instant of a range, request and limit, from what every signal read as of that instant; only what has no history, the autoscaler it coordinates with, the largest node it is fitted to and the containers' own requests and limits, is today's. It is never what gets applied.
 _Avoid_: preview, dry-run (dry-run means recommend-only)
 
 ### Health

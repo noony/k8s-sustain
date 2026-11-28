@@ -17,3 +17,4 @@ Decisions that shape how the code is structured, recorded when they were made. A
 | [0011](0011-a-deferred-resize-is-given-a-deadline.md) | A deferred resize is given a deadline | Accepted, refined by 0012 |
 | [0012](0012-a-small-request-increase-never-evicts-a-pod.md) | A small request increase never evicts a pod | Accepted |
 | [0013](0013-an-eviction-never-takes-a-workloads-last-ready-pod.md) | An eviction never takes a workload's last Ready pod | Accepted |
+| [0014](0014-a-recommendation-fits-the-largest-node.md) | A Recommendation fits the largest node, never below what its signals read | Accepted |
