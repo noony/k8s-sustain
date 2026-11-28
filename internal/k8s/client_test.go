@@ -17,8 +17,10 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	toolscache "k8s.io/client-go/tools/cache"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/yaml"
@@ -351,4 +353,40 @@ users:
 		t.Fatalf("writing stub kubeconfig: %v", err)
 	}
 	return path
+}
+
+// The manager's Node informer drops each node's image list and nothing else:
+// the capacity read needs the allocatable resources and conditions.
+func TestManagerCache_KeepsNodesWithoutTheirImages(t *testing.T) {
+	var transform func(any) (any, error)
+	for obj, by := range ManagerCache().ByObject {
+		if _, ok := obj.(*corev1.Node); ok {
+			transform = by.Transform
+		}
+	}
+	if transform == nil {
+		t.Fatal("ManagerCache sets no transform for Nodes")
+	}
+	node := &corev1.Node{Status: corev1.NodeStatus{
+		Allocatable: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("4")},
+		Conditions:  []corev1.NodeCondition{{Type: corev1.NodeReady, Status: corev1.ConditionTrue}},
+		Images:      []corev1.ContainerImage{{Names: []string{"registry.example/app:1"}, SizeBytes: 1 << 30}},
+	}}
+
+	out, err := transform(node)
+	if err != nil {
+		t.Fatalf("transform: %v", err)
+	}
+	got := out.(*corev1.Node)
+	if len(got.Status.Images) != 0 {
+		t.Errorf("images = %v, want none", got.Status.Images)
+	}
+	if cpu := got.Status.Allocatable[corev1.ResourceCPU]; cpu.Cmp(resource.MustParse("4")) != 0 || len(got.Status.Conditions) != 1 {
+		t.Errorf("status = %+v, want allocatable and conditions kept", got.Status)
+	}
+
+	tombstone := toolscache.DeletedFinalStateUnknown{Key: "node-a", Obj: node}
+	if out, err := transform(tombstone); err != nil || out != any(tombstone) {
+		t.Errorf("transform(tombstone) = %v, %v; want it passed through", out, err)
+	}
 }
