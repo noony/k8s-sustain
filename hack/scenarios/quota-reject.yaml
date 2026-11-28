@@ -1,0 +1,141 @@
+# scenario: quota-reject
+# expected: 3 under-provisioned pods (100m CPU requested, ~300m used) in a
+# namespace whose ResourceQuota allows 400m of CPU requests: enough for the
+# three pods as deployed (300m), not for one of them at the recommended
+# ~330m. There is no PodDisruptionBudget: nothing but the controller keeps
+# the workload from being emptied.
+#
+# The pods are Burstable (no limits) and the policy sets every limit equal to
+# its request, so the recommendation would make them Guaranteed. Kubernetes
+# forbids a QoS class change through the /resize subresource, so on
+# k8s >= 1.33 the in-place resize is rejected as Invalid and the controller
+# falls back to eviction, as it does directly on older clusters.
+#
+# The controller evicts ONE pod. The ReplicaSet tries to create its
+# replacement, the webhook injects the recommendation, and the API server
+# rejects the pod for exceeding the quota (FailedCreate on the ReplicaSet):
+# no replacement ever appears. The controller waits for the pods the
+# Deployment wants (3), times out after --recycle-replacement-timeout, and
+# stops: the workload is Blocked (reason "patch") with a Warning event saying
+# the replacement was not created. Later reconciles find the Deployment short
+# of a pod and evict nothing. Two pods keep serving throughout.
+#
+# Verify one pod is gone and two still run on their original requests:
+#   kubectl get pods -n scenario-quota-reject -l app=stress \
+#     -o custom-columns=NAME:.metadata.name,CPU:.spec.containers[0].resources.requests.cpu,PHASE:.status.phase
+# Verify why no replacement appears:
+#   kubectl get events -n scenario-quota-reject --field-selector reason=FailedCreate
+# Verify the controller stopped and says why:
+#   kubectl get events -n scenario-quota-reject --field-selector reason=ReconciliationRetryScheduled
+#   kubectl logs -n k8s-sustain deploy/k8s-sustain \
+#     | grep -E 'replacement not created|fewer live pods'
+# Raise the quota to let the workload converge, one pod at a time:
+#   kubectl patch resourcequota -n scenario-quota-reject cpu-requests \
+#     --type merge -p '{"spec":{"hard":{"requests.cpu":"2"}}}'
+
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: scenario-quota-reject
+  labels:
+    k8s-sustain.io/scenario: quota-reject
+---
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: cpu-requests
+  namespace: scenario-quota-reject
+spec:
+  hard:
+    requests.cpu: 400m
+---
+apiVersion: k8s.sustain.io/v1alpha1
+kind: Policy
+metadata:
+  name: scenario-quota-reject
+spec:
+  selector:
+    namespaces: [scenario-quota-reject]
+  rightSizing:
+    update:
+      types:
+        deployment: Ongoing
+    resourcesConfigs:
+      cpu:
+        window: __WINDOW__
+        requests:
+          percentile: 95
+          headroom: 10
+        limits:
+          equalsToRequest: true
+      memory:
+        window: __WINDOW__
+        requests:
+          percentile: 95
+          headroom: 15
+        limits:
+          equalsToRequest: true
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: loadgen
+  namespace: scenario-quota-reject
+data:
+  loadgen.py: |
+    import os, time
+    duty = float(os.environ.get('LOAD_DUTY', '0.2'))
+    mem_mb = int(os.environ.get('LOAD_MEM_MB', '50'))
+    buf = bytearray(mem_mb * 1024 * 1024)
+    for i in range(0, len(buf), 4096):
+        buf[i] = 1
+    period = 0.1
+    on = period * duty
+    off = period - on
+    while True:
+        s = time.monotonic()
+        while time.monotonic() - s < on:
+            pass
+        if off > 0:
+            time.sleep(off)
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: stress
+  namespace: scenario-quota-reject
+spec:
+  replicas: 3
+  selector:
+    matchLabels:
+      app: stress
+  template:
+    metadata:
+      labels:
+        app: stress
+      annotations:
+        k8s.sustain.io/policy: scenario-quota-reject
+    spec:
+      containers:
+      - name: stress
+        image: python:3.12-alpine
+        command: ["python3", "/loadgen/loadgen.py"]
+        env:
+          - name: LOAD_DUTY
+            value: "0.30"   # ~300m of one core, three times the request
+          - name: LOAD_MEM_MB
+            value: "100"
+        volumeMounts:
+          - name: loadgen
+            mountPath: /loadgen
+        # No limits -> Burstable QoS, and the container can use more CPU than
+        # it requests. The policy's equalsToRequest limits would make the pod
+        # Guaranteed, which /resize refuses: the eviction path is forced.
+        resources:
+          requests:
+            cpu: 100m
+            memory: 64Mi
+      volumes:
+        - name: loadgen
+          configMap:
+            name: loadgen
