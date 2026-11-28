@@ -35,6 +35,7 @@ spec:
         pod: Ongoing
       eviction:
         ignoreAutoscalerSafeToEvictAnnotations: false
+        lastReadyPod: Keep
     autoscalerCoordination:
       enabled: true
       replicaBudgetAnchor: 0.10
@@ -152,6 +153,7 @@ See [Update Modes](../concepts/update-modes.md) for the difference between `OnCr
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
 | `ignoreAutoscalerSafeToEvictAnnotations` | bool | `false` | Evict pods even when annotated `cluster-autoscaler.kubernetes.io/safe-to-evict: "false"`. By default such pods are never evicted; in-place resizes are unaffected either way |
+| `lastReadyPod` | `Keep` \| `Evict` | `Keep` | What happens to an eviction that would leave the workload with no Ready pod: the pod is Ready and no other live pod of the workload is. `Keep` withholds it: the pod stays on its current resources, the workload shows as Drifted, and the recommendation reaches the pod through an in-place resize or its next replacement (a rollout, a node drain). `Evict` goes ahead, and the workload serves nothing until the replacement is Ready. A pod that is not Ready is evicted either way, PodDisruptionBudgets are not read for this rule, and in-place resizes are unaffected. See [Eviction safeguards](../concepts/update-modes.md#eviction-safeguards) |
 
 ### `spec.rightSizing.autoscalerCoordination`
 

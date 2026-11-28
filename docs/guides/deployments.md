@@ -36,7 +36,7 @@ Both the annotation and the Policy's selector must match the workload — the se
 Every `--reconcile-interval` (default `5m`) the controller recomputes the recommendation and, in `Ongoing` mode, updates the pods that are not yet running it:
 
 - Running pods are resized in place where the cluster supports it, otherwise evicted so the webhook sizes the replacement — see [Version matrix](../concepts/in-place-updates.md#version-matrix) and [Eviction fallback](../concepts/in-place-updates.md#eviction-fallback).
-- Evictions go one pod at a time and respect PDBs and the other [eviction safeguards](../concepts/update-modes.md#eviction-safeguards).
+- Evictions go one pod at a time and respect PDBs and the other [eviction safeguards](../concepts/update-modes.md#eviction-safeguards). A workload's last Ready pod is not evicted: a single-replica workload that cannot be resized in place keeps its pod and shows as Drifted, unless the Policy sets `eviction.lastReadyPod: Evict`.
 - Small changes do not disturb a pod: a decrease below the [downsize threshold](../concepts/update-modes.md#downsize-and-upsize-thresholds) is not applied, and a request increase below the upsize threshold is resized in place where the pod can be, and never evicts it.
 
 `OnCreate` skips the recycling step: running pods keep their resources until the next rollout. To check the result, see [Verifying applied resources](../concepts/update-modes.md#verifying-applied-resources).
