@@ -68,7 +68,11 @@ requests, `HistoryCalls()` every history fetch and its span, and
 assert what was fetched and how. The assembly's capacity port has its fake
 there too: `recommendertest.StaticCapacity{Capacity: capacity.Largest{…}}`
 serves one capacity to every read, `StaticCapacity{Err: …}` fails every read,
-and the zero value knows no capacity, so nothing is fitted to a node. Prefer
+and the zero value knows no capacity, so nothing is fitted to a node. So has
+its LimitRange port: `recommendertest.StaticBounds{ByNamespace: …}` serves each
+namespace the `limitrange.Bounds` it holds for it (build them with
+`limitrange.Of` from LimitRange objects), `StaticBounds{Err: …}` fails every
+read, and the zero value bounds nothing. Prefer
 driving
 `PolicyReconciler.Reconcile` end to end with the fake client and
 `StaticInputs`. The Prometheus adapter, `recommender.PromInputs`, is the only
@@ -141,11 +145,12 @@ k8s-sustain/
 │   ├── inventory/         # Workload objects → identities (members, containers, age, Departed, governing Policy or Conflicted)
 │   ├── k8s/               # client.New helper used by webhook + dashboard, and the cache options of the controller's manager
 │   ├── ledger/            # Member health: retry backoff, Blocked, Warnings, identity health over its members, the requeue
+│   ├── limitrange/        # What a namespace's LimitRanges ask of a container: bounds and defaults
 │   ├── logging/           # Shared zap logger setup
 │   ├── oomwatch/          # Live OOMKilled detection, re-triggers reconciles
 │   ├── prometheus/        # Prometheus HTTP API client + metric name constants
 │   ├── recommender/       # The one Request assembly per identity, recommendation signals (one module each), Compute composing their stages, and the batch-inputs port with its Prometheus adapter
-│   │   └── recommendertest/  # In-memory inputs and capacity adapters for tests
+│   │   └── recommendertest/  # In-memory inputs, capacity and LimitRange adapters for tests
 │   ├── version/           # Build version
 │   ├── webhook/           # Admission webhook HTTP handler
 │   ├── wlrcache/          # WorkloadRecommendation lifecycle: every write (Request, Ensure, Record), verdict (Read, Held, Expired) and delete (Sweep, Release, Reap)
@@ -396,16 +401,18 @@ no field to any shared type.
 the caller gives (`FetchInputs`) or at every instant of a span
 (`FetchHistory`), and `Compute` runs
 one chain per resource in a fixed order: on the request side base signals,
-adjusters, headroom, clamp, coordination and the node fit; on the limit side
-the Policy's limit strategy, limit adjusters and the guard (`limit.go`, whose
+adjusters, headroom, clamp, coordination, the node fit and the namespace's
+LimitRanges; on the limit side the Policy's limit strategy, limit adjusters,
+the namespace's LimitRanges and the guard (`limit.go`, whose
 `limitStrategies` is the one list of limit strategies, which `WithDefaults`
 reads too). Both sides run their signals alike (`contributionsTo`, then
 `stagesOf` for their trace stages), and every stage of a signal, its
 contribution and its trace entry, sizes with one `stageContext`: the
 identity's inputs, the resource's Policy config, the container as the
 identity holds it (the union of its members', with the requests and limits it
-declares, not a live pod's), the instant the Request computes as of, and on
-the limit side the final request. Each role combines its contributions its
+declares, completed with its namespace's defaults, not a live pod's), what its
+namespace's LimitRanges ask of the resource, the instant the Request computes
+as of, and on the limit side the final request. Each role combines its contributions its
 own way: base contributions by taking the highest, a tie going to the first in
 `signals` order (`requestOf`); an adjuster's only when it is above the value
 so far; a limit adjuster's only when, rounded up to a whole millicore or MiB,
@@ -916,11 +923,12 @@ The computation unit is the identity, not the workload object: a group of worklo
 
 #### The Request assembly
 
-`recommender.Assemble(ctx, inputs, autoscalers, nodes, now, spec, identities)` is the one place an identity becomes what `recommender.Compute` takes, for the controller's pass, a [Simulation](#dashboard-simulations) and a batch simulation alike. In: a Policy's right-sizing spec, `inventory.Identity` values, the inputs port, an `Autoscalers` port (`autoscaler.NamespacedSnapshot`, which lists each namespace's HPAs and ScaledObjects once), a `Capacity` port (`capacity.Reader`, the [node capacity](#node-capacity)) and a clock. Out, per identity: its `Request`, the `autoscaler.Group` of its members, or the error that made its inputs unreadable. Behind it:
+`recommender.Assemble(ctx, inputs, autoscalers, nodes, bounds, now, spec, identities)` is the one place an identity becomes what `recommender.Compute` takes, for the controller's pass, a [Simulation](#dashboard-simulations) and a batch simulation alike. In: a Policy's right-sizing spec, `inventory.Identity` values, the inputs port, an `Autoscalers` port (`autoscaler.NamespacedSnapshot`, which lists each namespace's HPAs and ScaledObjects once), a `Capacity` port (`capacity.Reader`, the [node capacity](#node-capacity)), a `Bounds` port (`limitrange.Reader`, the [LimitRange bounds](#limitrange-bounds)) and a clock. Out, per identity: its `Request`, the `autoscaler.Group` of its members, or the error that made its inputs unreadable. Behind it:
 
 - the containers recommended (`ContainersOf`, where the controller and Simulations apply `excludeInitContainers`): the identity's, its init containers too unless the spec excludes them, which also sizes the fetch; an identity with no containers at all (one the inventory has not seen) is recommended for every container its inputs report;
 - the autoscaler: each member the identity's containers come from (`Identity.Contributors`) is looked up under its own name, and the first in name order that has one shapes the Recommendation (`ForIdentity`); a departed identity has none. The reads run while the inputs are fetched, each namespace's in order in a goroutine of its own, a few namespaces at once (`autoscalerReadConcurrency`), and the assembly waits for them before it returns. `NamespacedSnapshot` caches no failed read, so the assembly stops reading a namespace once a read of it failed: every identity of that namespace is recommended uncoordinated, at the cost of one failed read and one log line per namespace;
 - the node fit: what the largest node can hold, read from the `Capacity` port once per assembly, while the inputs are fetched, and only when the spec fits an identity of the batch (`nodeFit` is not `Disabled` and one is not a DaemonSet's). Each fitted identity's Request then carries the capacity with how its containers share a pod: which are classic init containers, fitted alone, and which sidecars the spec excludes, counted with the requests they declare. A failed read is logged once and leaves every identity of the batch unfitted;
+- the LimitRange bounds: what each identity's namespace asks, read from the `Bounds` port once per namespace per assembly, a few namespaces at once (`boundsReadConcurrency`), while the inputs are fetched. Each Request carries its namespace's bounds, and its containers as the apiserver completes them with the namespace's defaults (`defaulted`): copies, because the inventory's containers are shared with the informer cache. An excluded sidecar counts in the node fit with its defaulted request too. A failed read is logged once for its namespace and leaves that namespace's identities unbounded;
 - the spec's resources with every default explicit (`WithDefaults`: the window, the percentile and headroom unless the request is kept, `keepLimit` when no strategy is set), which the fetch and the computation both use and a Simulation returns as its effective settings;
 - one instant per batch, read from `now` once, before the fetch, and handed to it: every query is evaluated as of it, and the live decorator merges only the kills at or before it, so the age gate, the inputs and the live OOM window are judged as of one instant. The caller owns the clock: the controller passes `PolicyReconciler.Clock`, the dashboard `Server.Clock`. Both readers must hold one, and a test fixes the instant with a fake one.
 
@@ -932,7 +940,17 @@ The computation unit is the identity, not the workload object: a group of worklo
 
 The controller and the dashboard each hold one `Reader` for the life of the process (`PolicyReconciler.Capacity`, `Server.Capacity`, both required: `Reconcile` and the dashboard's `NewHTTPServer` return an error without one), served through `cache.ReadThrough` for one minute: every pass and every Simulation within the minute share one read, concurrent ones one fetch, and a failed read is not kept. The controller reads through its manager's informers, whose Node informer drops `status.images` (`k8s.ManagerCache`); the dashboard's client is uncached, so its read is two Lists a minute at most, and only while Simulations run.
 
-The stage that uses it, `fitNodes` in `internal/recommender/nodefit.go`, is not a signal: it reads nothing from Prometheus and judges the pod, not a container. `Compute` therefore sizes in three passes (`sizeContainers`): `requestSide` for every container and resource, `fitNodes` per resource over all of them, then `limitSide`, which closes each request trace and runs the limit chain on the fitted request. A stage that must see several containers at once goes between the first and the last pass; one that judges a container alone stays in `requestSide` or the limit chain. A history (`ComputeRange`) runs the same three passes at each instant, with the capacity the Request was assembled with.
+The stage that uses it, `fitNodes` in `internal/recommender/nodefit.go`, is not a signal: it reads nothing from Prometheus and judges the pod, not a container. `Compute` therefore sizes in three passes (`sizeContainers`): `requestSide` for every container and resource, `fitNodes` per resource over all of them, then per container `boundRequest`, the [LimitRange bound](#limitrange-bounds) on the request, and `limitSide`, which closes each request trace and runs the limit chain on the final request. A stage that must see several containers at once goes between the first and the last pass; one that judges a container alone stays in `requestSide` or the limit chain. A history (`ComputeRange`) runs the same three passes at each instant, with the capacity the Request was assembled with.
+
+#### LimitRange bounds
+
+`internal/limitrange` answers what a namespace's LimitRanges ask of a container. `limitrange.Of` reduces the LimitRanges of one namespace to `Bounds`, one `Bound` per resource a Recommendation sizes: from their `type: Container` items alone, the highest `min`, the lowest `max`, the lowest `maxLimitRequestRatio`, the lowest default limit and the highest default request. It reads the defaults as stored, since the apiserver completes a LimitRange when it is written (a missing default limit with the `max`, a missing default request with the default limit or the `min`). `Bounds.Defaulted` completes a container as the apiserver does before anything validates it, on a copy; `Bound.AdmitsRatio` repeats the apiserver's own ratio arithmetic, float64 on milli-values, because that rounding is what admits or rejects a pod. `limitrange.Reader` Lists a namespace at every read and keeps nothing: the assembly reads each namespace once, and a LimitRange is honoured by the first assembly after it changed.
+
+The controller and the dashboard each hold one reader (`PolicyReconciler.Bounds`, `Server.Bounds`, both required: `Reconcile` and the dashboard's `NewHTTPServer` return an error without one). The controller reads through its manager's LimitRange informer; the dashboard's client is uncached, so a Simulation costs one List of its namespace and a batch simulation one per namespace. The webhook holds none.
+
+The stages are in `internal/recommender/limitrange.go`, and like the node fit they are not signals. `boundRequest` closes the request side after `fitNodes`: `min`, then the request a kept limit needs under the ratio (`keptLimit` asks the limit strategy, whose kept limit does not depend on the request), then `max`, which wins. `boundLimit` runs in `limitChain` after the limit adjusters and before the guard, on whatever limit the strategy left: a value is clamped to `min`, `max` and what the ratio admits over the final request, and a missing one (removed by `noLimit`, or never declared) is set where the namespace asks for a limit or defaults one. Each stage is traced only when it changed the value, with the bounds that moved it, and then no signal determined the value. Quantities are rounded to a whole millicore or byte in the resource's own format (`atLeast`, `atMost`), since `scaleByRatio` tells memory from CPU by the format.
+
+`limitrange_test.go` in `internal/recommender` holds the property the stages exist for: `namespaceRanges` re-implements the apiserver's defaulting and `type: Container` validation on its own, `admit` runs a container through what happens around the webhook (defaults, `workload.Inject`, defaults again, validation), and every row of the strategy × constraint table, plus a sweep over every combination of constraints, declared resources and usage, must be admitted. A change to either stage keeps that test green.
 
 #### The Policy pass
 
