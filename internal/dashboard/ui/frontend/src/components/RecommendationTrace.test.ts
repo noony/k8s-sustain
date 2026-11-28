@@ -56,6 +56,19 @@ describe('RecommendationTrace', () => {
     expect(got['OOM floor']).toBeUndefined()
   })
 
+  it('names the fit to the largest node and shows what it judged', () => {
+    const got = cells({
+      cpu: {
+        request: [
+          { stage: 'clamp', value: '4500m' },
+          { stage: 'nodeFit', value: '4', facts: { capacity: '4', podRequest: '4500m' } },
+        ],
+      },
+    })
+
+    expect(got['Fit to the largest node']).toEqual(['4000m · capacity: 4 · podRequest: 4500m', '–'])
+  })
+
   it('lists request stages then limit stages, each resource in its own order', () => {
     expect(
       stages({

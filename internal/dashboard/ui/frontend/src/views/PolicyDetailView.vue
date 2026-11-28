@@ -130,6 +130,10 @@ function excludeInit(): boolean {
   return policy.value?.spec?.rightSizing?.excludeInitContainers === true
 }
 
+function fitsLargestNode(): boolean {
+  return policy.value?.spec?.rightSizing?.nodeFit !== 'Off'
+}
+
 function updateTypes() {
   return policy.value?.spec?.rightSizing?.update?.types || policy.value?.update
 }
@@ -312,6 +316,10 @@ function renderYaml(p: typeof policy.value): string {
         <div class="rec-row">
           <span class="label">Exclude init containers</span>
           <span class="value">{{ excludeInit() ? 'yes' : 'no' }}</span>
+        </div>
+        <div class="rec-row">
+          <span class="label">Fit requests to the largest node</span>
+          <span class="value" data-test="node-fit">{{ fitsLargestNode() ? 'yes' : 'no' }}</span>
         </div>
         <div class="rec-row">
           <span class="label">Autoscaler coordination</span>

@@ -83,6 +83,7 @@ const form = reactive({
   coordination: false,
   anchor: '',
   excludeInit: false,
+  nodeFit: false,
 })
 
 // The user's edits, sent as a merge patch onto the starting Policy's
@@ -119,6 +120,7 @@ const workloadSetting = {
   coordination: ['autoscalerCoordination', 'enabled'],
   anchor: ['autoscalerCoordination', 'replicaBudgetAnchor'],
   excludeInit: ['excludeInitContainers'],
+  nodeFit: ['nodeFit'],
 } as const satisfies Record<string, SettingPath>
 
 function edit<P extends SettingPath>(path: P, value: ValueAt<SimulationOverride, P>) {
@@ -166,6 +168,10 @@ function setExcludeInit(v: boolean) {
   form.excludeInit = v
   edit(workloadSetting.excludeInit, v)
 }
+function setNodeFit(v: boolean) {
+  form.nodeFit = v
+  edit(workloadSetting.nodeFit, v ? 'Largest' : 'Off')
+}
 
 // Never over a control the user edited: the response may predate the edit.
 function fill(eff: SimulationSettings) {
@@ -192,6 +198,7 @@ function fill(eff: SimulationSettings) {
   take(workloadSetting.coordination, (v) => (form.coordination = !!v))
   take(workloadSetting.anchor, (v) => (form.anchor = v == null ? '' : String(v)))
   take(workloadSetting.excludeInit, (v) => (form.excludeInit = !!v))
+  take(workloadSetting.nodeFit, (v) => (form.nodeFit = v === 'Largest'))
 }
 
 const startingPoint = computed(() => {
@@ -358,6 +365,9 @@ function historyNotes(data: SimulationResult): string[] {
   const notes = ['Recommended as of each instant, the OOM floor as it stood then included.']
   if (data.effective.autoscalerCoordination.enabled) {
     notes.push("Coordinated with today's autoscaler at every instant: it has no history.")
+  }
+  if (data.effective.nodeFit === 'Largest') {
+    notes.push("Fitted to today's largest node at every instant: node capacity has no history.")
   }
   return notes
 }
@@ -722,6 +732,15 @@ onUnmounted(() => {
           @change="setExcludeInit(($event.target as HTMLInputElement).checked)"
         />
         Exclude init containers
+      </label>
+      <label class="sim-check">
+        <input
+          type="checkbox"
+          :checked="form.nodeFit"
+          data-test="node-fit"
+          @change="setNodeFit(($event.target as HTMLInputElement).checked)"
+        />
+        Fit requests to the largest node
       </label>
     </div>
   </div>

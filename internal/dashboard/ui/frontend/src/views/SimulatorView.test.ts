@@ -163,6 +163,40 @@ describe('SimulatorView', () => {
     ])
   })
 
+  it("notes that a fitted Simulation's history is fitted to today's largest node", async () => {
+    const fitted = withHistory()
+    fitted.effective.autoscalerCoordination.enabled = false
+    fitted.effective.nodeFit = 'Largest'
+    serveSimulator(async () => fitted)
+    mountOpened()
+    await flushPromises()
+
+    const notes = (chart.createTimeSeriesChart as any).mock.calls[0][2].notes
+    expect(notes).toEqual([
+      'Recommended as of each instant, the OOM floor as it stood then included.',
+      "Fitted to today's largest node at every instant: node capacity has no history.",
+    ])
+  })
+
+  it('shows whether the Policy fits the largest node, and sends the fit turned off', async () => {
+    vi.useFakeTimers()
+    const bodies = serveSimulator(async () => ({
+      ...simulation(),
+      effective: { ...simulation().effective, nodeFit: 'Largest' as const },
+    }))
+    const w = mountOpened()
+    await flushPromises()
+
+    expect((w.find('[data-test="node-fit"]').element as HTMLInputElement).checked).toBe(true)
+
+    await w.find('[data-test="node-fit"]').setValue(false)
+    vi.advanceTimersByTime(400)
+    await flushPromises()
+
+    expect(bodies[1].override).toEqual({ nodeFit: 'Off' })
+    expect((w.find('[data-test="node-fit"]').element as HTMLInputElement).checked).toBe(false)
+  })
+
   it('says nothing of the autoscaler when the Simulation does not coordinate with it', async () => {
     const uncoordinated = withHistory()
     uncoordinated.effective.autoscalerCoordination.enabled = false
