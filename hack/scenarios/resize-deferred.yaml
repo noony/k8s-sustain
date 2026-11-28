@@ -16,8 +16,10 @@
 # (the harness sets RESIZE_DEFERRED_TIMEOUT=1m), the controller evicts the
 # pod. The kubelet could not make room for a resize; the scheduler can for a
 # new pod: the fillers run at a negative priority, so the replacement, which
-# the webhook gives ~770m, preempts one or two of them and is scheduled. On
-# one node that preemption stands in for "another node with room". The
+# the webhook gives ~770m, preempts some of them and is scheduled. It preempts
+# more of them than its own request needs: the scheduler counts both stress
+# pods at the ~770m their specs carry, not at the 100m they run. On one node
+# that preemption stands in for "another node with room". The
 # controller waits for the replacement to be Ready, then evicts the second
 # pod the same way. Both pods end on ~770m and the workload is Safe.
 #

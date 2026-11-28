@@ -574,9 +574,11 @@ leaves it out: apply it by name, on its own.
   their specs match the recommendation.
 - Once a resize has been deferred for longer than `--resize-deferred-timeout`
   (`RESIZE_DEFERRED_TIMEOUT`, `1m` in the harness), the controller evicts the
-  pod. The scheduler preempts one or two fillers for its replacement, which
-  the webhook gives ~`770m`; the controller waits for it to be Ready and
-  evicts the second pod the same way.
+  pod. The scheduler preempts fillers for its replacement, which the webhook
+  gives ~`770m`: more of them than that request alone needs, since it counts
+  both stress pods at the ~`770m` their specs carry, not at the `100m` they
+  run. The controller waits for the replacement to be Ready and evicts the
+  second pod the same way.
 - Both pods end on ~`770m` and the workload is Safe.
 
 ```bash
