@@ -24,7 +24,7 @@ spec:
   rightSizing:
     recommendOnly: false        # set true to dry-run just this policy
     excludeInitContainers: false
-    nodeFit: Largest            # "Off" (quoted) leaves requests as computed
+    nodeFit: Largest            # Disabled leaves requests as computed
     update:
       types:
         deployment: Ongoing
@@ -172,12 +172,10 @@ formulas and detection rules.
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `nodeFit` | `Largest` \| `Off` | `Largest` | `Largest` keeps the requests of a pod within what the largest `Ready`, schedulable node can hold once its DaemonSet pods are served, never lowering a request below what its signals read nor below `minAllowed`. `Off` leaves requests as computed. DaemonSets are never fitted. |
+| `nodeFit` | `Largest` \| `Disabled` | `Largest` | `Largest` keeps the requests of a pod within what the largest `Ready`, schedulable node can hold once its DaemonSet pods are served, never lowering a request below what its signals read nor below `minAllowed`. `Disabled` leaves requests as computed. DaemonSets are never fitted. |
 
-Write `Off` quoted (`nodeFit: "Off"`): unquoted, YAML reads it as the boolean
-`false`, which the API server rejects. See
-[Node fit](../concepts/recommendation-pipeline.md#node-fit) for how the capacity
-is read and what the fit leaves alone.
+See [Node fit](../concepts/recommendation-pipeline.md#node-fit) for how the
+capacity is read and what the fit leaves alone.
 
 ### `spec.rightSizing.excludeInitContainers`
 

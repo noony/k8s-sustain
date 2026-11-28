@@ -69,11 +69,11 @@ spec:
                   nodeFit:
                     default: Largest
                     description: NodeFit keeps a pod's requests within what the largest
-                      node can hold, never below what its signals read; Off leaves
+                      node can hold, never below what its signals read; Disabled leaves
                       them as computed. DaemonSets are never fitted.
                     enum:
                     - Largest
-                    - "Off"
+                    - Disabled
                     type: string
                   recommendOnly:
                     description: RecommendOnly puts every workload governed by this

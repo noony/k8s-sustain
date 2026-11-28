@@ -170,7 +170,7 @@ function setExcludeInit(v: boolean) {
 }
 function setNodeFit(v: boolean) {
   form.nodeFit = v
-  edit(workloadSetting.nodeFit, v ? 'Largest' : 'Off')
+  edit(workloadSetting.nodeFit, v ? 'Largest' : 'Disabled')
 }
 
 // Never over a control the user edited: the response may predate the edit.

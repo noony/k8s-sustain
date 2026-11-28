@@ -131,7 +131,7 @@ function excludeInit(): boolean {
 }
 
 function fitsLargestNode(): boolean {
-  return policy.value?.spec?.rightSizing?.nodeFit !== 'Off'
+  return policy.value?.spec?.rightSizing?.nodeFit !== 'Disabled'
 }
 
 function updateTypes() {

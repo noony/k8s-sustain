@@ -183,7 +183,7 @@ func TestOverrideMergesOntoTheBase(t *testing.T) {
 			"memory": {"requests": {"minAllowed": null}}
 		},
 		"excludeInitContainers": true,
-		"nodeFit": "Off"
+		"nodeFit": "Disabled"
 	}`))
 	if err != nil {
 		t.Fatalf("override: %v", err)
@@ -196,8 +196,8 @@ func TestOverrideMergesOntoTheBase(t *testing.T) {
 	if mem.Requests.MinAllowed != nil || *mem.Requests.Percentile != 95 || !mem.Limits.KeepLimit {
 		t.Errorf("memory = %+v, want minAllowed removed and the rest of the base kept", mem)
 	}
-	if !got.ExcludeInitContainers || !got.AutoscalerCoordination.Enabled || got.NodeFit != sustainv1alpha1.NodeFitOff {
-		t.Errorf("got %+v, want excludeInitContainers set, the node fit off and the base's coordination kept", got)
+	if !got.ExcludeInitContainers || !got.AutoscalerCoordination.Enabled || got.NodeFit != sustainv1alpha1.NodeFitDisabled {
+		t.Errorf("got %+v, want excludeInitContainers set, the node fit disabled and the base's coordination kept", got)
 	}
 }
 

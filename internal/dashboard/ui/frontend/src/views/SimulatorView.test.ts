@@ -178,7 +178,7 @@ describe('SimulatorView', () => {
     ])
   })
 
-  it('shows whether the Policy fits the largest node, and sends the fit turned off', async () => {
+  it('shows whether the Policy fits the largest node, and sends the fit disabled', async () => {
     vi.useFakeTimers()
     const bodies = serveSimulator(async () => ({
       ...simulation(),
@@ -193,7 +193,7 @@ describe('SimulatorView', () => {
     vi.advanceTimersByTime(400)
     await flushPromises()
 
-    expect(bodies[1].override).toEqual({ nodeFit: 'Off' })
+    expect(bodies[1].override).toEqual({ nodeFit: 'Disabled' })
     expect((w.find('[data-test="node-fit"]').element as HTMLInputElement).checked).toBe(false)
   })
 

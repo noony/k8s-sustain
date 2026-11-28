@@ -315,7 +315,7 @@ export interface StoredRecommendation {
 }
 
 /** Which node a pod's requests are fitted to. */
-export type NodeFit = 'Largest' | 'Off'
+export type NodeFit = 'Largest' | 'Disabled'
 
 /** The settings of a Policy's right-sizing spec that shape a Recommendation. */
 export interface SimulationSettings {

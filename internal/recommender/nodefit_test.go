@@ -257,12 +257,12 @@ func TestNodeFit_SidecarsRunAlongsideAndInitContainersAlone(t *testing.T) {
 	wantQuantity(t, "proxy", res.Recs["proxy"].CPURequest, "190m")
 }
 
-// The stage does not run for a Policy that turns it off, for a DaemonSet,
+// The stage does not run for a Policy that disables it, for a DaemonSet,
 // whose pods must fit every node it targets, when the capacity cannot be
 // read, or when no node offers any.
 func TestNodeFit_DoesNotRun(t *testing.T) {
-	off := headroom(50)
-	off.NodeFit = sustainv1alpha1.NodeFitOff
+	disabled := headroom(50)
+	disabled.NodeFit = sustainv1alpha1.NodeFitDisabled
 	daemonSet := fitKey
 	daemonSet.OwnerKind = "DaemonSet"
 	cases := []struct {
@@ -271,7 +271,7 @@ func TestNodeFit_DoesNotRun(t *testing.T) {
 		spec  sustainv1alpha1.RightSizingSpec
 		key   promclient.WorkloadIdentity
 	}{
-		{"nodeFit: Off", largest("4", "8Gi"), off, fitKey},
+		{"nodeFit: Disabled", largest("4", "8Gi"), disabled, fitKey},
 		{"a DaemonSet", largest("4", "8Gi"), headroom(50), daemonSet},
 		{"a failed capacity read", recommendertest.StaticCapacity{Err: errors.New("nodes is forbidden")}, headroom(50), fitKey},
 		{"no schedulable node", recommendertest.StaticCapacity{}, headroom(50), fitKey},

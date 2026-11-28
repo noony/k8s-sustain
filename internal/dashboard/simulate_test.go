@@ -121,8 +121,8 @@ func TestRunSimulation_StartsFromTheChosenPolicy(t *testing.T) {
 
 // A Simulation is fitted to the largest node as the controller's
 // Recommendation is, and shows what the Policy would recommend with the fit
-// turned off.
-func TestRunSimulation_FitsTheLargestNodeUnlessTheOverrideTurnsItOff(t *testing.T) {
+// disabled.
+func TestRunSimulation_FitsTheLargestNodeUnlessTheOverrideDisablesIt(t *testing.T) {
 	srv := newCoordinatedSimulateServer(t)
 	srv.Capacity = recommendertest.StaticCapacity{Capacity: capacity.Largest{corev1.ResourceCPU: resource.MustParse("2")}}
 	web := simulateRequest{Namespace: "default", OwnerKind: "Deployment", OwnerName: "web"}
@@ -135,13 +135,13 @@ func TestRunSimulation_FitsTheLargestNodeUnlessTheOverrideTurnsItOff(t *testing.
 		t.Errorf("cpu = %q under nodeFit %q, want the coordinated 2200m fitted to the node's 2 cores under Largest", got, fitted.Effective.NodeFit)
 	}
 
-	web.Override = json.RawMessage(`{"nodeFit":"Off"}`)
+	web.Override = json.RawMessage(`{"nodeFit":"Disabled"}`)
 	unfitted, err := srv.runSimulation(context.Background(), web)
 	if err != nil {
-		t.Fatalf("runSimulation with the fit off: %v", err)
+		t.Fatalf("runSimulation with the fit disabled: %v", err)
 	}
-	if got := unfitted.Containers["main"].CPURequest; got != "2200m" || unfitted.Effective.NodeFit != sustainv1alpha1.NodeFitOff {
-		t.Errorf("cpu = %q under nodeFit %q, want the coordinated 2200m under Off", got, unfitted.Effective.NodeFit)
+	if got := unfitted.Containers["main"].CPURequest; got != "2200m" || unfitted.Effective.NodeFit != sustainv1alpha1.NodeFitDisabled {
+		t.Errorf("cpu = %q under nodeFit %q, want the coordinated 2200m under Disabled", got, unfitted.Effective.NodeFit)
 	}
 }
 

@@ -133,8 +133,8 @@ func (s simulationSettings) violations() []settingsError {
 	if a := s.AutoscalerCoordination.ReplicaBudgetAnchor; a != nil && (*a < 0 || *a > 1) {
 		out = append(out, settingsError{field: "autoscalerCoordination.replicaBudgetAnchor", msg: fmt.Sprintf("%v must be between 0 and 1", *a)})
 	}
-	if f := s.NodeFit; f != "" && f != sustainv1alpha1.NodeFitLargest && f != sustainv1alpha1.NodeFitOff {
-		out = append(out, settingsError{field: "nodeFit", msg: fmt.Sprintf("%q must be Largest or Off", f)})
+	if f := s.NodeFit; f != "" && f != sustainv1alpha1.NodeFitLargest && f != sustainv1alpha1.NodeFitDisabled {
+		out = append(out, settingsError{field: "nodeFit", msg: fmt.Sprintf("%q must be Largest or Disabled", f)})
 	}
 	return out
 }

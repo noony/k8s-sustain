@@ -49,7 +49,7 @@ type podFit struct {
 }
 
 // readCapacity starts reading the capacity ids are fitted to under spec, and
-// returns what waits for it: nil when the node fit is off, no identity is
+// returns what waits for it: nil when the node fit is disabled, no identity is
 // fitted, or the read failed, which is logged once and leaves every identity
 // unfitted, as a failed autoscaler read leaves one uncoordinated.
 func readCapacity(ctx context.Context, nodes Capacity, spec sustainv1alpha1.RightSizingSpec, ids []*inventory.Identity) (wait func() capacity.Largest) {
@@ -73,7 +73,7 @@ func readCapacity(ctx context.Context, nodes Capacity, spec sustainv1alpha1.Righ
 }
 
 func fits(spec sustainv1alpha1.RightSizingSpec, id *inventory.Identity) bool {
-	return spec.NodeFit != sustainv1alpha1.NodeFitOff && id.Key.OwnerKind != daemonSetKind
+	return spec.NodeFit != sustainv1alpha1.NodeFitDisabled && id.Key.OwnerKind != daemonSetKind
 }
 
 // podFitOf is how id's pod is fitted to largest under spec, nil when it is

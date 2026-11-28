@@ -165,7 +165,7 @@ describe('PolicyDetailView', () => {
 
   it.each([
     ['Largest', 'yes'],
-    ['Off', 'no'],
+    ['Disabled', 'no'],
   ])('says whether the policy fits requests to the largest node (%s)', async (nodeFit, want) => {
     ;(api.api as any).mockImplementation((path: string) => {
       if (path.startsWith('/api/policies/p/workloads'))
