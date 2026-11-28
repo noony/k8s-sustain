@@ -154,11 +154,29 @@ type ResourcesConfigs struct {
 	Memory ResourceConfig `json:"memory,omitempty"`
 }
 
+// LastReadyPodPolicy is what the controller does with an eviction that would
+// leave a workload with no Ready pod.
+// +kubebuilder:validation:Enum=Keep;Evict
+type LastReadyPodPolicy string
+
+const (
+	// LastReadyPodKeep withholds the eviction: the pod keeps its resources
+	// until it is resized in place or replaced for another reason.
+	LastReadyPodKeep LastReadyPodPolicy = "Keep"
+	// LastReadyPodEvict evicts the pod, accepting that the workload serves
+	// nothing until the replacement is Ready.
+	LastReadyPodEvict LastReadyPodPolicy = "Evict"
+)
+
 // EvictionPolicy controls eviction-related behaviour during right-sizing.
 type EvictionPolicy struct {
 	// IgnoreAutoscalerSafeToEvictAnnotations evicts pods even when they carry cluster-autoscaler.kubernetes.io/safe-to-evict: "false".
 	// +optional
 	IgnoreAutoscalerSafeToEvictAnnotations bool `json:"ignoreAutoscalerSafeToEvictAnnotations,omitempty"`
+	// LastReadyPod is what happens to an eviction that would leave the workload with no Ready pod: Keep (the default, also when unset) withholds it, Evict goes ahead. A pod that is not Ready is evicted either way.
+	// +optional
+	// +kubebuilder:default=Keep
+	LastReadyPod LastReadyPodPolicy `json:"lastReadyPod,omitempty"`
 }
 
 // AutoscalerCoordination configures HPA/ScaledObject-aware request shaping.
