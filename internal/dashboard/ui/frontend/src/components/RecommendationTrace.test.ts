@@ -69,6 +69,24 @@ describe('RecommendationTrace', () => {
     expect(got['Fit to the largest node']).toEqual(['4000m · capacity: 4 · podRequest: 4500m', '–'])
   })
 
+  it('names the LimitRange stage by the side it bound, with the bound that moved the value', () => {
+    const got = cells({
+      cpu: {
+        request: [
+          { stage: 'clamp', value: '3' },
+          { stage: 'limitRange', value: '2', facts: { max: '2' } },
+        ],
+        limit: [
+          { stage: 'requestsLimitsRatio', value: '6', facts: { ratio: '3' } },
+          { stage: 'limitRange', value: '2', facts: { max: '2', ratio: '1500m' } },
+        ],
+      },
+    })
+
+    expect(got['Request within the LimitRange']).toEqual(['2000m · max: 2', '–'])
+    expect(got['Limit within the LimitRange']).toEqual(['2000m · max: 2 · ratio: 1500m', '–'])
+  })
+
   it('lists request stages then limit stages, each resource in its own order', () => {
     expect(
       stages({
