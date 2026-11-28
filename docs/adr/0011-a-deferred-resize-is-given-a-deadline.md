@@ -2,6 +2,7 @@
 
 - **Status:** Accepted
 - **Date:** 2026-11-28
+- **Refined by:** [ADR 0012](0012-a-small-request-increase-never-evicts-a-pod.md) — a staged resize that raises a request by less than the upsize threshold makes a pod neither stale nor evicted
 
 ## Context
 

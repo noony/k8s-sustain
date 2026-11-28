@@ -51,6 +51,9 @@ spec:
         downsizeThreshold:
           percent: 5
           minDecrease: 10m
+        upsizeThreshold:
+          percent: 5
+          minIncrease: 10m
       memory:
         window: 168h
         requests:
@@ -63,6 +66,9 @@ spec:
         downsizeThreshold:
           percent: 5
           minDecrease: 15Mi
+        upsizeThreshold:
+          percent: 5
+          minIncrease: 15Mi
 ```
 
 ---
@@ -217,14 +223,14 @@ At most one of the following fields may be set (enforced by CRD validation). If 
 
 Whatever the strategy, a limit never ends below the request: the API server rejects such a pod and such a resize, so a kept limit the new request outgrows (an OOM floor, headroom, `minAllowed` or autoscaler coordination can each push it there) is raised to the request. The request is never lowered to fit the limit. The `WorkloadRecommendation`'s trace records the raise as its `guard` stage. The webhook and the in-place resize hold the same line when they write a container: when the limit it would end up with is below its request — a limit kept from a pod whose running limit differs from its template, or a limit decrease applied while the [downsize threshold](#downsize-threshold) withholds the request's — they raise that limit to the request.
 
-A change to a container's limits alone, its requests already matching within the [downsize threshold](#downsize-threshold), never evicts a pod: it is resized in place where the cluster supports it, and otherwise waits for the pod's replacement, which the webhook gives the new limits. Such a pod is not counted as drift. A limit raised because the request rose is part of that request change. See [Changes to limits alone](../concepts/in-place-updates.md#changes-to-limits-alone).
+A change to a container's limits alone, its requests already matching within the [downsize](#downsize-threshold) and [upsize](#upsize-threshold) thresholds, never evicts a pod: it is resized in place where the cluster supports it, and otherwise waits for the pod's replacement, which the webhook gives the new limits. Such a pod is not counted as drift. A limit raised because the request rose is part of that request change. See [Changes that never evict a pod](../concepts/in-place-updates.md#changes-that-never-evict-a-pod).
 
 #### `cpu.downsizeThreshold` / `memory.downsizeThreshold` {#downsize-threshold}
 
 Suppresses pod recycling for resource **decreases** that are too small to be
-worth the disruption. **Increases always apply immediately** (under-provisioning
-risks OOM kills and CPU throttling). A decrease is applied only when it meets or
-exceeds `max(percent% × current, minDecrease)`.
+worth the disruption. A decrease, of a request or a limit, is applied only when
+it meets or exceeds `max(percent% × current, minDecrease)`. Increases have
+their own rule, the [upsize threshold](#upsize-threshold).
 
 | Field | Type | Default | Description |
 | --- | --- | --- | --- |
@@ -238,6 +244,30 @@ The threshold gates only the controller's recycling of **running** pods. The
 admission webhook always injects the exact recommendation at pod creation — a
 new pod has nothing to disrupt. A pod whose requests are within the threshold
 and whose limits alone differ is not evicted either; see above.
+
+#### `cpu.upsizeThreshold` / `memory.upsizeThreshold` {#upsize-threshold}
+
+Keeps a pod from being **evicted** for a request **increase** too small to be
+worth the disruption. A pod is evicted for an increase only when it meets or
+exceeds `max(percent% × current request, minIncrease)` on at least one request
+of one of its containers; the replacement then gets the whole recommendation.
+
+| Field | Type | Default | Description |
+| --- | --- | --- | --- |
+| `percent` | int32 | `5` | Minimum increase as a percentage of the current request. Range `0`–`100`. |
+| `minIncrease` | Quantity | `10m` (CPU) / `15Mi` (memory) | Minimum increase as an absolute quantity. Dominates the band at small workload sizes, so tiny pods are not evicted for a few millicores / MiB. |
+
+Set both `percent: 0` and `minIncrease: "0"` to evict for every increase of
+that resource.
+
+The threshold gates evictions alone. A pod that can be resized in place gets
+every increase, however small, since a resize disrupts nothing; so on a cluster
+with in-place resize (Kubernetes 1.33 and later) it only matters for a pod that
+is not Running, or whose resize is rejected or cannot be enacted by the kubelet.
+A pod left below the recommendation by less than the threshold is not counted
+as drift, and waits for its replacement, which the webhook gives the exact
+recommendation. See
+[Changes that never evict a pod](../concepts/in-place-updates.md#changes-that-never-evict-a-pod).
 
 ---
 

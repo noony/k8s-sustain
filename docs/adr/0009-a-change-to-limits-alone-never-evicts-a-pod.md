@@ -3,6 +3,7 @@
 - **Status:** Accepted
 - **Date:** 2026-10-31
 - **Refined by:** [ADR 0011](0011-a-deferred-resize-is-given-a-deadline.md) — a pod also counts stale while the kubelet has not enacted a staged resize of a request
+- **Refined by:** [ADR 0012](0012-a-small-request-increase-never-evicts-a-pod.md) — a request increase below the upsize threshold joins the changes that never evict a pod and are not drift
 
 ## Context
 

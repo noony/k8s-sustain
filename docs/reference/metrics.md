@@ -67,7 +67,7 @@ These four gauges are emitted per member object: `owner_kind` and `owner_name` a
 | `k8s_sustain_policy_batch_failures_total`  | counter | `policy` |
 | `k8s_sustain_autoscaler_present`        | gauge   | `namespace`, `owner_kind`, `owner_name`, `kind` |
 | `k8s_sustain_autoscaler_target_configured` | gauge | `namespace`, `owner_kind`, `owner_name`, `kind`, `resource` |
-| `k8s_sustain_recycle_suppressed_total`  | counter | `namespace`, `owner_kind`, `owner_name`, `resource` |
+| `k8s_sustain_recycle_suppressed_total`  | counter | `namespace`, `owner_kind`, `owner_name`, `resource`, `direction` |
 | `k8s_sustain_wlr_refresh_total`         | counter | `namespace`, `owner_kind`, `outcome` |
 | `k8s_sustain_group_autoscaler_mismatch_total` | counter | `namespace`, `owner_kind`, `owner_name` |
 
@@ -76,7 +76,7 @@ These four gauges are emitted per member object: `owner_kind` and `owner_name` a
 - `policy_workload_count` — live identities the policy governs: an owner-name or bare-pod group counts once however many members it has, a Departed identity does not count, and a [Conflicted](../concepts/workload-recommendations.md#conflicted-identities) identity counts for no policy.
 - `policy_blocked_count` — those identities that are Blocked, i.e. have a `workload_retry_state` series. The policy is not Ready while it is above zero.
 - `autoscaler_present`, `autoscaler_target_configured` — the autoscaler the identity's recommendation is shaped against: the first member, in name order, that an HPA or KEDA ScaledObject targets. A reconcile that does not compute the identity (its fetch failed, or every member is in retry backoff) leaves them as the last computation set them. The coordination factors it led to are not a metric: they are in the `WorkloadRecommendation`'s [trace](../concepts/recommendation-pipeline.md#trace).
-- `recycle_suppressed_total` — decreases held back by the policy's [`downsizeThreshold`](policy.md#downsize-threshold), once per resource per pod per reconcile, summed over the identity's members. Increases are never counted.
+- `recycle_suppressed_total` — changes the policy's thresholds held back from a pod, once per resource (`cpu`, `memory`) per pod per reconcile, summed over the identity's members. `direction="decrease"`: a decrease below the [`downsizeThreshold`](policy.md#downsize-threshold), which is not applied. `direction="increase"`: a request increase below the [`upsizeThreshold`](policy.md#upsize-threshold) that the reconcile left unapplied on a pod it neither resized nor evicted, because the cluster has no in-place resize, the pod is not Running, the resize was rejected, or the kubelet has not enacted it. An increase resized in place is not counted.
 - `group_autoscaler_mismatch_total` — once per reconcile for an [owner-name group](../guides/standalone-pods-and-grouping.md) whose members disagree on autoscaler presence or kind. The group's single recommendation follows the autoscaler of its first member, in name order, that has one, so any non-zero rate is a misconfiguration.
 
 #### Batch fetch coverage vs. failures
@@ -118,7 +118,7 @@ Live pods (not terminating, not `Succeeded`/`Failed`) owned by the identity's me
 
 #### `k8s_sustain_workload_stale_pods`
 
-Subset of `workload_pods` that still run requests differing from the recommendation beyond `downsizeThreshold` after the apply pass: the pod's spec differs, or its spec carries a resize of a request the kubelet reports `Deferred`, `Infeasible` or `Error` and has not enacted (see [Resizes the kubelet has not enacted](../concepts/in-place-updates.md#resizes-the-kubelet-has-not-enacted)). A pod resized in the pass is not counted, unless it was already waiting on the kubelet for a request; nor is one whose resize the kubelet is enacting. A pod whose limits alone differ is not counted: a change to limits alone is resized in place or waits for the pod's replacement (see [Changes to limits alone](../concepts/in-place-updates.md#changes-to-limits-alone)). Zero means every pod runs the recommendation's requests. Same lifecycle as `workload_pods`; the dashboard shows it as **Drift** (`stale/total`).
+Subset of `workload_pods` that still run requests differing from the recommendation beyond the policy's [thresholds](../concepts/update-modes.md#downsize-and-upsize-thresholds) after the apply pass: the pod's spec differs, or its spec carries a resize of a request the kubelet reports `Deferred`, `Infeasible` or `Error` and has not enacted (see [Resizes the kubelet has not enacted](../concepts/in-place-updates.md#resizes-the-kubelet-has-not-enacted)). A pod resized in the pass is not counted, unless it was already waiting on the kubelet for a request; nor is one whose resize the kubelet is enacting. A pod whose limits alone differ, or whose requests rise by less than the `upsizeThreshold`, is not counted: such a change is resized in place or waits for the pod's replacement (see [Changes that never evict a pod](../concepts/in-place-updates.md#changes-that-never-evict-a-pod)). Zero means every pod runs the recommendation's requests. Same lifecycle as `workload_pods`; the dashboard shows it as **Drift** (`stale/total`).
 
 #### `k8s_sustain_autoscaler_target_configured`
 

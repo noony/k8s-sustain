@@ -37,7 +37,7 @@ Every `--reconcile-interval` (default `5m`) the controller recomputes the recomm
 
 - Running pods are resized in place where the cluster supports it, otherwise evicted so the webhook sizes the replacement — see [Version matrix](../concepts/in-place-updates.md#version-matrix) and [Eviction fallback](../concepts/in-place-updates.md#eviction-fallback).
 - Evictions go one pod at a time and respect PDBs and the other [eviction safeguards](../concepts/update-modes.md#eviction-safeguards).
-- Small request decreases are suppressed by the [downsize threshold](../concepts/update-modes.md#downsize-threshold); increases always apply.
+- Small changes do not disturb a pod: a decrease below the [downsize threshold](../concepts/update-modes.md#downsize-and-upsize-thresholds) is not applied, and a request increase below the upsize threshold is resized in place where the pod can be, and never evicts it.
 
 `OnCreate` skips the recycling step: running pods keep their resources until the next rollout. To check the result, see [Verifying applied resources](../concepts/update-modes.md#verifying-applied-resources).
 
