@@ -82,7 +82,7 @@ func Assemble(ctx context.Context, inputs InputsFetcher, autoscalers Autoscalers
 		req := &out[i].Request
 		req.autoInfo, req.inputs, req.now = group.Info, f.Inputs, at
 		req.bounds = ranges[id.Key.Namespace]
-		req.containers = defaulted(req.bounds, sizedContainers(spec, id, f.Inputs))
+		req.containers, req.limitsUndefined = defaulted(req.bounds, sizedContainers(spec, id, f.Inputs))
 		req.fetch = InputsRequest{Identity: id.Key, Containers: len(req.containers)}
 		req.fit = podFitOf(spec, id, largest, req.bounds)
 	}

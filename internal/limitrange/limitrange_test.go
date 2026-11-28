@@ -80,6 +80,52 @@ func TestOf_TakesTheTightestOfEveryLimitRange(t *testing.T) {
 	wantBound(t, "memory", got.Of(corev1.ResourceMemory), "", "", "", "", "")
 }
 
+// Default limits differ only between LimitRanges: where two default
+// different ones, which a container gets is not defined, so a container
+// declaring none has an undefined limit. Within one LimitRange the last
+// item's default is the one applied, and LimitRanges defaulting the same
+// limit, or one alone, leave nothing undefined.
+func TestOf_SaysWhenDefaultLimitsDiffer(t *testing.T) {
+	bare := corev1.Container{Name: "app"}
+	declaring := corev1.Container{Name: "app", Resources: corev1.ResourceRequirements{Limits: cpu("4")}}
+	cases := []struct {
+		name        string
+		ranges      []corev1.LimitRange
+		wantDefault string
+		wantDiffers bool
+	}{
+		{"two LimitRanges defaulting different limits", []corev1.LimitRange{
+			container(corev1.LimitRangeItem{Default: cpu("2")}), container(corev1.LimitRangeItem{Default: cpu("1")}),
+		}, "1", true},
+		{"two LimitRanges defaulting the same limit", []corev1.LimitRange{
+			container(corev1.LimitRangeItem{Default: cpu("1")}), container(corev1.LimitRangeItem{Default: cpu("1000m")}),
+		}, "1", false},
+		{"one LimitRange defaulting, one not", []corev1.LimitRange{
+			container(corev1.LimitRangeItem{Default: cpu("2")}), container(corev1.LimitRangeItem{Min: cpu("100m")}),
+		}, "2", false},
+		{"one LimitRange whose items default different limits", []corev1.LimitRange{
+			container(corev1.LimitRangeItem{Default: cpu("1")}, corev1.LimitRangeItem{Default: cpu("2")}),
+		}, "2", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := limitrange.Of(tc.ranges)
+
+			b := got.Of(corev1.ResourceCPU)
+			wantQuantity(t, "default limit", b.DefaultLimit, tc.wantDefault)
+			if b.DefaultLimitDiffers != tc.wantDiffers {
+				t.Errorf("DefaultLimitDiffers = %v, want %v", b.DefaultLimitDiffers, tc.wantDiffers)
+			}
+			if undefined := got.LimitUndefined(bare, corev1.ResourceCPU); undefined != tc.wantDiffers {
+				t.Errorf("the limit of a container declaring none is undefined: %v, want %v", undefined, tc.wantDiffers)
+			}
+			if got.LimitUndefined(declaring, corev1.ResourceCPU) || got.LimitUndefined(bare, corev1.ResourceMemory) {
+				t.Error("a declared limit, or one no LimitRange defaults, is undefined; want neither")
+			}
+		})
+	}
+}
+
 // Only type: Container items bound a container, and only for CPU and memory.
 func TestOf_CountsOnlyContainerItemsOfCPUAndMemory(t *testing.T) {
 	got := limitrange.Of([]corev1.LimitRange{limitRange("prod", "mixed",

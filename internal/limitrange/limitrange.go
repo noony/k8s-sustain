@@ -5,6 +5,7 @@ package limitrange
 import (
 	"context"
 	"fmt"
+	"maps"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -23,6 +24,10 @@ type Bound struct {
 	// DefaultRequest and DefaultLimit are what the apiserver gives a
 	// container that declares none.
 	DefaultRequest, DefaultLimit *resource.Quantity
+	// DefaultLimitDiffers says the namespace's LimitRanges default different
+	// limits. Which one a container gets is then not defined, and
+	// DefaultLimit is the lowest.
+	DefaultLimitDiffers bool
 }
 
 // Bounds is what a namespace's LimitRanges ask of each of its containers, for
@@ -36,8 +41,10 @@ var sized = []corev1.ResourceName{corev1.ResourceCPU, corev1.ResourceMemory}
 // their type: Container items count: the apiserver validates a container
 // against every one of them, so the bounds are the highest min, the lowest
 // max and the lowest ratio. It fills a missing request or limit from the
-// first LimitRange it lists, an order nothing fixes, so where the defaults
-// differ Of takes the lowest default limit and the highest default request.
+// first LimitRange it lists that defaults one, an order nothing fixes, so
+// where the LimitRanges' defaults differ Of takes the lowest default limit,
+// saying so (DefaultLimitDiffers), and the highest default request. Within
+// one LimitRange a later item's default replaces an earlier one's.
 //
 // The defaults are read as stored: the apiserver completes a LimitRange when
 // it is written, a missing default limit with the max, a missing default
@@ -45,20 +52,32 @@ var sized = []corev1.ResourceName{corev1.ResourceCPU, corev1.ResourceMemory}
 func Of(ranges []corev1.LimitRange) Bounds {
 	out := Bounds{}
 	for i := range ranges {
+		requests, limits := corev1.ResourceList{}, corev1.ResourceList{}
 		for _, item := range ranges[i].Spec.Limits {
 			if item.Type != corev1.LimitTypeContainer {
 				continue
 			}
+			maps.Copy(requests, item.DefaultRequest)
+			maps.Copy(limits, item.Default)
 			for _, name := range sized {
 				b := out[name]
 				b.Min = tightest(b.Min, item.Min, name, 1)
 				b.Max = tightest(b.Max, item.Max, name, -1)
 				b.MaxLimitRequestRatio = tightest(b.MaxLimitRequestRatio, atLeastOne(item.MaxLimitRequestRatio), name, -1)
-				b.DefaultRequest = tightest(b.DefaultRequest, item.DefaultRequest, name, 1)
-				b.DefaultLimit = tightest(b.DefaultLimit, item.Default, name, -1)
 				if b != (Bound{}) {
 					out[name] = b
 				}
+			}
+		}
+		for _, name := range sized {
+			b := out[name]
+			if q, ok := limits[name]; ok && b.DefaultLimit != nil && q.Cmp(*b.DefaultLimit) != 0 {
+				b.DefaultLimitDiffers = true
+			}
+			b.DefaultRequest = tightest(b.DefaultRequest, requests, name, 1)
+			b.DefaultLimit = tightest(b.DefaultLimit, limits, name, -1)
+			if b != (Bound{}) {
+				out[name] = b
 			}
 		}
 	}
@@ -126,6 +145,14 @@ func (b Bounds) Defaulted(c corev1.Container) corev1.Container {
 	}
 	c.Resources = out
 	return c
+}
+
+// LimitUndefined reports whether the limit of name a pod's container c runs
+// with is one nothing defines: c declares none, and the namespace's
+// LimitRanges default different ones.
+func (b Bounds) LimitUndefined(c corev1.Container, name corev1.ResourceName) bool {
+	_, declared := c.Resources.Limits[name]
+	return !declared && b[name].DefaultLimitDiffers
 }
 
 // AdmitsRatio reports whether a container with limit and request passes the

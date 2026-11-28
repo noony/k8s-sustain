@@ -70,6 +70,10 @@ type stageContext struct {
 	container corev1.Container
 	// bound is what the namespace's LimitRanges ask of the resource.
 	bound limitrange.Bound
+	// limitUndefined says the container declares no limit of the resource
+	// while the namespace's LimitRanges default different ones: the limit
+	// container holds is the lowest of them, which no pod is sure to get.
+	limitUndefined bool
 	// now is the instant the Request computes as of.
 	now time.Time
 	// request is the final request on the limit side, and nil on the request

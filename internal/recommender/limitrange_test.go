@@ -150,16 +150,40 @@ func (n namespaceRanges) admit(declared corev1.Container, rec workload.Container
 	return c, n.rejections(c)
 }
 
+// orders is every order the apiserver may list ranges in. Which LimitRange
+// it lists first decides the defaults a container gets where they differ.
+func orders(ranges []corev1.LimitRange) [][]corev1.LimitRange {
+	if len(ranges) <= 1 {
+		return [][]corev1.LimitRange{ranges}
+	}
+	var out [][]corev1.LimitRange
+	for i := range ranges {
+		rest := slices.Concat(ranges[:i:i], ranges[i+1:])
+		for _, tail := range orders(rest) {
+			out = append(out, append([]corev1.LimitRange{ranges[i]}, tail...))
+		}
+	}
+	return out
+}
+
+// refusal is the first order of ranges in which a pod running declared with
+// rec injected is refused: the container it would run and why. No reason
+// when every order admits it.
+func refusal(ranges []corev1.LimitRange, declared corev1.Container, rec workload.ContainerRecommendation) (corev1.Container, []string) {
+	for _, order := range orders(ranges) {
+		if c, why := namespaceRanges(order).admit(declared, rec); len(why) > 0 {
+			return c, why
+		}
+	}
+	return corev1.Container{}, nil
+}
+
 // wantAdmitted fails when a pod running declared with rec injected is refused
 // in a namespace holding ranges, whichever of them the apiserver lists first.
 func wantAdmitted(t *testing.T, ranges []corev1.LimitRange, declared corev1.Container, rec workload.ContainerRecommendation) {
 	t.Helper()
-	reversed := slices.Clone(ranges)
-	slices.Reverse(reversed)
-	for _, order := range [][]corev1.LimitRange{ranges, reversed} {
-		if c, why := namespaceRanges(order).admit(declared, rec); len(why) > 0 {
-			t.Errorf("the pod is refused with %s: %v", renderResources(c.Resources), why)
-		}
+	if c, why := refusal(ranges, declared, rec); len(why) > 0 {
+		t.Errorf("the pod is refused with %s: %v", renderResources(c.Resources), why)
 	}
 }
 
@@ -421,6 +445,31 @@ func TestLimitRange_BoundsTheRecommendation(t *testing.T) {
 			wantRequest: "500m", wantLimit: "1", wantLimitFacts: map[string]string{"ratio": "2"},
 		},
 		{
+			name: "two LimitRanges defaulting different limits: keepLimit sets the lowest, the request meets it", resource: cpu,
+			ranges: []corev1.LimitRange{stored(ranged(cpu, "", "", "1500m", "", "1")), stored(ranged(cpu, "", "", "", "250m", "3"))},
+			limits: keepLimit, usage: 0.333,
+			wantRequest: "667m", wantLimit: "1",
+			wantRequestFacts: map[string]string{"ratio": "1500m"}, wantLimitFacts: map[string]string{"lowestDefault": "1"},
+		},
+		{
+			name: "two LimitRanges defaulting different limits: a default above the other's max is never left to the pod", resource: memory,
+			ranges: []corev1.LimitRange{stored(ranged(memory, "", "1Gi", "", "", "512Mi")), stored(ranged(memory, "", "", "", "", "2Gi"))},
+			limits: keepLimit, usage: 100 * mi,
+			wantRequest: "100Mi", wantLimit: "512Mi", wantLimitFacts: map[string]string{"lowestDefault": "512Mi"},
+		},
+		{
+			name: "two LimitRanges defaulting different limits: a declared limit is left alone", resource: cpu,
+			ranges:   []corev1.LimitRange{stored(ranged(cpu, "", "", "", "", "1")), stored(ranged(cpu, "", "", "", "", "3"))},
+			declared: declaring(cpu, "500m", "2"), limits: keepLimit, usage: 0.5,
+			wantRequest: "500m",
+		},
+		{
+			name: "two LimitRanges defaulting the same limit: the limit is left to the default", resource: cpu,
+			ranges: []corev1.LimitRange{stored(ranged(cpu, "", "", "4", "", "1")), stored(ranged(cpu, "", "", "", "500m", "1"))},
+			limits: keepLimit, usage: 0.5,
+			wantRequest: "500m",
+		},
+		{
 			name: "maxAllowed above the max: the max wins", resource: cpu,
 			ranges:   []corev1.LimitRange{stored(ranged(cpu, "", "2", "", "", ""))},
 			requests: sustainv1alpha1.ResourceRequestsConfig{MaxAllowed: ptr.To(resource.MustParse("3"))},
@@ -501,9 +550,11 @@ func TestLimitRange_BoundsTheRecommendation(t *testing.T) {
 	}
 }
 
-// Whatever a namespace's LimitRange asks, whatever the container declares and
+// Whatever a namespace's LimitRanges ask, whatever the container declares and
 // whatever its usage, a pod the Recommendation of every limit strategy is
-// injected into passes admission.
+// injected into passes admission. A namespace is swept with one LimitRange,
+// then with a second one defaulting other values, in every order the
+// apiserver may list them: the order decides which defaults a container gets.
 func TestLimitRange_EveryStrategyPassesAdmission(t *testing.T) {
 	strategies := map[string]sustainv1alpha1.ResourceLimitsConfig{
 		"keepLimit":             {KeepLimit: true},
@@ -515,11 +566,14 @@ func TestLimitRange_EveryStrategyPassesAdmission(t *testing.T) {
 	resources := []struct {
 		name                            corev1.ResourceName
 		min, max, defaultRequest, limit string
+		// The defaults of the namespace's second LimitRange.
+		otherDefaultRequest, otherLimit string
 		declared                        []corev1.ResourceRequirements
 		usages                          []float64
 	}{
 		{
 			name: corev1.ResourceCPU, min: "200m", max: "2", defaultRequest: "300m", limit: "1",
+			otherDefaultRequest: "250m", otherLimit: "1500m",
 			declared: []corev1.ResourceRequirements{
 				{},
 				declaring(corev1.ResourceCPU, "100m", "500m"), declaring(corev1.ResourceCPU, "1", "3"),
@@ -529,6 +583,7 @@ func TestLimitRange_EveryStrategyPassesAdmission(t *testing.T) {
 		},
 		{
 			name: corev1.ResourceMemory, min: "200Mi", max: "2Gi", defaultRequest: "300Mi", limit: "1Gi",
+			otherDefaultRequest: "250Mi", otherLimit: "1500Mi",
 			declared: []corev1.ResourceRequirements{
 				{},
 				declaring(corev1.ResourceMemory, "100Mi", "500Mi"), declaring(corev1.ResourceMemory, "1Gi", "3Gi"),
@@ -539,28 +594,36 @@ func TestLimitRange_EveryStrategyPassesAdmission(t *testing.T) {
 	}
 	optional := func(q string) []string { return []string{"", q} }
 
+	combinations, refused := 0, 0
 	for _, r := range resources {
 		for _, minQ := range optional(r.min) {
 			for _, maxQ := range optional(r.max) {
 				for _, ratio := range []string{"", "1", "1500m", "4"} {
 					for _, defaultRequest := range optional(r.defaultRequest) {
 						for _, defaultLimit := range optional(r.limit) {
-							ranges := []corev1.LimitRange{stored(ranged(r.name, minQ, maxQ, ratio, defaultRequest, defaultLimit))}
-							bounds := boundedBy(ranges...)
-							for strategy, limits := range strategies {
-								for _, resources := range r.declared {
-									for _, usage := range r.usages {
-										declared := corev1.Container{Name: "app", Resources: resources}
-										id := &inventory.Identity{Key: fitKey, Containers: []corev1.Container{declared}}
-										req, _ := assembleIn(t, recommendertest.StaticCapacity{}, bounds,
-											sizingOf(r.name, sustainv1alpha1.ResourceRequestsConfig{}, limits), id, usageOf(r.name, usage))
+							for _, second := range []bool{false, true} {
+								ranges := []corev1.LimitRange{stored(ranged(r.name, minQ, maxQ, ratio, defaultRequest, defaultLimit))}
+								if second {
+									ranges = append(ranges, stored(ranged(r.name, "", "", "", r.otherDefaultRequest, r.otherLimit)))
+								}
+								bounds := boundedBy(ranges...)
+								for strategy, limits := range strategies {
+									for _, resources := range r.declared {
+										for _, usage := range r.usages {
+											declared := corev1.Container{Name: "app", Resources: resources}
+											id := &inventory.Identity{Key: fitKey, Containers: []corev1.Container{declared}}
+											req, _ := assembleIn(t, recommendertest.StaticCapacity{}, bounds,
+												sizingOf(r.name, sustainv1alpha1.ResourceRequestsConfig{}, limits), id, usageOf(r.name, usage))
 
-										rec := recommender.Compute(req).Recs["app"]
+											rec := recommender.Compute(req).Recs["app"]
 
-										if c, why := namespaceRanges(ranges).admit(declared, rec); len(why) > 0 {
-											t.Errorf("%s of %s: min %q max %q ratio %q default request %q default limit %q, declaring %s, using %v: refused with %s: %v",
-												strategy, r.name, minQ, maxQ, ratio, defaultRequest, defaultLimit,
-												renderResources(resources), usage, renderResources(c.Resources), why)
+											combinations++
+											if c, why := refusal(ranges, declared, rec); len(why) > 0 {
+												refused++
+												t.Errorf("%s of %s: min %q max %q ratio %q default request %q default limit %q, a second LimitRange %v, declaring %s, using %v: refused with %s: %v",
+													strategy, r.name, minQ, maxQ, ratio, defaultRequest, defaultLimit, second,
+													renderResources(resources), usage, renderResources(c.Resources), why)
+											}
 										}
 									}
 								}
@@ -571,6 +634,7 @@ func TestLimitRange_EveryStrategyPassesAdmission(t *testing.T) {
 			}
 		}
 	}
+	t.Logf("%d combinations, %d refused", combinations, refused)
 }
 
 // A request a LimitRange set was set by no signal: the OOM floor it replaced

@@ -22,6 +22,9 @@ const (
 	// factDefault is the namespace's default limit, recorded when a limit the
 	// Policy removes is set from it.
 	factDefault = "default"
+	// factLowestDefault is the lowest of the namespace's differing default
+	// limits, recorded when the limit is set so that none of them applies.
+	factLowestDefault = "lowestDefault"
 )
 
 // Bounds reads what a namespace's LimitRanges ask of its containers.
@@ -82,16 +85,24 @@ func readBounds(ctx context.Context, bounds Bounds, ids []*inventory.Identity) (
 // defaulted is cs as the apiserver completes them under bounds, the
 // containers the chain sizes: keepLimit, keepLimitRequestRatio and the guard
 // then read the limit a pod is admitted with. The copies are what is
-// completed: cs are the inventory's, shared with the informer cache.
-func defaulted(bounds limitrange.Bounds, cs []corev1.Container) []corev1.Container {
+// completed: cs are the inventory's, shared with the informer cache. With
+// them, for each container, the resources whose limit nothing defines
+// (limitrange.Bounds.LimitUndefined), which the chain completed with the
+// lowest default.
+func defaulted(bounds limitrange.Bounds, cs []corev1.Container) ([]corev1.Container, [][]resourceKind) {
 	if len(bounds) == 0 {
-		return cs
+		return cs, nil
 	}
-	out := make([]corev1.Container, len(cs))
+	out, undefined := make([]corev1.Container, len(cs)), make([][]resourceKind, len(cs))
 	for i, c := range cs {
 		out[i] = bounds.Defaulted(c)
+		for _, res := range resourceKinds {
+			if bounds.LimitUndefined(c, corev1.ResourceName(res)) {
+				undefined[i] = append(undefined[i], res)
+			}
+		}
 	}
-	return out
+	return out, undefined
 }
 
 // boundRequest is the stage that closes the request side: the request is
@@ -144,9 +155,17 @@ func (s *sizing) keptLimit(res resourceKind) *resource.Quantity {
 // namespace asks for one or defaults one: the apiserver would reject the pod
 // or hand it the default back. It gets the most permissive the namespace
 // admits: the max, else the larger of the default and the request, else what
-// the ratio admits. False when the namespace asks nothing of l.
-func boundLimit(res resourceKind, b limitrange.Bound, l limit, request resource.Quantity) (limit, map[string]string, bool) {
+// the ratio admits. And a limit the container keeps is set when pin says
+// nothing defines it: left to the pod, it would be whichever of the
+// namespace's differing defaults the apiserver applied, not the lowest one
+// the chain sized the container with. False when the namespace asks nothing
+// of l.
+func boundLimit(res resourceKind, sc stageContext, l limit, request resource.Quantity) (limit, map[string]string, bool) {
+	b, pin := sc.bound, sc.limitUndefined && l.value != nil && !l.set
 	facts := map[string]string{}
+	if pin {
+		facts[factLowestDefault] = fact(b.DefaultLimit)
+	}
 	var v resource.Quantity
 	switch {
 	case l.value != nil:
@@ -172,7 +191,7 @@ func boundLimit(res resourceKind, b limitrange.Bound, l limit, request resource.
 	if !b.AdmitsRatio(v, request) {
 		v, facts[factRatio] = res.mostLimitOver(b, request), fact(b.MaxLimitRequestRatio)
 	}
-	if l.value != nil && v.Cmp(*l.value) == 0 {
+	if l.value != nil && v.Cmp(*l.value) == 0 && !pin {
 		return l, nil, false
 	}
 	return limit{value: &v, set: true}, facts, true

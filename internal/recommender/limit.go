@@ -71,7 +71,7 @@ func limitChain(res resourceKind, sc stageContext) (limit, []sustainv1alpha1.Tra
 			l, winner = limit{value: &q, set: true}, i
 		}
 	}
-	bounded, boundFacts, isBounded := boundLimit(res, sc.bound, l, request)
+	bounded, boundFacts, isBounded := boundLimit(res, sc, l, request)
 	if isBounded {
 		l, winner = bounded, -1
 	}

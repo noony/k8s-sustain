@@ -107,11 +107,14 @@ type Request struct {
 	containers []corev1.Container
 	// bounds is what the namespace's LimitRanges ask of each container; empty
 	// when it has none or they could not be read.
-	bounds       limitrange.Bounds
-	resources    sustainv1alpha1.ResourcesConfigs
-	coordination sustainv1alpha1.AutoscalerCoordination
-	autoInfo     autoscaler.Info
-	inputs       *WorkloadInputs
+	bounds limitrange.Bounds
+	// limitsUndefined holds, for each of containers, the resources whose
+	// limit nothing defines; see defaulted.
+	limitsUndefined [][]resourceKind
+	resources       sustainv1alpha1.ResourcesConfigs
+	coordination    sustainv1alpha1.AutoscalerCoordination
+	autoInfo        autoscaler.Info
+	inputs          *WorkloadInputs
 	// since dates the identity for the age gate; see tooYoung. Zero disables
 	// the gate.
 	since time.Time
@@ -193,7 +196,7 @@ func sizeContainers(req Request) []containerSizing {
 	for i, c := range req.containers {
 		out[i] = containerSizing{container: c, resources: make(map[resourceKind]*sizing, len(resourceKinds))}
 		for _, res := range resourceKinds {
-			s, justified := requestSide(res, c, req)
+			s, justified := requestSide(res, i, req)
 			out[i].justified = out[i].justified || justified
 			if s != nil {
 				out[i].resources[res] = s
@@ -299,9 +302,13 @@ const (
 // adjusters, headroom and the min/max clamp, then autoscaler coordination.
 // justified is false when no signal justified a request; the sizing is nil
 // then, and when the Policy keeps the request.
-func requestSide(res resourceKind, c corev1.Container, req Request) (_ *sizing, justified bool) {
+func requestSide(res resourceKind, i int, req Request) (_ *sizing, justified bool) {
 	cfg := res.config(req.resources)
-	sc := stageContext{inputs: req.inputs, config: cfg, container: c, bound: req.bounds.Of(corev1.ResourceName(res)), now: req.now}
+	sc := stageContext{
+		inputs: req.inputs, config: cfg, container: req.containers[i], now: req.now,
+		bound:          req.bounds.Of(corev1.ResourceName(res)),
+		limitUndefined: i < len(req.limitsUndefined) && slices.Contains(req.limitsUndefined[i], res),
+	}
 	contributions := contributionsTo(sc, res, base, adjuster)
 	value, winner := requestOf(contributions)
 	justified = slices.ContainsFunc(contributions, func(ct contributed) bool { return ct.anchors })
