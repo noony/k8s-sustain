@@ -200,6 +200,26 @@ func (c *changes) evicted(pod *corev1.Pod, recs map[string]ContainerRecommendati
 	}
 }
 
+// asOf returns pods as latest, a later read of the member's pods, holds them.
+// A pod latest does not hold is gone and left out, unless the pass evicted
+// it: that one stands for its replacement in the count.
+func (c *changes) asOf(pods, latest []*corev1.Pod) []*corev1.Pod {
+	read := make(map[types.UID]*corev1.Pod, len(latest))
+	for _, pod := range latest {
+		read[pod.UID] = pod
+	}
+	out := make([]*corev1.Pod, 0, len(pods))
+	for _, pod := range pods {
+		switch fresh, ok := read[pod.UID]; {
+		case ok:
+			out = append(out, fresh)
+		case slices.Contains(c.res.Evicted, pod.Name):
+			out = append(out, pod)
+		}
+	}
+	return out
+}
+
 // result is the pass's Result, counted against pods unless it failed.
 func (c *changes) result(pods []*corev1.Pod, recs map[string]ContainerRecommendation, tol Tolerance, err error) (Result, error) {
 	c.res.Containers = slices.Sorted(maps.Keys(c.containers))
@@ -343,9 +363,12 @@ func (p *Patcher) recycle(ctx context.Context, rule applyRule, m Member, pods []
 	var errs []error
 	processed, skipped := 0, 0
 	refused := false
-	for _, pod := range pods {
+	var judged []*corev1.Pod
+	for rest := pods; len(rest) > 0; {
+		pod := rest[0]
+		judged, rest = append(judged, pod), rest[1:]
 		if ctx.Err() != nil {
-			return c.result(pods, recs, s.Tolerance, ctx.Err())
+			return c.result(judged, recs, s.Tolerance, ctx.Err())
 		}
 		if pod.DeletionTimestamp != nil {
 			logger.V(1).Info("skipping terminating pod", "pod", pod.Name)
@@ -416,11 +439,16 @@ func (p *Patcher) recycle(ctx context.Context, rule applyRule, m Member, pods []
 			logger.Info("halting eviction loop for this reconcile", "reason", waitErr.Error())
 			break
 		}
-		live = after
+		// A wait lasts as long as a replacement takes, and the eviction it
+		// follows frees room on the node: meanwhile the kubelet enacts a resize
+		// it had deferred, a pod ends, a spec changes. No pod is judged or
+		// counted on a read older than the last wait.
+		live = liveCount(after)
+		judged, rest = c.asOf(judged, after), c.asOf(rest, after)
 	}
 	logger.Info("recycle pass complete", "processed", processed, "skipped", skipped,
 		"resized", len(c.res.Resized), "evicted", len(c.res.Evicted), "errors", len(errs), "strategy", strategy)
-	return c.result(pods, recs, s.Tolerance, errors.Join(errs...))
+	return c.result(judged, recs, s.Tolerance, errors.Join(errs...))
 }
 
 // patchPodInPlace resizes a pod whose requests change in place, falling back
@@ -655,9 +683,9 @@ func (p *Patcher) desiredPods(ctx context.Context, m Member) (int, error) {
 }
 
 // waitForReplacement blocks until the evicted pod is gone and the member has
-// the pods it wants, none of them Pending or not Ready, and returns how many
-// live pods it then has. It fails when the timeout fires or a pod enters
-// CrashLoopBackOff.
+// the pods it wants, none of them Pending or not Ready, and returns the
+// member's pods as it then read them. It fails when the timeout fires or a pod
+// enters CrashLoopBackOff.
 //
 // The pods it wants are min(liveBefore, desired now), liveBefore counting the
 // evicted pod: a replacement the apiserver rejects never shows up as a
@@ -665,18 +693,18 @@ func (p *Patcher) desiredPods(ctx context.Context, m Member) (int, error) {
 // autoscaler scales down during the wait wants fewer and passes. The evicted
 // pod is keyed by UID because StatefulSets reuse the name for the
 // replacement.
-func (p *Patcher) waitForReplacement(ctx context.Context, rule applyRule, m Member, evicted *corev1.Pod, liveBefore int) (int, error) {
+func (p *Patcher) waitForReplacement(ctx context.Context, rule applyRule, m Member, evicted *corev1.Pod, liveBefore int) ([]*corev1.Pod, error) {
 	logger := log.FromContext(ctx).WithValues("namespace", evicted.Namespace, "evictedName", evicted.Name, "evictedUID", evicted.UID)
 
 	deadline := p.clock.Now().Add(p.readyTimeout)
 	for {
 		pods, err := rule.podsOf(ctx, p.client, m)
 		if err != nil {
-			return 0, fmt.Errorf("listing pods while waiting for replacement: %w", err)
+			return nil, fmt.Errorf("listing pods while waiting for replacement: %w", err)
 		}
 		desired, err := p.desiredPods(ctx, m)
 		if err != nil {
-			return 0, err
+			return nil, err
 		}
 
 		evictedGone := true
@@ -684,7 +712,7 @@ func (p *Patcher) waitForReplacement(ctx context.Context, rule applyRule, m Memb
 		for _, pod := range pods {
 			if hasCrashLoopBackOff(pod) {
 				logger.Info("crashloop detected during replacement wait", "pod", pod.Name)
-				return 0, fmt.Errorf("%w: %s", errCrashLoopBackOff, pod.Name)
+				return nil, fmt.Errorf("%w: %s", errCrashLoopBackOff, pod.Name)
 			}
 			if pod.UID == evicted.UID && evicted.UID != "" {
 				evictedGone = false
@@ -705,7 +733,7 @@ func (p *Patcher) waitForReplacement(ctx context.Context, rule applyRule, m Memb
 		wanted := min(liveBefore, desired)
 		if evictedGone && live >= wanted && pending == 0 {
 			logger.V(1).Info("member has the pods it wants; resuming eviction loop", "live", live, "wanted", wanted)
-			return live, nil
+			return pods, nil
 		}
 
 		if p.clock.Now().After(deadline) {
@@ -716,13 +744,13 @@ func (p *Patcher) waitForReplacement(ctx context.Context, rule applyRule, m Memb
 			case live < wanted:
 				cause = errReplacementNotCreated
 			}
-			return 0, fmt.Errorf("timed out after %s waiting for replacement: %w (%d live pods, %d wanted, %d pending or not Ready)",
+			return nil, fmt.Errorf("timed out after %s waiting for replacement: %w (%d live pods, %d wanted, %d pending or not Ready)",
 				p.readyTimeout, cause, live, wanted, pending)
 		}
 
 		select {
 		case <-ctx.Done():
-			return 0, ctx.Err()
+			return nil, ctx.Err()
 		case <-p.clock.After(p.readyPollInterval):
 		}
 	}

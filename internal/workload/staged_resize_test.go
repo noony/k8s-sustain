@@ -2,15 +2,18 @@ package workload
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"testing"
 	"time"
 
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	clocktesting "k8s.io/utils/clock/testing"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 )
 
 var (
@@ -321,5 +324,118 @@ func TestApply_CrashLoopOnAnUnenactedResizeDoesNotHaltThePass(t *testing.T) {
 	}
 	if want := []string{"p"}; !slices.Equal(acts.evicted, want) {
 		t.Errorf("evicted %v, want %v", acts.evicted, want)
+	}
+}
+
+// What a pass does with the other of two pods whose request increase the
+// kubelet deferred, once it has evicted one past the deadline and waited for
+// its replacement. The wait lasts as long as the replacement takes, and the
+// pod it leaves is not the pod listed before it: the eviction frees the room
+// the kubelet was waiting for. The other pod is judged, and counted, as the
+// wait left it.
+func TestApply_PodIsJudgedAsTheWaitForAReplacementLeftIt(t *testing.T) {
+	const overdue, young = 6 * time.Minute, 4 * time.Minute
+	enacted := func(ctx context.Context, c client.Client, _ Member, other *corev1.Pod) error {
+		other.Status.Conditions = slices.DeleteFunc(other.Status.Conditions, func(cond corev1.PodCondition) bool {
+			return cond.Type == corev1.PodResizePending
+		})
+		other.Status.ContainerStatuses = []corev1.ContainerStatus{{Name: "app", Resources: cpuResources("200m", "400m")}}
+		return c.Status().Update(ctx, other)
+	}
+	for _, tc := range []struct {
+		name string
+		// deferredFor is how long "a", the first pod the pass judges, has
+		// been deferred. "b" is past the deadline.
+		deferredFor time.Duration
+		// during is what happens to the other pod while the pass waits for
+		// the replacement of the first it evicts.
+		during      func(ctx context.Context, c client.Client, m Member, other *corev1.Pod) error
+		wantEvicted []string
+		want        PodCounts
+	}{
+		{
+			name:        "the kubelet enacts the resize of the second pod",
+			deferredFor: overdue,
+			during:      enacted,
+			wantEvicted: []string{"a"},
+			want:        PodCounts{Total: 2},
+		},
+		{
+			name:        "the resize of the second pod is still deferred",
+			deferredFor: overdue,
+			during:      func(context.Context, client.Client, Member, *corev1.Pod) error { return nil },
+			wantEvicted: []string{"a", "b"},
+			want:        PodCounts{Total: 2},
+		},
+		{
+			name:        "the kubelet enacts the resize of a pod already judged stale",
+			deferredFor: young,
+			during:      enacted,
+			wantEvicted: []string{"b"},
+			want:        PodCounts{Total: 2},
+		},
+		{
+			name:        "a scale-down removes the second pod",
+			deferredFor: overdue,
+			during: func(ctx context.Context, c client.Client, m Member, other *corev1.Pod) error {
+				var deploy appsv1.Deployment
+				if err := c.Get(ctx, client.ObjectKeyFromObject(m.Object), &deploy); err != nil {
+					return err
+				}
+				wanting(Member{Object: &deploy}, 1)
+				return errors.Join(c.Update(ctx, &deploy), c.Delete(ctx, other))
+			},
+			wantEvicted: []string{"a"},
+			want:        PodCounts{Total: 1},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m, rs, newPod := webDeployment(2)
+			deferred := func(name string, d time.Duration) *corev1.Pod {
+				pod := pendingSince(newPod(name, "200m"), corev1.PodReasonDeferred, stagedNow.Add(-d))
+				pod.Spec.Containers[0].Resources = *cpuResources("200m", "400m")
+				pod.Status.ContainerStatuses = []corev1.ContainerStatus{{Name: "app", Resources: cpuResources("100m", "400m")}}
+				return pod
+			}
+			clk := clocktesting.NewFakeClock(stagedNow)
+			var evicted []string
+			replacing := replacingEvictions(&evicted, stagedRecs)
+			c := clusterOf(t, m).
+				WithObjects(rs, deferred("a", tc.deferredFor), deferred("b", overdue)).
+				WithInterceptorFuncs(interceptor.Funcs{
+					SubResourceCreate: func(ctx context.Context, inner client.Client, sub string, obj, subObj client.Object, opts ...client.SubResourceCreateOption) error {
+						if err := replacing.SubResourceCreate(ctx, inner, sub, obj, subObj, opts...); err != nil || len(evicted) != 1 {
+							return err
+						}
+						clk.Step(30 * time.Second)
+						name := "b"
+						if obj.GetName() == "b" {
+							name = "a"
+						}
+						var other corev1.Pod
+						if err := inner.Get(ctx, client.ObjectKey{Namespace: obj.GetNamespace(), Name: name}, &other); err != nil {
+							return err
+						}
+						return tc.during(ctx, inner, m, &other)
+					},
+				}).
+				Build()
+			p := New(c, true, WithClock(clk), WithResizeDeferredTimeout(deferredTimeout))
+
+			out := p.Apply(context.Background(), m, stagedRecs, ApplySettings{})
+
+			if out.Kind != ResultDone {
+				t.Fatalf("result = kind %v err %v, want done", out.Kind, out.Err)
+			}
+			if !slices.Equal(evicted, tc.wantEvicted) || !slices.Equal(out.Evicted, tc.wantEvicted) {
+				t.Errorf("evicted %v (result %v), want %v", evicted, out.Evicted, tc.wantEvicted)
+			}
+			if len(out.Resized) != 0 {
+				t.Errorf("resized %v: every spec already carries the Recommendation", out.Resized)
+			}
+			if out.Pods != tc.want {
+				t.Errorf("counts = %+v, want %+v", out.Pods, tc.want)
+			}
+		})
 	}
 }
