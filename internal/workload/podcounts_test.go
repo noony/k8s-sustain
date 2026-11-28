@@ -4,27 +4,27 @@ import (
 	"context"
 	"testing"
 
-	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
-	policyv1 "k8s.io/api/policy/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
-	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 )
 
+// countsCluster starts a fake cluster holding the members these tests apply
+// to.
+func countsCluster(t *testing.T) *fake.ClientBuilder {
+	t.Helper()
+	return fake.NewClientBuilder().WithScheme(testScheme(t)).
+		WithObjects(testMember().Object, statefulSetMember().Object, jobMember().Object)
+}
+
 func countsTestClient(t *testing.T, objs ...client.Object) (client.Client, *[]string) {
 	t.Helper()
-	scheme := runtime.NewScheme()
-	_ = corev1.AddToScheme(scheme)
-	_ = appsv1.AddToScheme(scheme)
-	_ = policyv1.AddToScheme(scheme)
 	var evicted []string
-	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(objs...).
-		WithInterceptorFuncs(evictionInterceptor(&evicted)).Build()
+	c := countsCluster(t).WithObjects(objs...).WithInterceptorFuncs(evictionInterceptor(&evicted)).Build()
 	return c, &evicted
 }
 
@@ -116,7 +116,8 @@ func TestApply_PodCounts_ExcludeNotOwnedPods(t *testing.T) {
 	})
 
 	t.Run("real pass", func(t *testing.T) {
-		c, _ := countsTestClient(t, owned.DeepCopy(), other.DeepCopy(), bare.DeepCopy())
+		var evicted []string
+		c := countsClientWith(t, replacingEvictions(&evicted, recs), owned.DeepCopy(), other.DeepCopy(), bare.DeepCopy())
 		p := New(c, false, testEvictionOpts()...)
 		out := p.Apply(context.Background(), statefulSetMember(), recs, ApplySettings{})
 		if out.Err != nil {
@@ -156,10 +157,7 @@ func TestApply_InPlaceOnly_ResizedPodIsFresh(t *testing.T) {
 
 func countsClientWith(t *testing.T, funcs interceptor.Funcs, objs ...client.Object) client.Client {
 	t.Helper()
-	scheme := runtime.NewScheme()
-	_ = corev1.AddToScheme(scheme)
-	_ = policyv1.AddToScheme(scheme)
-	return fake.NewClientBuilder().WithScheme(scheme).WithObjects(objs...).WithInterceptorFuncs(funcs).Build()
+	return countsCluster(t).WithObjects(objs...).WithInterceptorFuncs(funcs).Build()
 }
 
 func TestApply_InPlaceOnly_DryRun_NeverResizes(t *testing.T) {

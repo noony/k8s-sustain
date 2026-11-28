@@ -86,13 +86,25 @@ func replicaSetOf(name string, owner metav1.OwnerReference) *appsv1.ReplicaSet {
 
 // kindFixture is a member, the one stale pod it owns ("owned"), and
 // bystanders that a careless pod source would pick up: pods sharing its
-// labels, pods of a sibling workload, pods of a finished Job.
+// labels, pods of a sibling workload, pods of a finished Job. objs holds the
+// member's own object too.
 type kindFixture struct {
 	member Member
 	objs   []client.Object
 }
 
 func kindFixtures() map[string]kindFixture {
+	fixtures := podFixtures()
+	for kind, fx := range fixtures {
+		if fx.member.Object != nil {
+			fx.objs = append(fx.objs, fx.member.Object)
+			fixtures[kind] = fx
+		}
+	}
+	return fixtures
+}
+
+func podFixtures() map[string]kindFixture {
 	jobLabel := func(job string) map[string]string { return map[string]string{batchv1.JobNameLabel: job} }
 	bystander := kindPod("bystander", appLabels, nil)
 	byRS := func(kind string, obj client.Object) kindFixture {
@@ -127,7 +139,9 @@ func kindFixtures() map[string]kindFixture {
 		"Deployment":  byRS("Deployment", &appsv1.Deployment{ObjectMeta: meta, Spec: appsv1.DeploymentSpec{Selector: sel}}),
 		"Rollout":     byRS("Rollout", &rolloutsv1alpha1.Rollout{ObjectMeta: meta, Spec: rolloutsv1alpha1.RolloutSpec{Selector: sel}}),
 		"StatefulSet": direct("StatefulSet", &appsv1.StatefulSet{ObjectMeta: meta, Spec: appsv1.StatefulSetSpec{Selector: sel}}),
-		"DaemonSet":   direct("DaemonSet", &appsv1.DaemonSet{ObjectMeta: meta, Spec: appsv1.DaemonSetSpec{Selector: sel}}),
+		"DaemonSet": direct("DaemonSet", &appsv1.DaemonSet{
+			ObjectMeta: meta, Spec: appsv1.DaemonSetSpec{Selector: sel}, Status: appsv1.DaemonSetStatus{DesiredNumberScheduled: 1},
+		}),
 		"CronJob": {member: Member{Kind: "CronJob", Object: &batchv1.CronJob{ObjectMeta: meta}, Containers: appContainers}, objs: []client.Object{
 			runningJob, finishedJob, otherJob,
 			kindPod("owned", jobLabel("web-1"), ptr.To(ownerRef("Job", "web-1", "job-1-uid"))),
@@ -163,7 +177,7 @@ func (a *podActions) record(list *[]string, name string) {
 func testScheme(t *testing.T) *runtime.Scheme {
 	t.Helper()
 	scheme := runtime.NewScheme()
-	for _, add := range []func(*runtime.Scheme) error{corev1.AddToScheme, appsv1.AddToScheme, batchv1.AddToScheme, policyv1.AddToScheme} {
+	for _, add := range []func(*runtime.Scheme) error{corev1.AddToScheme, appsv1.AddToScheme, batchv1.AddToScheme, policyv1.AddToScheme, rolloutsv1alpha1.AddToScheme} {
 		if err := add(scheme); err != nil {
 			t.Fatal(err)
 		}
@@ -185,7 +199,7 @@ func (a *podActions) client(t *testing.T, objs ...client.Object) client.Client {
 				return nil
 			}
 			a.record(&a.evicted, obj.GetName())
-			return inner.Delete(ctx, obj)
+			return replaceEvicted(ctx, inner, obj, obj.GetName()+"-new", obj.GetUID()+"-new", applyRecs)
 		},
 		Patch: func(_ context.Context, _ client.WithWatch, obj client.Object, _ client.Patch, _ ...client.PatchOption) error {
 			a.record(&a.writes, obj.GetName())
@@ -617,9 +631,9 @@ func TestApply_ContainersAreWhatChangedOnThePods(t *testing.T) {
 		{"one container stale, evicted", false, []*corev1.Pod{twoContainers("a", "50m", "20m")}, []string{"app"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			objs := make([]client.Object, len(tc.pods))
-			for i, pod := range tc.pods {
-				objs[i] = pod
+			objs := []client.Object{testMember().Object}
+			for _, pod := range tc.pods {
+				objs = append(objs, pod)
 			}
 			var acts podActions
 			p := New(acts.client(t, objs...), tc.inPlace, testEvictionOpts()...)
@@ -682,7 +696,7 @@ func TestApply_LimitsAloneNeverEvict(t *testing.T) {
 				pod.Status.Phase, pod.Status.Conditions = corev1.PodPending, nil
 			}
 			var acts podActions
-			c := acts.client(t, pod)
+			c := acts.client(t, pod, tc.member.Object)
 			if tc.rejectResize {
 				c = interceptor.NewClient(c.(client.WithWatch), interceptor.Funcs{
 					SubResourcePatch: func(context.Context, client.Client, string, client.Object, client.Patch, ...client.SubResourcePatchOption) error {
@@ -730,7 +744,7 @@ func TestApply_StagedResizeOfLimitsAloneIsNotEvicted(t *testing.T) {
 			pod.Spec.Containers[0].Resources.Limits = corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("400m")}
 			pod.Status.ContainerStatuses = []corev1.ContainerStatus{{Name: "app", Resources: tc.running}}
 			var acts podActions
-			p := New(acts.client(t, pod), true, testEvictionOpts()...)
+			p := New(acts.client(t, pod, testMember().Object), true, testEvictionOpts()...)
 			recs := map[string]ContainerRecommendation{"app": {CPURequest: qtyp("100m"), CPULimit: qtyp("400m")}}
 
 			if out := p.Apply(context.Background(), testMember(), recs, ApplySettings{}); out.Err != nil {
