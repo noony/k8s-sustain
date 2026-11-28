@@ -1,0 +1,129 @@
+# scenario: single-replica
+# expected: 1 under-provisioned pod (100m CPU requested, ~300m used), the only
+# replica of its Deployment, with no PodDisruptionBudget.
+#
+# The pod is Burstable (no limits) and the policy sets every limit equal to
+# its request, so the recommendation would make it Guaranteed. Kubernetes
+# forbids a QoS class change through the /resize subresource, so on
+# k8s >= 1.33 the in-place resize is rejected as Invalid and the controller
+# falls back to eviction, as it does directly on older clusters.
+#
+# The pod is the workload's last Ready pod, and the policy leaves
+# update.eviction.lastReadyPod at its default (Keep): the eviction is
+# withheld. NO pod is evicted, the pod keeps serving on its original 100m
+# request, and the workload is Drifted (1 stale pod of 1), not Blocked. The
+# controller logs the pod it kept at info and emits no event.
+#
+# Verify the pod was never replaced (same name and start time, still 100m):
+#   kubectl get pods -n scenario-single-replica -l app=stress \
+#     -o custom-columns=NAME:.metadata.name,CPU:.spec.containers[0].resources.requests.cpu,STARTED:.status.startTime
+# Verify the controller withheld the eviction and why:
+#   kubectl logs -n k8s-sustain deploy/k8s-sustain \
+#     | grep -E 'rejected as invalid|no Ready pod'
+# Verify the workload is Drifted and not Blocked (dashboard, or the metrics):
+#   k8s_sustain_workload_stale_pods{namespace="scenario-single-replica"} == 1
+#   no k8s_sustain_workload_retry_state series for the namespace
+# A rollout replaces the pod with no downtime, and the webhook gives the
+# replacement the recommendation:
+#   kubectl rollout restart -n scenario-single-replica deployment/stress
+# Or let the controller evict the last Ready pod, accepting the downtime:
+#   kubectl patch policy scenario-single-replica --type merge \
+#     -p '{"spec":{"rightSizing":{"update":{"eviction":{"lastReadyPod":"Evict"}}}}}'
+
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: scenario-single-replica
+  labels:
+    k8s-sustain.io/scenario: single-replica
+---
+apiVersion: k8s.sustain.io/v1alpha1
+kind: Policy
+metadata:
+  name: scenario-single-replica
+spec:
+  selector:
+    namespaces: [scenario-single-replica]
+  rightSizing:
+    update:
+      types:
+        deployment: Ongoing
+    resourcesConfigs:
+      cpu:
+        window: __WINDOW__
+        requests:
+          percentile: 95
+          headroom: 10
+        limits:
+          equalsToRequest: true
+      memory:
+        window: __WINDOW__
+        requests:
+          percentile: 95
+          headroom: 15
+        limits:
+          equalsToRequest: true
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: loadgen
+  namespace: scenario-single-replica
+data:
+  loadgen.py: |
+    import os, time
+    duty = float(os.environ.get('LOAD_DUTY', '0.2'))
+    mem_mb = int(os.environ.get('LOAD_MEM_MB', '50'))
+    buf = bytearray(mem_mb * 1024 * 1024)
+    for i in range(0, len(buf), 4096):
+        buf[i] = 1
+    period = 0.1
+    on = period * duty
+    off = period - on
+    while True:
+        s = time.monotonic()
+        while time.monotonic() - s < on:
+            pass
+        if off > 0:
+            time.sleep(off)
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: stress
+  namespace: scenario-single-replica
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: stress
+  template:
+    metadata:
+      labels:
+        app: stress
+      annotations:
+        k8s.sustain.io/policy: scenario-single-replica
+    spec:
+      containers:
+      - name: stress
+        image: python:3.12-alpine
+        command: ["python3", "/loadgen/loadgen.py"]
+        env:
+          - name: LOAD_DUTY
+            value: "0.30"   # ~300m of one core, three times the request
+          - name: LOAD_MEM_MB
+            value: "100"
+        volumeMounts:
+          - name: loadgen
+            mountPath: /loadgen
+        # No limits -> Burstable QoS. The policy's equalsToRequest limits would
+        # make the pod Guaranteed, which /resize refuses: the eviction path is
+        # forced, and it would take the Deployment's only Ready pod.
+        resources:
+          requests:
+            cpu: 100m
+            memory: 64Mi
+      volumes:
+        - name: loadgen
+          configMap:
+            name: loadgen
