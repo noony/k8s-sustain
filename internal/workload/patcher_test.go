@@ -480,7 +480,7 @@ func TestApply_InPlace_ResizeInvalidFallsBackToEviction(t *testing.T) {
 	p := New(c, true, testEvictionOpts()...)
 	recs := map[string]ContainerRecommendation{"app": {CPURequest: qtyp("200m")}}
 
-	if err := p.Apply(context.Background(), testMember(), recs, ApplySettings{}).Err; err != nil {
+	if err := p.Apply(context.Background(), testMember(), recs, ApplySettings{EvictLastReady: true}).Err; err != nil {
 		t.Fatalf("Apply: %v", err)
 	}
 	if len(evicted) != 2 {
@@ -1069,7 +1069,7 @@ func TestApply_InPlaceInvalidFallback_WaitsForReplacement(t *testing.T) {
 	p := New(c, true /* in-place */, testEvictionOpts()...)
 	recs := map[string]ContainerRecommendation{"app": {CPURequest: qtyp("200m")}}
 
-	if err := p.Apply(context.Background(), testMember(), recs, ApplySettings{}).Err; err != nil {
+	if err := p.Apply(context.Background(), testMember(), recs, ApplySettings{EvictLastReady: true}).Err; err != nil {
 		t.Fatalf("Apply: %v", err)
 	}
 
@@ -1114,7 +1114,7 @@ func TestApply_DefaultOrderIsAlphabetical(t *testing.T) {
 	p := New(c, false, testEvictionOpts()...)
 	recs := map[string]ContainerRecommendation{"app": {CPURequest: qtyp("200m")}}
 
-	if err := p.Apply(context.Background(), testMember(), recs, ApplySettings{}).Err; err != nil {
+	if err := p.Apply(context.Background(), testMember(), recs, ApplySettings{EvictLastReady: true}).Err; err != nil {
 		t.Fatalf("Apply: %v", err)
 	}
 	want := []string{"a", "b", "c"}
@@ -1218,7 +1218,7 @@ func TestApply_Eviction_SkipsPodsNotOwnedByTarget(t *testing.T) {
 
 	p := New(c, false /* eviction path */, testEvictionOpts()...)
 
-	if err := p.Apply(context.Background(), target, recs, ApplySettings{}).Err; err != nil {
+	if err := p.Apply(context.Background(), target, recs, ApplySettings{EvictLastReady: true}).Err; err != nil {
 		t.Fatalf("Apply: %v", err)
 	}
 	want := []string{"owned-1", "owned-2"}
@@ -1526,7 +1526,7 @@ func TestApply_SafeToEvictIgnoredWhenOptionSet(t *testing.T) {
 	p := New(c, false, testEvictionOpts()...)
 	recs := map[string]ContainerRecommendation{"app": {CPURequest: qtyp("200m")}}
 
-	if err := p.Apply(context.Background(), testMember(), recs, ApplySettings{IgnoreSafeToEvict: true}).Err; err != nil {
+	if err := p.Apply(context.Background(), testMember(), recs, ApplySettings{IgnoreSafeToEvict: true, EvictLastReady: true}).Err; err != nil {
 		t.Fatalf("Apply: %v", err)
 	}
 	if len(evicted) != 1 || evicted[0] != "blocked" {
@@ -1550,7 +1550,7 @@ func TestApply_SafeToEvictNonFalseValueDoesNotBlock(t *testing.T) {
 	p := New(c, false, testEvictionOpts()...)
 	recs := map[string]ContainerRecommendation{"app": {CPURequest: qtyp("200m")}}
 
-	if err := p.Apply(context.Background(), testMember(), recs, ApplySettings{}).Err; err != nil {
+	if err := p.Apply(context.Background(), testMember(), recs, ApplySettings{EvictLastReady: true}).Err; err != nil {
 		t.Fatalf("Apply: %v", err)
 	}
 	if len(evicted) != 2 {

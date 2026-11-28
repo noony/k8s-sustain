@@ -151,7 +151,7 @@ func TestApply_EveryEvictingKindWaitsForItsReplacement(t *testing.T) {
 			c := fake.NewClientBuilder().WithScheme(testScheme(t)).WithObjects(fx.objs...).
 				WithInterceptorFuncs(evictionInterceptor(&evicted)).Build()
 
-			out := New(c, false, shortWaitOpts()...).Apply(context.Background(), fx.member, applyRecs, ApplySettings{})
+			out := New(c, false, shortWaitOpts()...).Apply(context.Background(), fx.member, applyRecs, ApplySettings{EvictLastReady: true})
 			if out.Kind != ResultFailed || out.Step != StepPatch || !errors.Is(out.Err, errReplacementNotCreated) {
 				t.Fatalf("result = kind %v step %q err %v, want failed at %q on a replacement not created", out.Kind, out.Step, out.Err, StepPatch)
 			}
@@ -207,7 +207,7 @@ func TestApply_ScaleDownDuringTheWaitDoesNotStallTheLoop(t *testing.T) {
 		}).
 		Build()
 
-	out := New(c, false, testEvictionOpts()...).Apply(context.Background(), m, applyRecs, ApplySettings{})
+	out := New(c, false, testEvictionOpts()...).Apply(context.Background(), m, applyRecs, ApplySettings{EvictLastReady: true})
 	if out.Kind != ResultDone {
 		t.Fatalf("result = kind %v err %v, want done", out.Kind, out.Err)
 	}

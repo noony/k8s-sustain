@@ -213,33 +213,48 @@ func (a *podActions) client(t *testing.T, objs ...client.Object) client.Client {
 	}).Build()
 }
 
-// Every kind under the three ways a pass runs: which pods it touches, how,
-// what it counts, and which family the kind belongs to.
+// Every kind under the ways a pass runs: which pods it touches, how, what it
+// counts, and which family the kind belongs to. Each member has one pod, Ready:
+// a kind that evicts keeps it unless the Policy lets the last Ready pod go
+// (docs/adr/0013), and an in-place-only kind never evicts it either way.
 func TestApply_EveryKindUnderEveryMode(t *testing.T) {
 	inPlaceOnly := map[string]bool{"CronJob": true, "Job": true, "Pod": true}
+	none := func(string) []string { return nil }
+	evicting := func(kind string) []string {
+		if inPlaceOnly[kind] {
+			return nil
+		}
+		return []string{"owned"}
+	}
 	modes := []struct {
-		name     string
-		inPlace  bool
-		dryRun   bool
-		resized  func(kind string) []string
-		evicted  func(kind string) []string
-		wantPods func(kind string) PodCounts
+		name           string
+		inPlace        bool
+		dryRun         bool
+		evictLastReady bool
+		resized        func(kind string) []string
+		evicted        func(kind string) []string
+		kept           func(kind string) []string
+		wantPods       func(kind string) PodCounts
 	}{
 		{
 			name: "Ongoing in-place", inPlace: true,
 			resized:  func(string) []string { return []string{"owned"} },
-			evicted:  func(string) []string { return nil },
+			evicted:  none,
+			kept:     none,
 			wantPods: func(string) PodCounts { return PodCounts{Total: 1, Stale: 0} },
 		},
 		{
-			name:    "Ongoing eviction",
-			resized: func(string) []string { return nil },
-			evicted: func(kind string) []string {
-				if inPlaceOnly[kind] {
-					return nil
-				}
-				return []string{"owned"}
-			},
+			name:     "Ongoing eviction, the last Ready pod kept",
+			resized:  none,
+			evicted:  none,
+			kept:     evicting,
+			wantPods: func(string) PodCounts { return PodCounts{Total: 1, Stale: 1} },
+		},
+		{
+			name: "Ongoing eviction, the last Ready pod evicted", evictLastReady: true,
+			resized: none,
+			evicted: evicting,
+			kept:    none,
 			wantPods: func(kind string) PodCounts {
 				if inPlaceOnly[kind] {
 					return PodCounts{Total: 1, Stale: 1}
@@ -249,8 +264,9 @@ func TestApply_EveryKindUnderEveryMode(t *testing.T) {
 		},
 		{
 			name: "OnCreate dry run", inPlace: true, dryRun: true,
-			resized:  func(string) []string { return nil },
-			evicted:  func(string) []string { return nil },
+			resized:  none,
+			evicted:  none,
+			kept:     none,
 			wantPods: func(string) PodCounts { return PodCounts{Total: 1, Stale: 1} },
 		},
 	}
@@ -267,7 +283,7 @@ func TestApply_EveryKindUnderEveryMode(t *testing.T) {
 				var acts podActions
 				p := New(acts.client(t, fx.objs...), mode.inPlace, testEvictionOpts()...)
 
-				out := p.Apply(context.Background(), fx.member, applyRecs, ApplySettings{DryRun: mode.dryRun})
+				out := p.Apply(context.Background(), fx.member, applyRecs, ApplySettings{DryRun: mode.dryRun, EvictLastReady: mode.evictLastReady})
 				if out.Err != nil {
 					t.Fatalf("Apply: %v", out.Err)
 				}
@@ -282,6 +298,9 @@ func TestApply_EveryKindUnderEveryMode(t *testing.T) {
 				}
 				if !slices.Equal(out.Resized, mode.resized(kind)) || !slices.Equal(out.Evicted, mode.evicted(kind)) {
 					t.Errorf("result resized %v evicted %v, want what was done to the pods", out.Resized, out.Evicted)
+				}
+				if !slices.Equal(out.KeptLastReady, mode.kept(kind)) {
+					t.Errorf("result kept %v as the last Ready pod, want %v", out.KeptLastReady, mode.kept(kind))
 				}
 				wantContainers := []string{"app"}
 				if out.Changed() == 0 {
@@ -487,6 +506,20 @@ func TestApplySettingsFor(t *testing.T) {
 			want: ApplySettings{IgnoreSafeToEvict: true, Tolerance: defaults},
 		},
 		{
+			name: "the last Ready pod kept, said outright", kind: "Deployment",
+			mutate: func(rs *sustainv1alpha1.RightSizingSpec) {
+				rs.Update.Eviction.LastReadyPod = sustainv1alpha1.LastReadyPodKeep
+			},
+			want: ApplySettings{Tolerance: defaults},
+		},
+		{
+			name: "the last Ready pod evicted", kind: "Deployment",
+			mutate: func(rs *sustainv1alpha1.RightSizingSpec) {
+				rs.Update.Eviction.LastReadyPod = sustainv1alpha1.LastReadyPodEvict
+			},
+			want: ApplySettings{EvictLastReady: true, Tolerance: defaults},
+		},
+		{
 			name: "a downsize threshold overrides its resource's defaults only", kind: "Deployment",
 			mutate: func(rs *sustainv1alpha1.RightSizingSpec) {
 				rs.ResourcesConfigs.CPU.DownsizeThreshold = &sustainv1alpha1.DownsizeThreshold{Percent: ptr.To[int32](20), MinDecrease: ptr.To(resource.MustParse("50m"))}
@@ -546,7 +579,8 @@ func TestApplySettingsFor(t *testing.T) {
 				tc.mutate(&policy.Spec.RightSizing)
 			}
 			got := ApplySettingsFor(policy, tc.kind, tc.flag)
-			if got.RecommendOnly != tc.want.RecommendOnly || got.DryRun != tc.want.DryRun || got.IgnoreSafeToEvict != tc.want.IgnoreSafeToEvict {
+			if got.RecommendOnly != tc.want.RecommendOnly || got.DryRun != tc.want.DryRun ||
+				got.IgnoreSafeToEvict != tc.want.IgnoreSafeToEvict || got.EvictLastReady != tc.want.EvictLastReady {
 				t.Errorf("settings = %+v, want %+v", got, tc.want)
 			}
 			if g, w := got.Tolerance, tc.want.Tolerance; !sameBands(g.Downsize, w.Downsize) || !sameBands(g.Upsize, w.Upsize) {
@@ -623,7 +657,7 @@ func TestApply_FailureNamesItsStep(t *testing.T) {
 		t.Run(tc.kind, func(t *testing.T) {
 			fx := kindFixtures()[tc.kind]
 			c := interceptor.NewClient(fake.NewClientBuilder().WithScheme(testScheme(t)).WithObjects(fx.objs...).Build(), failPods)
-			out := New(c, tc.inPlace, testEvictionOpts()...).Apply(context.Background(), fx.member, applyRecs, ApplySettings{})
+			out := New(c, tc.inPlace, testEvictionOpts()...).Apply(context.Background(), fx.member, applyRecs, ApplySettings{EvictLastReady: true})
 			if out.Kind != ResultFailed || out.Step != tc.want || !errors.Is(out.Err, unavailable) {
 				t.Errorf("result = %+v, want failed on %s", out, tc.want)
 			}
@@ -668,7 +702,7 @@ func TestApply_ContainersAreWhatChangedOnThePods(t *testing.T) {
 			}
 			var acts podActions
 			p := New(acts.client(t, objs...), tc.inPlace, testEvictionOpts()...)
-			out := p.Apply(context.Background(), declaring(testMember(), tc.pods[0]), recs, ApplySettings{})
+			out := p.Apply(context.Background(), declaring(testMember(), tc.pods[0]), recs, ApplySettings{EvictLastReady: true})
 			if out.Err != nil {
 				t.Fatalf("Apply: %v", out.Err)
 			}
@@ -823,7 +857,7 @@ func TestApply_ChangesThatNeverEvict(t *testing.T) {
 				tol = *tc.tol
 			}
 
-			out := New(c, tc.inPlace, testEvictionOpts()...).Apply(context.Background(), declaring(tc.member, pod), tc.recs, ApplySettings{Tolerance: tol})
+			out := New(c, tc.inPlace, testEvictionOpts()...).Apply(context.Background(), declaring(tc.member, pod), tc.recs, ApplySettings{Tolerance: tol, EvictLastReady: true})
 
 			if out.Kind != ResultDone {
 				t.Fatalf("result = %+v, want done", out)

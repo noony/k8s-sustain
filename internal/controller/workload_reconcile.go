@@ -122,6 +122,13 @@ func (r *PolicyReconciler) reconcileWorkload(
 			res.Changed(), len(res.Resized), len(res.Evicted), res.Containers)
 		logger.Info("workload resources updated", "containers", res.Containers, "resized", res.Resized, "evicted", res.Evicted)
 	}
+	// No event: the pod stays until something else replaces it, and the event
+	// would repeat every pass (docs/adr/0013).
+	if len(res.KeptLastReady) > 0 {
+		logger.Info("eviction withheld: it would leave the workload with no Ready pod",
+			"pods", res.KeptLastReady,
+			"override", "spec.rightSizing.update.eviction.lastReadyPod: Evict")
+	}
 	return resultOf(t, res)
 }
 

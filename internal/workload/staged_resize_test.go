@@ -148,7 +148,7 @@ func TestApply_StagedResizeTheKubeletHasNotEnacted(t *testing.T) {
 			var acts podActions
 			p := New(acts.client(t, objs...), true, WithClock(clocktesting.NewFakeClock(stagedNow)), WithResizeDeferredTimeout(deferredTimeout))
 
-			out := p.Apply(context.Background(), m, stagedRecs, ApplySettings{})
+			out := p.Apply(context.Background(), m, stagedRecs, ApplySettings{EvictLastReady: true})
 
 			if out.Kind != ResultDone {
 				t.Fatalf("result = kind %v err %v, want done", out.Kind, out.Err)
@@ -286,7 +286,7 @@ func TestApply_ChangedRecommendationOnAStagedResize(t *testing.T) {
 			var acts podActions
 			p := New(acts.client(t, objs...), true, WithClock(clocktesting.NewFakeClock(stagedNow)), WithResizeDeferredTimeout(deferredTimeout))
 
-			out := p.Apply(context.Background(), m, recs, ApplySettings{})
+			out := p.Apply(context.Background(), m, recs, ApplySettings{EvictLastReady: true})
 
 			if out.Kind != ResultDone {
 				t.Fatalf("result = kind %v err %v, want done", out.Kind, out.Err)
@@ -372,7 +372,7 @@ func TestApply_StagedSmallIncreaseNeverEvicts(t *testing.T) {
 			var acts podActions
 			p := New(acts.client(t, objs...), true, WithClock(clocktesting.NewFakeClock(stagedNow)), WithResizeDeferredTimeout(deferredTimeout))
 
-			out := p.Apply(context.Background(), m, recs, ApplySettings{Tolerance: tol})
+			out := p.Apply(context.Background(), m, recs, ApplySettings{Tolerance: tol, EvictLastReady: true})
 
 			if out.Kind != ResultDone {
 				t.Fatalf("result = kind %v err %v, want done", out.Kind, out.Err)
@@ -407,7 +407,7 @@ func TestApply_CrashLoopOnAnUnenactedResizeDoesNotHaltThePass(t *testing.T) {
 	var acts podActions
 	p := New(acts.client(t, objs...), true, WithClock(clocktesting.NewFakeClock(stagedNow)))
 
-	out := p.Apply(context.Background(), m, stagedRecs, ApplySettings{})
+	out := p.Apply(context.Background(), m, stagedRecs, ApplySettings{EvictLastReady: true})
 
 	if out.Kind != ResultDone {
 		t.Fatalf("result = kind %v err %v, want done", out.Kind, out.Err)
