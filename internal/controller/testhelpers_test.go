@@ -107,6 +107,7 @@ func reconcilerOn(c client.Client, scheme *runtime.Scheme, inputs recommender.In
 		Client:                   c,
 		Scheme:                   scheme,
 		Inputs:                   inputs,
+		Capacity:                 recommendertest.StaticCapacity{},
 		Clock:                    clock.RealClock{},
 		Policies:                 governance.NewPolicyLister(nil),
 		ReconcileInterval:        time.Hour,

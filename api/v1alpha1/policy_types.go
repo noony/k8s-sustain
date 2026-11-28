@@ -209,7 +209,20 @@ type RightSizingSpec struct {
 	// RecommendOnly puts every workload governed by this policy in dry-run; it is ORed with the global --recommend-only flag.
 	// +optional
 	RecommendOnly bool `json:"recommendOnly,omitempty"`
+	// NodeFit keeps a pod's requests within what the largest node can hold, never below what its signals read; Off leaves them as computed. DaemonSets are never fitted.
+	// +optional
+	// +kubebuilder:default=Largest
+	NodeFit NodeFit `json:"nodeFit,omitempty"`
 }
+
+// NodeFit says which node a Recommendation's requests are fitted to.
+// +kubebuilder:validation:Enum=Largest;Off
+type NodeFit string
+
+const (
+	NodeFitLargest NodeFit = "Largest"
+	NodeFitOff     NodeFit = "Off"
+)
 
 // UpdateTypes defines the update mode for each supported workload kind.
 type UpdateTypes struct {

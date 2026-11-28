@@ -16,9 +16,11 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/manager"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
+	"github.com/noony/k8s-sustain/internal/capacity"
 	"github.com/noony/k8s-sustain/internal/config"
 	"github.com/noony/k8s-sustain/internal/controller"
 	"github.com/noony/k8s-sustain/internal/governance"
+	k8sclient "github.com/noony/k8s-sustain/internal/k8s"
 	"github.com/noony/k8s-sustain/internal/logging"
 	"github.com/noony/k8s-sustain/internal/oomwatch"
 	promclient "github.com/noony/k8s-sustain/internal/prometheus"
@@ -76,6 +78,7 @@ func runStart(_ *cobra.Command, _ []string) error {
 
 	mgr, err := ctrl.NewManager(restCfg, ctrl.Options{
 		Scheme: config.Scheme(),
+		Cache:  k8sclient.ManagerCache(),
 		Metrics: metricsserver.Options{
 			BindAddress: cfg.MetricsBindAddress,
 		},
@@ -117,6 +120,7 @@ func runStart(_ *cobra.Command, _ []string) error {
 		Client:                    mgr.GetClient(),
 		Scheme:                    mgr.GetScheme(),
 		Inputs:                    recommender.WithLiveOOMs(recommender.NewPromInputs(promClient, shardMaxSamples), oomCache),
+		Capacity:                  capacity.NewReader(mgr.GetClient(), clk),
 		Clock:                     clk,
 		ReconcileInterval:         cfg.ReconcileInterval,
 		InPlaceUpdates:            inPlaceUpdates,

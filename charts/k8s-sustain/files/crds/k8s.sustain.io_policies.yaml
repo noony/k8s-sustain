@@ -66,6 +66,15 @@ spec:
                     description: ExcludeInitContainers skips init containers, including
                       restartable sidecars, for every workload this policy targets.
                     type: boolean
+                  nodeFit:
+                    default: Largest
+                    description: NodeFit keeps a pod's requests within what the largest
+                      node can hold, never below what its signals read; Off leaves
+                      them as computed. DaemonSets are never fitted.
+                    enum:
+                    - Largest
+                    - "Off"
+                    type: string
                   recommendOnly:
                     description: RecommendOnly puts every workload governed by this
                       policy in dry-run; it is ORed with the global --recommend-only

@@ -42,11 +42,13 @@ const autoscalerReadConcurrency = 4
 // batch under spec's resources, defaults made explicit (WithDefaults), while
 // it reads the autoscaler of every member whose containers make the identity's
 // (a departed identity has none), and leaves init containers out when spec
-// excludes them. An identity with no containers at all, one the inventory has
-// not seen, is recommended for every container its inputs report. Every
-// Request computes as of one instant, read from now once, before the fetch,
-// which reads every input as of it.
-func Assemble(ctx context.Context, inputs InputsFetcher, autoscalers Autoscalers, now func() time.Time, spec sustainv1alpha1.RightSizingSpec, ids []*inventory.Identity) []Assembled {
+// excludes them. Alongside too, it reads from nodes, once, what the largest
+// node can hold, for the identities spec fits to it (never a DaemonSet's); a
+// failed read leaves them all unfitted. An identity with no containers at
+// all, one the inventory has not seen, is recommended for every container its
+// inputs report. Every Request computes as of one instant, read from now
+// once, before the fetch, which reads every input as of it.
+func Assemble(ctx context.Context, inputs InputsFetcher, autoscalers Autoscalers, nodes Capacity, now func() time.Time, spec sustainv1alpha1.RightSizingSpec, ids []*inventory.Identity) []Assembled {
 	resources := WithDefaults(spec.ResourcesConfigs)
 	out := make([]Assembled, len(ids))
 	reqs := make([]InputsRequest, len(ids))
@@ -61,8 +63,9 @@ func Assemble(ctx context.Context, inputs InputsFetcher, autoscalers Autoscalers
 
 	at := now()
 	read := readAutoscalers(ctx, autoscalers, ids)
+	readNodes := readCapacity(ctx, nodes, spec, ids)
 	fetched := inputs.FetchInputs(ctx, at, resources, reqs)
-	groups := read()
+	groups, largest := read(), readNodes()
 	for i, id := range ids {
 		group := groups[i]
 		f := fetched[id.Key]
@@ -75,6 +78,7 @@ func Assemble(ctx context.Context, inputs InputsFetcher, autoscalers Autoscalers
 		req.autoInfo, req.inputs, req.now = group.Info, f.Inputs, at
 		req.containers = sizedContainers(spec, id, f.Inputs)
 		req.fetch = InputsRequest{Identity: id.Key, Containers: len(req.containers)}
+		req.fit = podFitOf(spec, id, largest)
 	}
 	return out
 }

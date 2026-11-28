@@ -50,6 +50,10 @@ type Server struct {
 	// and the detail page charts what its signals read, the OOM kills
 	// included.
 	Inputs recommender.InputsFetcher
+	// Capacity reads what the largest node can hold through the port the
+	// controller uses, so a Simulation is fitted as the controller fits a
+	// Recommendation. Required: one capacity.Reader for the process.
+	Capacity recommender.Capacity
 	// Clock is what a Simulation computes as of, what dates every inventory
 	// snapshot and what the /api/summary cache ages by. Required.
 	Clock  clock.PassiveClock

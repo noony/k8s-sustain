@@ -109,6 +109,7 @@ func TestHandleSimulate_AcceptsJob(t *testing.T) {
 		K8sClient:  fake.NewClientBuilder().WithScheme(config.Scheme()).Build(),
 		PromClient: &fakePromClient{},
 		Inputs:     recommendertest.NewStaticInputs(),
+		Capacity:   recommendertest.StaticCapacity{},
 		Logger:     testLogger(t),
 	}
 	body := mustJSON(t, simulateRequest{Namespace: "default", OwnerKind: "Job", OwnerName: "oneshot"})
@@ -130,6 +131,7 @@ func TestHandleSimulate_AcceptsRollout(t *testing.T) {
 		K8sClient:  fake.NewClientBuilder().WithScheme(config.Scheme()).Build(),
 		PromClient: &fakePromClient{},
 		Inputs:     recommendertest.NewStaticInputs(),
+		Capacity:   recommendertest.StaticCapacity{},
 		Logger:     testLogger(t),
 	}
 	body := mustJSON(t, simulateRequest{Namespace: "default", OwnerKind: "Rollout", OwnerName: "web"})
@@ -153,6 +155,7 @@ func TestHandleSimulate_AcceptsPod(t *testing.T) {
 		K8sClient:  fake.NewClientBuilder().WithScheme(config.Scheme()).Build(),
 		PromClient: &fakePromClient{},
 		Inputs:     recommendertest.NewStaticInputs(),
+		Capacity:   recommendertest.StaticCapacity{},
 		Logger:     testLogger(t),
 	}
 	body := mustJSON(t, simulateRequest{Namespace: "default", OwnerKind: "Pod", OwnerName: "etl-daily"})
@@ -173,6 +176,7 @@ func TestHandleSimulate_SendsTheLiveOOMWindow(t *testing.T) {
 		K8sClient:  fake.NewClientBuilder().WithScheme(config.Scheme()).Build(),
 		PromClient: &fakePromClient{},
 		Inputs:     recommendertest.NewStaticInputs(),
+		Capacity:   recommendertest.StaticCapacity{},
 		Logger:     testLogger(t),
 	}
 	body := mustJSON(t, simulateRequest{Namespace: "default", OwnerKind: "Deployment", OwnerName: "web"})
@@ -225,6 +229,7 @@ func TestHandleSimulate_RejectsWhatItCannotStartFrom(t *testing.T) {
 		K8sClient:  fake.NewClientBuilder().WithScheme(config.Scheme()).Build(),
 		PromClient: &fakePromClient{},
 		Inputs:     recommendertest.NewStaticInputs(),
+		Capacity:   recommendertest.StaticCapacity{},
 		Logger:     testLogger(t),
 	}
 	cases := []struct {
@@ -332,6 +337,7 @@ func TestSimulateRejectsInvalidAbsoluteRange(t *testing.T) {
 			K8sClient:  fake.NewClientBuilder().WithScheme(config.Scheme()).Build(),
 			PromClient: &fakePromClient{},
 			Inputs:     recommendertest.NewStaticInputs(),
+			Capacity:   recommendertest.StaticCapacity{},
 			Logger:     testLogger(t),
 		}
 		body := mustJSON(t, simulateRequest{
@@ -357,6 +363,7 @@ func TestHandleSimulate_AnAbsoluteRangesHistoryEndsAtItsEnd(t *testing.T) {
 		K8sClient:  fake.NewClientBuilder().WithScheme(config.Scheme()).Build(),
 		PromClient: &fakePromClient{},
 		Inputs:     inputs,
+		Capacity:   recommendertest.StaticCapacity{},
 		Logger:     testLogger(t),
 	}
 	rec := httptest.NewRecorder()

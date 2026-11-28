@@ -12,6 +12,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 
 	"github.com/noony/k8s-sustain/cmd/controller"
+	"github.com/noony/k8s-sustain/internal/capacity"
 	"github.com/noony/k8s-sustain/internal/config"
 	"github.com/noony/k8s-sustain/internal/dashboard"
 	"github.com/noony/k8s-sustain/internal/governance"
@@ -65,6 +66,7 @@ func runDashboard(_ *cobra.Command, _ []string) error {
 		return fmt.Errorf("creating kubernetes client: %w", err)
 	}
 
+	clk := clock.RealClock{}
 	srv := &dashboard.Server{
 		K8sClient:  k8sClient,
 		PromClient: promClient,
@@ -72,7 +74,8 @@ func runDashboard(_ *cobra.Command, _ []string) error {
 		// The dashboard has no shard-budget flag of its own; the controller's
 		// default keeps a batch simulate within Prometheus's sample limit.
 		Inputs:      recommender.NewPromInputs(promClient, config.DefaultQueryShardMaxSamples),
-		Clock:       clock.RealClock{},
+		Capacity:    capacity.NewReader(k8sClient, clk),
+		Clock:       clk,
 		Logger:      log,
 		CORSOrigins: cfg.CORSAllowedOrigins,
 		Policies:    governance.NewPolicyLister(cfg.ExcludedNamespaces),

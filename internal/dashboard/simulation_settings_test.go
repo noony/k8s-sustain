@@ -68,6 +68,7 @@ func TestOverrideRejectsWhatTheCRDRejects(t *testing.T) {
 	cases := map[string]string{
 		"autoscalerCoordination.replicaBudgetAnchor:minimum": `{"autoscalerCoordination":{"replicaBudgetAnchor":-0.1}}`,
 		"autoscalerCoordination.replicaBudgetAnchor:maximum": `{"autoscalerCoordination":{"replicaBudgetAnchor":1.5}}`,
+		"nodeFit:enum": `{"nodeFit":"Smallest"}`,
 	}
 	for _, r := range []string{"cpu", "memory"} {
 		for _, c := range invalidOverrides {
@@ -114,13 +115,14 @@ func TestOverrideRulesCoverTheCRD(t *testing.T) {
 		rightSizing = rightSizing["properties"].(map[string]any)[p].(map[string]any)
 	}
 	declared := map[string]bool{}
-	for _, field := range []string{"resourcesConfigs", "autoscalerCoordination", "excludeInitContainers"} {
+	for _, field := range []string{"resourcesConfigs", "autoscalerCoordination", "excludeInitContainers", "nodeFit"} {
 		schemaRules(t, field, rightSizing["properties"].(map[string]any)[field].(map[string]any), declared)
 	}
 
 	covered := map[string]bool{
 		"autoscalerCoordination.replicaBudgetAnchor:minimum": true,
 		"autoscalerCoordination.replicaBudgetAnchor:maximum": true,
+		"nodeFit:enum": true,
 	}
 	for _, r := range []string{"cpu", "memory"} {
 		for _, c := range invalidOverrides {
@@ -145,8 +147,8 @@ func schemaRules(t *testing.T, path string, node map[string]any, out map[string]
 	t.Helper()
 	for key, v := range node {
 		switch key {
-		case "type", "description", "format", "anyOf", "x-kubernetes-int-or-string":
-		case "minimum", "maximum":
+		case "type", "description", "format", "anyOf", "x-kubernetes-int-or-string", "default":
+		case "minimum", "maximum", "enum":
 			out[path+":"+key] = true
 		case "pattern":
 			if node["x-kubernetes-int-or-string"] == true {
@@ -180,7 +182,8 @@ func TestOverrideMergesOntoTheBase(t *testing.T) {
 			"cpu": {"requests": {"percentile": 90}, "limits": {"keepLimit": false, "noLimit": true}},
 			"memory": {"requests": {"minAllowed": null}}
 		},
-		"excludeInitContainers": true
+		"excludeInitContainers": true,
+		"nodeFit": "Off"
 	}`))
 	if err != nil {
 		t.Fatalf("override: %v", err)
@@ -193,8 +196,8 @@ func TestOverrideMergesOntoTheBase(t *testing.T) {
 	if mem.Requests.MinAllowed != nil || *mem.Requests.Percentile != 95 || !mem.Limits.KeepLimit {
 		t.Errorf("memory = %+v, want minAllowed removed and the rest of the base kept", mem)
 	}
-	if !got.ExcludeInitContainers || !got.AutoscalerCoordination.Enabled {
-		t.Errorf("got %+v, want excludeInitContainers set and the base's coordination kept", got)
+	if !got.ExcludeInitContainers || !got.AutoscalerCoordination.Enabled || got.NodeFit != sustainv1alpha1.NodeFitOff {
+		t.Errorf("got %+v, want excludeInitContainers set, the node fit off and the base's coordination kept", got)
 	}
 }
 

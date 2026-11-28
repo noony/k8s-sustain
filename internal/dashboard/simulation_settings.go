@@ -2,6 +2,7 @@ package dashboard
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"slices"
@@ -20,6 +21,7 @@ type simulationSettings struct {
 	ResourcesConfigs       sustainv1alpha1.ResourcesConfigs       `json:"resourcesConfigs"`
 	AutoscalerCoordination sustainv1alpha1.AutoscalerCoordination `json:"autoscalerCoordination"`
 	ExcludeInitContainers  bool                                   `json:"excludeInitContainers"`
+	NodeFit                sustainv1alpha1.NodeFit                `json:"nodeFit"`
 }
 
 func settingsOf(spec sustainv1alpha1.RightSizingSpec) simulationSettings {
@@ -27,6 +29,7 @@ func settingsOf(spec sustainv1alpha1.RightSizingSpec) simulationSettings {
 		ResourcesConfigs:       spec.ResourcesConfigs,
 		AutoscalerCoordination: spec.AutoscalerCoordination,
 		ExcludeInitContainers:  spec.ExcludeInitContainers,
+		NodeFit:                cmp.Or(spec.NodeFit, sustainv1alpha1.NodeFitLargest),
 	}
 }
 
@@ -35,6 +38,7 @@ func (s simulationSettings) rightSizing() sustainv1alpha1.RightSizingSpec {
 		ResourcesConfigs:       s.ResourcesConfigs,
 		AutoscalerCoordination: s.AutoscalerCoordination,
 		ExcludeInitContainers:  s.ExcludeInitContainers,
+		NodeFit:                s.NodeFit,
 	}
 }
 
@@ -86,6 +90,8 @@ func (s simulationSettings) override(patch json.RawMessage) (simulationSettings,
 	if err := dec.Decode(&out); err != nil {
 		return s, &settingsError{field: "override", msg: err.Error()}
 	}
+	// A null removes the setting, which then takes the CRD's default.
+	out.NodeFit = cmp.Or(out.NodeFit, sustainv1alpha1.NodeFitLargest)
 	admitted := s.violations()
 	for _, v := range out.violations() {
 		if !slices.Contains(admitted, v) {
@@ -126,6 +132,9 @@ func (s simulationSettings) violations() []settingsError {
 	out = append(out, resourceViolations("resourcesConfigs.memory", s.ResourcesConfigs.Memory)...)
 	if a := s.AutoscalerCoordination.ReplicaBudgetAnchor; a != nil && (*a < 0 || *a > 1) {
 		out = append(out, settingsError{field: "autoscalerCoordination.replicaBudgetAnchor", msg: fmt.Sprintf("%v must be between 0 and 1", *a)})
+	}
+	if f := s.NodeFit; f != "" && f != sustainv1alpha1.NodeFitLargest && f != sustainv1alpha1.NodeFitOff {
+		out = append(out, settingsError{field: "nodeFit", msg: fmt.Sprintf("%q must be Largest or Off", f)})
 	}
 	return out
 }
