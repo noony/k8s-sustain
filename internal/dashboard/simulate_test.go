@@ -72,7 +72,7 @@ func newCoordinatedSimulateServer(t *testing.T) *Server {
 	inputs := recommendertest.NewStaticInputs().Set(
 		promclient.WorkloadIdentity{Namespace: "default", OwnerKind: "Deployment", OwnerName: "web"},
 		recommender.WithCPUUsage(promclient.ContainerValues{"main": 1}))
-	return &Server{Policies: governance.NewPolicyLister(nil), Clock: clock.RealClock{}, K8sClient: c, PromClient: &fakePromClient{}, Inputs: inputs, Capacity: recommendertest.StaticCapacity{}, Logger: testLogger(t)}
+	return &Server{Policies: governance.NewPolicyLister(nil), Clock: clock.RealClock{}, K8sClient: c, PromClient: &fakePromClient{}, Inputs: inputs, Capacity: recommendertest.StaticCapacity{}, Bounds: recommendertest.StaticBounds{}, Logger: testLogger(t)}
 }
 
 // The override merges onto the governing Policy: what it leaves alone is the

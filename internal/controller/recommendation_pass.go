@@ -78,7 +78,7 @@ func (r *PolicyReconciler) recommend(ctx context.Context, policy *sustainv1alpha
 	}
 
 	// One autoscaler snapshot per pass; it lists each namespace once, lazily.
-	assembled := recommender.Assemble(ctx, r.Inputs, autoscaler.NewNamespacedSnapshot(r.Client), r.Capacity, r.Clock.Now, policy.Spec.RightSizing, ids)
+	assembled := recommender.Assemble(ctx, r.Inputs, autoscaler.NewNamespacedSnapshot(r.Client), r.Capacity, r.Bounds, r.Clock.Now, policy.Spec.RightSizing, ids)
 
 	var g errgroup.Group
 	g.SetLimit(r.WorkloadConcurrencyLimit)

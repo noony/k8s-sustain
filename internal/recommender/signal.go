@@ -9,6 +9,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 
 	sustainv1alpha1 "github.com/noony/k8s-sustain/api/v1alpha1"
+	"github.com/noony/k8s-sustain/internal/limitrange"
 	promclient "github.com/noony/k8s-sustain/internal/prometheus"
 )
 
@@ -65,8 +66,10 @@ type stageContext struct {
 	config sustainv1alpha1.ResourceConfig
 	// container is the container as the identity holds it, the union of its
 	// members' containers rather than a live pod's, with the requests and
-	// limits it declares.
+	// limits it declares, completed with its namespace's defaults.
 	container corev1.Container
+	// bound is what the namespace's LimitRanges ask of the resource.
+	bound limitrange.Bound
 	// now is the instant the Request computes as of.
 	now time.Time
 	// request is the final request on the limit side, and nil on the request

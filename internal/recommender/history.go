@@ -113,10 +113,12 @@ type ResourceRange struct {
 // the floor as it stood then. What is not a signal is today's: the
 // autoscaler req was assembled with coordinates every instant, as an
 // autoscaler has no history, the node capacity it was assembled with fits
-// every instant, as capacity has none either, and the containers' own
-// requests and limits are those the identity holds now. The history is read through inputs in one range read,
-// under req's resources; the chain then runs at each instant without reading
-// anything else. The error is the one that made the history unavailable.
+// every instant and the LimitRanges it was assembled with bound every
+// instant, as neither has one, and the containers' own requests and limits
+// are those the identity holds now. The history is read through inputs in one
+// range read, under req's resources; the chain then runs at each instant
+// without reading anything else. The error is the one that made the history
+// unavailable.
 func ComputeRange(ctx context.Context, inputs InputsFetcher, req Request, span Span) (RangeResult, error) {
 	h := inputs.FetchHistory(ctx, span, req.resources, []InputsRequest{req.fetch})[req.fetch.Identity]
 	if h.Err != nil {

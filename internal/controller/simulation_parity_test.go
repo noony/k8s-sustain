@@ -32,6 +32,7 @@ import (
 	"github.com/noony/k8s-sustain/internal/controller"
 	"github.com/noony/k8s-sustain/internal/dashboard"
 	"github.com/noony/k8s-sustain/internal/governance"
+	"github.com/noony/k8s-sustain/internal/limitrange"
 	promclient "github.com/noony/k8s-sustain/internal/prometheus"
 	"github.com/noony/k8s-sustain/internal/recommender"
 	"github.com/noony/k8s-sustain/internal/recommender/recommendertest"
@@ -208,6 +209,14 @@ func endsAt(series []promclient.TimeValue, at time.Time, q *resource.Quantity, v
 	return ends && series[len(series)-1].Value == value(*q)
 }
 
+func stageNamesOf(stages []sustainv1alpha1.TraceStage) []string {
+	out := make([]string, len(stages))
+	for i, st := range stages {
+		out[i] = st.Stage
+	}
+	return out
+}
+
 func inCores(q resource.Quantity) float64 { return float64(q.MilliValue()) / 1000 }
 func inBytes(q resource.Quantity) float64 { return float64(q.Value()) }
 
@@ -223,9 +232,10 @@ func simulate(t *testing.T, srv *dashboard.Server, name string) simulation {
 // simulate recommend what the controller's pass stores in the identity's
 // WorkloadRecommendation, from the same objects and inputs at the same
 // instant: with init containers excluded or not, for an owner-name group
-// coordinated against the HPA of one of its members and fitted to a largest
-// node smaller than its memory request, and for an identity Too young at that
-// instant. Every fetch either side makes is as of that instant,
+// coordinated against the HPA of one of its members, fitted to a largest
+// node smaller than its memory request and bound by its namespace's
+// LimitRange, and for an identity Too young at that instant. Every fetch
+// either side makes is as of that instant,
 // under the settings and for the containers the controller's is, and the last
 // instant of a Simulation's history computes the stored Recommendation.
 func TestSimulationRecommendsWhatTheControllerStores(t *testing.T) {
@@ -252,8 +262,16 @@ func TestSimulationRecommendsWhatTheControllerStores(t *testing.T) {
 				corev1.ResourceCPU: resource.MustParse("64"), corev1.ResourceMemory: resource.MustParse("70Mi"),
 			}}
 
+			ranges := recommendertest.StaticBounds{ByNamespace: map[string]limitrange.Bounds{"default": limitrange.Of([]corev1.LimitRange{{
+				Spec: corev1.LimitRangeSpec{Limits: []corev1.LimitRangeItem{{
+					Type: corev1.LimitTypeContainer,
+					Min:  corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("72Mi")},
+					Max:  corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("100Mi")},
+				}}},
+			}})}}
+
 			r := controller.ReconcilerForTest(c, inputs)
-			r.Clock, r.Capacity = clock, nodes
+			r.Clock, r.Capacity, r.Bounds = clock, nodes, ranges
 			if _, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: "p"}}); err != nil {
 				t.Fatalf("reconcile: %v", err)
 			}
@@ -268,7 +286,7 @@ func TestSimulationRecommendsWhatTheControllerStores(t *testing.T) {
 			stored, storedFresh := statuses["web"], statuses["fresh"]
 			want := renderStored(stored.Containers)
 
-			srv := &dashboard.Server{Policies: governance.NewPolicyLister(nil), K8sClient: c, PromClient: noRunning{}, Inputs: inputs, Capacity: nodes, Clock: clock, Logger: logr.Discard()}
+			srv := &dashboard.Server{Policies: governance.NewPolicyLister(nil), K8sClient: c, PromClient: noRunning{}, Inputs: inputs, Capacity: nodes, Bounds: ranges, Clock: clock, Logger: logr.Discard()}
 			sim, simFresh := simulate(t, srv, "web"), simulate(t, srv, "fresh")
 			var batch struct {
 				Workloads []struct {
@@ -289,8 +307,13 @@ func TestSimulationRecommendsWhatTheControllerStores(t *testing.T) {
 				t.Errorf("stored containers %v, main %+v; want migrate only when init containers are recommended and main at 2200m: web-green's HPA",
 					names, want["main"])
 			}
-			if want["main"].MemoryRequest != "70Mi" || want["main"].MemoryLimit != "105Mi" {
-				t.Errorf("stored main %+v; want its 77Mi fitted to the 70Mi the largest node holds, and its limit 1.5 times that", want["main"])
+			if want["main"].MemoryRequest != "72Mi" || want["main"].MemoryLimit != "100Mi" {
+				t.Errorf("stored main %+v; want its 77Mi fitted to the 70Mi the largest node holds then raised to the LimitRange's 72Mi, and its limit, 1.5 times that, capped at the LimitRange's 100Mi",
+					want["main"])
+			}
+			if memory := stored.Trace["main"].Memory; memory == nil || !slices.Equal(stageNamesOf(memory.Request), []string{"percentile", "headroom", "clamp", "coordination", "nodeFit", "limitRange"}) ||
+				!slices.Equal(stageNamesOf(memory.Limit), []string{"requestsLimitsRatio", "limitRange"}) {
+				t.Errorf("stored main memory trace = %+v, want the node fit then the LimitRange on the request, and the LimitRange after the strategy on the limit", memory)
 			}
 			if sim.Outcome != stored.Outcome || !maps.Equal(sim.Containers, want) || !equality.Semantic.DeepEqual(sim.Trace, stored.Trace) {
 				t.Errorf("simulation = %s %+v, want the stored %s %+v with its trace", sim.Outcome, sim.Containers, stored.Outcome, want)

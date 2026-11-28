@@ -58,6 +58,9 @@ type PolicyReconciler struct {
 	// Recommendations are fitted to. Required: one capacity.Reader for the
 	// process, so every pass within its lifetime shares one read.
 	Capacity recommender.Capacity
+	// Bounds reads what a namespace's LimitRanges ask of its containers,
+	// which a Policy's Recommendations are kept within. Required.
+	Bounds recommender.Bounds
 	// Clock dates a pass: its snapshot, the instant its recommendations are
 	// computed and its inputs fetched as of, and its records. The patcher's
 	// waits and ages run on it too. Required.
@@ -168,6 +171,9 @@ func (r *PolicyReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	}
 	if r.Capacity == nil {
 		return ctrl.Result{}, fmt.Errorf("node capacity reader not configured")
+	}
+	if r.Bounds == nil {
+		return ctrl.Result{}, fmt.Errorf("LimitRange reader not configured")
 	}
 	if r.Clock == nil {
 		return ctrl.Result{}, fmt.Errorf("clock not configured")

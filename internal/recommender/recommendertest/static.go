@@ -1,6 +1,6 @@
-// Package recommendertest provides an in-memory recommender.InputsFetcher and
-// recommender.Capacity for tests of the packages that assemble
-// recommendations.
+// Package recommendertest provides an in-memory recommender.InputsFetcher,
+// recommender.Capacity and recommender.Bounds for tests of the packages that
+// assemble recommendations.
 package recommendertest
 
 import (
@@ -11,6 +11,7 @@ import (
 
 	sustainv1alpha1 "github.com/noony/k8s-sustain/api/v1alpha1"
 	"github.com/noony/k8s-sustain/internal/capacity"
+	"github.com/noony/k8s-sustain/internal/limitrange"
 	promclient "github.com/noony/k8s-sustain/internal/prometheus"
 	"github.com/noony/k8s-sustain/internal/recommender"
 )
@@ -206,4 +207,21 @@ var _ recommender.Capacity = StaticCapacity{}
 
 func (c StaticCapacity) Largest(context.Context) (capacity.Largest, error) {
 	return c.Capacity, c.Err
+}
+
+// StaticBounds serves each namespace the bounds ByNamespace holds for it and
+// none to any other, or fails every read with Err. The zero value knows no
+// LimitRange, so no identity is bounded by one.
+type StaticBounds struct {
+	ByNamespace map[string]limitrange.Bounds
+	Err         error
+}
+
+var _ recommender.Bounds = StaticBounds{}
+
+func (b StaticBounds) ForNamespace(_ context.Context, namespace string) (limitrange.Bounds, error) {
+	if b.Err != nil {
+		return nil, b.Err
+	}
+	return b.ByNamespace[namespace], nil
 }

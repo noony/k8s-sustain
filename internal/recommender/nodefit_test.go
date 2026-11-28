@@ -60,11 +60,18 @@ func headroom(pct int32) sustainv1alpha1.RightSizingSpec {
 }
 
 // assembleOn is the Request spec makes of id from values on a cluster holding
-// nodes.
+// nodes and no LimitRange.
 func assembleOn(t *testing.T, nodes recommender.Capacity, spec sustainv1alpha1.RightSizingSpec, id *inventory.Identity, values ...recommender.InputsOption) (recommender.Request, *recommendertest.StaticInputs) {
 	t.Helper()
+	return assembleIn(t, nodes, recommendertest.StaticBounds{}, spec, id, values...)
+}
+
+// assembleIn is the Request spec makes of id from values on a cluster holding
+// nodes, whose namespaces are bounded by bounds.
+func assembleIn(t *testing.T, nodes recommender.Capacity, bounds recommender.Bounds, spec sustainv1alpha1.RightSizingSpec, id *inventory.Identity, values ...recommender.InputsOption) (recommender.Request, *recommendertest.StaticInputs) {
+	t.Helper()
 	inputs := recommendertest.NewStaticInputs().Set(id.Key, values...)
-	a := recommender.Assemble(context.Background(), inputs, unscaled{}, nodes, func() time.Time { return fitInstant }, spec, []*inventory.Identity{id})[0]
+	a := recommender.Assemble(context.Background(), inputs, unscaled{}, nodes, bounds, func() time.Time { return fitInstant }, spec, []*inventory.Identity{id})[0]
 	if a.Err != nil {
 		t.Fatalf("assemble: %v", a.Err)
 	}

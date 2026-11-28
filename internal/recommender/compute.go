@@ -9,6 +9,7 @@ import (
 
 	sustainv1alpha1 "github.com/noony/k8s-sustain/api/v1alpha1"
 	"github.com/noony/k8s-sustain/internal/autoscaler"
+	"github.com/noony/k8s-sustain/internal/limitrange"
 	"github.com/noony/k8s-sustain/internal/workload"
 )
 
@@ -101,8 +102,12 @@ func (o Outcome) Recorded() sustainv1alpha1.RecommendationOutcome {
 // make every dated identity Too young.
 type Request struct {
 	// containers is the set to recommend for, carrying each container's
-	// current requests and limits (the limit stages read them).
-	containers   []corev1.Container
+	// current requests and limits (the limit stages read them), completed
+	// with the defaults of bounds.
+	containers []corev1.Container
+	// bounds is what the namespace's LimitRanges ask of each container; empty
+	// when it has none or they could not be read.
+	bounds       limitrange.Bounds
 	resources    sustainv1alpha1.ResourcesConfigs
 	coordination sustainv1alpha1.AutoscalerCoordination
 	autoInfo     autoscaler.Info
@@ -180,8 +185,9 @@ type containerSizing struct {
 
 // sizeContainers runs req's containers through their chain, in three steps
 // over the whole pod: the request side of every container (requestSide), the
-// node fit, which judges the requests together, then the limit side of every
-// container (limitChain), so each limit derives from the fitted request.
+// node fit, which judges the requests together, then for every container the
+// namespace's bounds on its request (boundRequest) and its limit side
+// (limitChain), so each limit derives from the final request.
 func sizeContainers(req Request) []containerSizing {
 	out := make([]containerSizing, len(req.containers))
 	for i, c := range req.containers {
@@ -200,6 +206,7 @@ func sizeContainers(req Request) []containerSizing {
 	for i := range out {
 		for _, res := range resourceKinds {
 			if s := out[i].resources[res]; s != nil {
+				s.boundRequest(res)
 				s.limitSide(res)
 			}
 		}
@@ -232,7 +239,8 @@ func (cs containerSizing) recommendation() (workload.ContainerRecommendation, su
 }
 
 // sizing is one resource of one container on its way through the chain: its
-// request, final once the node fit ran, then its limit and trace.
+// request, final once the node fit and the namespace's bounds ran, then its
+// limit and trace.
 type sizing struct {
 	request resource.Quantity
 	limit   limit
@@ -241,7 +249,7 @@ type sizing struct {
 	sc            stageContext
 	contributions []contributed
 	// winner is the contribution that set the request, -1 once an operator
-	// bound or the node fit replaced it.
+	// bound, the node fit or a LimitRange replaced it.
 	winner int
 	// stages are the request side's stages after the signals', in order.
 	stages []sustainv1alpha1.TraceStage
@@ -293,7 +301,7 @@ const (
 // then, and when the Policy keeps the request.
 func requestSide(res resourceKind, c corev1.Container, req Request) (_ *sizing, justified bool) {
 	cfg := res.config(req.resources)
-	sc := stageContext{inputs: req.inputs, config: cfg, container: c, now: req.now}
+	sc := stageContext{inputs: req.inputs, config: cfg, container: c, bound: req.bounds.Of(corev1.ResourceName(res)), now: req.now}
 	contributions := contributionsTo(sc, res, base, adjuster)
 	value, winner := requestOf(contributions)
 	justified = slices.ContainsFunc(contributions, func(ct contributed) bool { return ct.anchors })
