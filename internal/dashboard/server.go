@@ -4,6 +4,7 @@ package dashboard
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"sync"
@@ -52,7 +53,8 @@ type Server struct {
 	Inputs recommender.InputsFetcher
 	// Capacity reads what the largest node can hold through the port the
 	// controller uses, so a Simulation is fitted as the controller fits a
-	// Recommendation. Required: one capacity.Reader for the process.
+	// Recommendation. Required, and checked by NewHTTPServer: one
+	// capacity.Reader for the process.
 	Capacity recommender.Capacity
 	// Clock is what a Simulation computes as of, what dates every inventory
 	// snapshot and what the /api/summary cache ages by. Required.
@@ -134,9 +136,18 @@ func (s *Server) handleReadyz(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ready"})
 }
 
-// NewHTTPServer creates an http.Server for the dashboard bound to addr.
-func (s *Server) NewHTTPServer(addr string) *http.Server {
-	return httpx.NewServer(addr, s.Handler())
+// errNoCapacity is NewHTTPServer's answer to a Server without a capacity
+// reader.
+var errNoCapacity = errors.New("dashboard: node capacity reader not configured")
+
+// NewHTTPServer creates an http.Server for the dashboard bound to addr. It
+// refuses a Server without a Capacity: the first Simulation would otherwise
+// be what finds it missing.
+func (s *Server) NewHTTPServer(addr string) (*http.Server, error) {
+	if s.Capacity == nil {
+		return nil, errNoCapacity
+	}
+	return httpx.NewServer(addr, s.Handler()), nil
 }
 
 func formatQuantity(milliValue int64, format string) string {

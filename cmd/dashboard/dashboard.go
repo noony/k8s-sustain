@@ -81,7 +81,10 @@ func runDashboard(_ *cobra.Command, _ []string) error {
 		Policies:    governance.NewPolicyLister(cfg.ExcludedNamespaces),
 	}
 
-	httpSrv := srv.NewHTTPServer(cfg.BindAddress)
+	httpSrv, err := srv.NewHTTPServer(cfg.BindAddress)
+	if err != nil {
+		return err
+	}
 	log.Info("Starting dashboard server", "version", version.Version, "addr", cfg.BindAddress)
 
 	// The subcommand owns the process's only signal source: SetupSignalHandler
