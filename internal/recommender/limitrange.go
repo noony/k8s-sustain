@@ -105,13 +105,15 @@ func defaulted(bounds limitrange.Bounds, cs []corev1.Container) ([]corev1.Contai
 	return out, undefined
 }
 
-// boundRequest is the stage that closes the request side: the request is
-// raised to the namespace's min and capped at its max, and where the
-// container keeps a limit the namespace's ratio applies to, raised to the
-// lowest request that ratio admits under it, so the limit holds and nothing
-// gets less than it had. It runs after everything else, the Policy's
-// minAllowed and maxAllowed, the OOM floor and the node fit's floor included:
-// the apiserver rejects a pod outside these bounds (docs/adr/0015).
+// boundRequest is the request side's stage of the namespace's LimitRanges:
+// the request is raised to the namespace's min and capped at its max, and
+// where the container keeps a limit the namespace's ratio applies to, raised
+// to the lowest request that ratio admits under it, so the limit holds and
+// nothing gets less than it had. It runs after everything that could move a
+// request out of these bounds, the Policy's minAllowed and maxAllowed, the
+// OOM floor and the node fit's floor included: the apiserver rejects a pod
+// outside them (docs/adr/0015). Only keepIntegerCPU follows, which rounds
+// within them.
 func (s *sizing) boundRequest(res resourceKind) {
 	b := s.sc.bound
 	bounded, facts := s.request, map[string]string{}

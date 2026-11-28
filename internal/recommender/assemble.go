@@ -48,10 +48,12 @@ const autoscalerReadConcurrency = 4
 // what its LimitRanges ask: each container is sized as the apiserver
 // completes it with the namespace's defaults, on a copy, and its request and
 // limit are kept within the namespace's bounds; a failed read leaves the
-// namespace's identities without either. An identity with no containers at
-// all, one the inventory has not seen, is recommended for every container its
-// inputs report. Every Request computes as of one instant, read from now
-// once, before the fetch, which reads every input as of it.
+// namespace's identities without either. Where spec keeps integer CPU,
+// a container declaring it gets an integer CPU request (keepIntegerCPU). An
+// identity with no containers at all, one the inventory has not seen, is
+// recommended for every container its inputs report. Every Request computes
+// as of one instant, read from now once, before the fetch, which reads every
+// input as of it.
 func Assemble(ctx context.Context, inputs InputsFetcher, autoscalers Autoscalers, nodes Capacity, bounds Bounds, now func() time.Time, spec sustainv1alpha1.RightSizingSpec, ids []*inventory.Identity) []Assembled {
 	resources := WithDefaults(spec.ResourcesConfigs)
 	out := make([]Assembled, len(ids))
@@ -61,6 +63,7 @@ func Assemble(ctx context.Context, inputs InputsFetcher, autoscalers Autoscalers
 			resources:    resources,
 			coordination: spec.AutoscalerCoordination,
 			since:        id.Since,
+			integerCPU:   spec.KeepIntegerCPU,
 		}
 		reqs[i] = InputsRequest{Identity: id.Key, Containers: len(ContainersOf(spec, id))}
 	}
