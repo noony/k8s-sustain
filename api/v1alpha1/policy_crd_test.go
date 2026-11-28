@@ -147,3 +147,41 @@ func TestPolicyLabelSelectorRejectsControllerAddedLabels(t *testing.T) {
 		})
 	}
 }
+
+// keepIntegerCPU needs a CPU limit that follows the rounded request: only
+// equalsToRequest and keepLimitRequestRatio keep it equal to the request.
+func TestPolicyKeepIntegerCPURequiresACPULimitThatFollowsTheRequest(t *testing.T) {
+	crd := policyCRD(t)
+	policy := func(rightSizing string) string {
+		return "apiVersion: k8s.sustain.io/v1alpha1\nkind: Policy\nmetadata: {name: p}\nspec: {rightSizing: " + rightSizing + "}"
+	}
+	for name, rightSizing := range map[string]string{
+		"keepLimit":              `{keepIntegerCPU: true, resourcesConfigs: {cpu: {limits: {keepLimit: true}}}}`,
+		"noLimit":                `{keepIntegerCPU: true, resourcesConfigs: {cpu: {limits: {noLimit: true}}}}`,
+		"requestsLimitsRatio":    `{keepIntegerCPU: true, resourcesConfigs: {cpu: {limits: {requestsLimitsRatio: 1}}}}`,
+		"no CPU limit strategy":  `{keepIntegerCPU: true}`,
+		"the strategy on memory": `{keepIntegerCPU: true, resourcesConfigs: {memory: {limits: {equalsToRequest: true}}}}`,
+		"equalsToRequest: false": `{keepIntegerCPU: true, resourcesConfigs: {cpu: {limits: {equalsToRequest: false}}}}`,
+	} {
+		t.Run("rejects "+name, func(t *testing.T) {
+			errs := validatePolicy(t, crd, policy(rightSizing))
+			if len(errs) != 1 || !strings.HasSuffix(errs[0].Field, "spec.rightSizing.keepIntegerCPU") ||
+				!strings.Contains(errs[0].Error(), "keepIntegerCPU requires the CPU limit strategy to be equalsToRequest or keepLimitRequestRatio") {
+				t.Errorf("errors = %v, want keepIntegerCPU refused", errs)
+			}
+		})
+	}
+	for name, rightSizing := range map[string]string{
+		"equalsToRequest":       `{keepIntegerCPU: true, resourcesConfigs: {cpu: {limits: {equalsToRequest: true}}}}`,
+		"keepLimitRequestRatio": `{keepIntegerCPU: true, resourcesConfigs: {cpu: {limits: {keepLimitRequestRatio: true}}}}`,
+		"the field unset":       `{resourcesConfigs: {cpu: {limits: {noLimit: true}}}}`,
+		"the field false":       `{keepIntegerCPU: false, resourcesConfigs: {cpu: {limits: {keepLimit: true}}}}`,
+		"no right-sizing":       `{}`,
+	} {
+		t.Run("accepts "+name, func(t *testing.T) {
+			if errs := validatePolicy(t, crd, policy(rightSizing)); len(errs) > 0 {
+				t.Errorf("errors = %v, want none", errs)
+			}
+		})
+	}
+}
