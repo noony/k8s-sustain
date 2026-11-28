@@ -221,6 +221,10 @@ type Decision struct {
 	Traces map[string]sustainv1alpha1.ContainerTrace
 	// Departed says the identity has no live member left.
 	Departed bool
+	// Variants is what the pass decided for the identity's variants. Nil
+	// leaves the stored ones as they are, for a pass that computed nothing
+	// for the identity: its inputs could not be read, or it is Conflicted.
+	Variants *Variants
 }
 
 // Record stores d into known: the object Ensure returned or, for an identity
@@ -232,7 +236,8 @@ type Decision struct {
 // (status.computedBy). Every other outcome keeps the last Recommendation, its
 // trace, observedAt and computedBy: a departed identity is recomputed until its
 // samples age out of the query window, and clearing the Recommendation then
-// would strip exactly what retention exists to preserve.
+// would strip exactly what retention exists to preserve. A DaemonSet's
+// variants are stored with it (recordVariants).
 //
 // A record stamps servableUntil from what it stores and l: past observedAt by
 // the staleness budget for a live identity, by the retention window for a
@@ -251,15 +256,13 @@ func Record(ctx context.Context, c client.Client, known *sustainv1alpha1.Workloa
 	desired := *known.Status.DeepCopy()
 	desired.Outcome = d.Outcome
 	desired.Departed = d.Departed
+	desired.Variants = recordVariants(known, d, now, l)
 	if d.Outcome == sustainv1alpha1.OutcomeComputed {
 		// Only the governing Policy records, and Ensure or the departed rule
 		// made it the one the object names.
 		desired.ComputedBy = known.Spec.Policy
 		desired.Trace = d.Traces
-		desired.Containers = make(map[string]sustainv1alpha1.ContainerRecommendation, len(d.Recs))
-		for name, rec := range d.Recs {
-			desired.Containers[name] = sustainv1alpha1.ContainerRecommendation(rec)
-		}
+		desired.Containers = containersOf(d.Recs)
 		if !statusEquivalent(known.Status, desired) || now.Sub(known.Status.ObservedAt.Time) >= RefreshInterval {
 			desired.ObservedAt = metav1.NewTime(now)
 		}
@@ -267,7 +270,8 @@ func Record(ctx context.Context, c client.Client, known *sustainv1alpha1.Workloa
 	desired.ServableUntil = l.stamp(known, desired, d.Outcome == sustainv1alpha1.OutcomeComputed)
 	if statusEquivalent(known.Status, desired) &&
 		desired.ObservedAt.Equal(&known.Status.ObservedAt) &&
-		desired.ServableUntil.Equal(&known.Status.ServableUntil) {
+		desired.ServableUntil.Equal(&known.Status.ServableUntil) &&
+		variantsSeenAlike(known.Status.Variants, desired.Variants) {
 		return nil
 	}
 	patched := known.DeepCopy()

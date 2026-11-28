@@ -32,6 +32,9 @@ type recommendation struct {
 	// err is why the inputs are unavailable, set only for a FetchFailed
 	// outcome.
 	err error
+	// variants is what the pass decided for the identity's variants, nil
+	// unless the identity was computed.
+	variants *wlrcache.Variants
 	computed
 }
 
@@ -57,7 +60,7 @@ type oomFloor struct {
 // decision is what the verdict records in the identity's
 // WorkloadRecommendation.
 func (rec recommendation) decision(departed bool) wlrcache.Decision {
-	return wlrcache.Decision{Departed: departed, Outcome: rec.outcome, Recs: rec.recs, Traces: rec.traces}
+	return wlrcache.Decision{Departed: departed, Outcome: rec.outcome, Recs: rec.recs, Traces: rec.traces, Variants: rec.variants}
 }
 
 // recommend is the recommendation pass: one verdict per identity on the
@@ -94,6 +97,49 @@ func (r *PolicyReconciler) recommend(ctx context.Context, policy *sustainv1alpha
 		})
 	}
 	_ = g.Wait()
+	logUnsized(ctx, ids, assembled)
+	return out
+}
+
+// logUnsized logs, once per pass, the DaemonSets sized per node size that
+// have usage and no inputs for any size: the sign that the per-size recording
+// rules record nothing, as when kube-state-metrics' kube_pod_info or
+// kube_node_status_capacity is not scraped. Each keeps its Recommendation
+// over all nodes.
+func logUnsized(ctx context.Context, ids []*inventory.Identity, assembled []recommender.Assembled) {
+	var unsized []string
+	for k, a := range assembled {
+		if a.Err == nil && a.Variants != nil && len(a.Variants.BySize) == 0 && a.Request.Inputs().Resolved() {
+			unsized = append(unsized, ids[k].Key.Namespace+"/"+ids[k].Key.OwnerName)
+		}
+	}
+	if len(unsized) == 0 {
+		return
+	}
+	log.FromContext(ctx).Info("no data per node size for these DaemonSets, which keep their Recommendation over all nodes; "+
+		"the per-size recording rules need kube_pod_info and kube_node_status_capacity from kube-state-metrics",
+		"daemonSets", unsized)
+}
+
+// computeVariants computes each of an assembled identity's variants, once
+// per node size, as computeIdentity computes its Request over all nodes. A
+// size that is Too young or has nothing to recommend from holds no values.
+func computeVariants(a recommender.Assembled) *wlrcache.Variants {
+	if a.Variants == nil {
+		return &wlrcache.Variants{}
+	}
+	out := &wlrcache.Variants{
+		PerNodeSize: true,
+		Present:     a.Variants.Present,
+		BySize:      make(map[string]wlrcache.Variant, len(a.Variants.BySize)),
+	}
+	for _, v := range a.Variants.BySize {
+		variant := wlrcache.Variant{Since: v.Since}
+		if res := recommender.Compute(v.Request); res.Outcome == recommender.Recommended {
+			variant.Recs, variant.Traces = res.Recs, res.Traces
+		}
+		out.BySize[v.NodeSize] = variant
+	}
 	return out
 }
 
@@ -107,6 +153,7 @@ func computeIdentity(ctx context.Context, id *inventory.Identity, a recommender.
 	res := recommendation{
 		inputs:      a.Request.Inputs(),
 		autoscalers: a.Autoscaler,
+		variants:    computeVariants(a),
 		computed:    computed{autoscaler: &info, mismatch: len(a.Autoscaler.Disagreeing) > 0},
 	}
 	if res.mismatch {
