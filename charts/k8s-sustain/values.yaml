@@ -170,6 +170,13 @@ controller:
   # recommendation may stay unschedulable before the controller reports the
   # workload Blocked instead of only holding its evictions back.
   recycleReplacementTimeout: 5m
+  # How long the kubelet may defer an in-place resize that raises a request
+  # (the node has no room for it yet) before the controller evicts the pod, so
+  # the scheduler can place its replacement on a node with room. Pods of
+  # kinds that are never evicted (CronJob, Job, bare Pod) keep waiting. The
+  # check runs once per reconcile, so the effective delay is this timeout
+  # rounded up to a reconcile. Must be > 0.
+  resizeDeferredTimeout: 5m
   # How long a WorkloadRecommendation outlives a workload whose object has
   # disappeared (ephemeral bare pods, argocd-hook Jobs, TTL-deleted Jobs), and
   # how long its recommendation is still served, past its last computation.

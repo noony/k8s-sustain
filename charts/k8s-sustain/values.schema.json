@@ -91,6 +91,7 @@
         "workloadConcurrencyLimit": { "type": "integer", "minimum": 1, "maximum": 100 },
         "policyConcurrencyLimit": { "type": "integer", "minimum": 1, "maximum": 100 },
         "recycleReplacementTimeout": { "$ref": "#/definitions/duration" },
+        "resizeDeferredTimeout": { "$ref": "#/definitions/positiveDuration" },
         "recommendationRetention": { "$ref": "#/definitions/positiveDuration" },
         "prometheusMaxInflight": { "type": "integer", "minimum": 1, "maximum": 100 },
         "queryShardMaxSamples": { "type": "integer", "minimum": 1000 },

@@ -55,6 +55,9 @@ spec:
                    instead falls through to the binary's own default, which
                    hack/docscheck pins to the values.yaml default of every
                    value rendered this way. */}}
+            {{- with .Values.controller.resizeDeferredTimeout }}
+            - --resize-deferred-timeout={{ . }}
+            {{- end }}
             {{- with .Values.controller.prometheusMaxInflight }}
             - --prometheus-max-inflight={{ . }}
             {{- end }}

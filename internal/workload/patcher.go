@@ -18,6 +18,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/utils/clock"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 )
@@ -88,9 +89,11 @@ func podContainers(pod *corev1.Pod) []corev1.Container {
 type Patcher struct {
 	client  client.Client
 	inPlace bool
+	clock   clock.Clock
 
-	readyPollInterval time.Duration
-	readyTimeout      time.Duration
+	readyPollInterval     time.Duration
+	readyTimeout          time.Duration
+	resizeDeferredTimeout time.Duration
 }
 
 // Option configures a Patcher at construction time.
@@ -117,20 +120,44 @@ func WithReadyTimeout(d time.Duration) Option {
 	}
 }
 
+// WithResizeDeferredTimeout sets how long the kubelet may defer a request
+// increase before the pod is evicted as if the resize were Infeasible.
+func WithResizeDeferredTimeout(d time.Duration) Option {
+	return func(p *Patcher) {
+		if d > 0 {
+			p.resizeDeferredTimeout = d
+		}
+	}
+}
+
+// WithClock sets the clock every wait and every age is measured on: the wait
+// for a replacement, how long a pod has been unschedulable, how long a resize
+// has been deferred.
+func WithClock(c clock.Clock) Option {
+	return func(p *Patcher) {
+		if c != nil {
+			p.clock = c
+		}
+	}
+}
+
 // The 5m timeout covers node provisioning plus image pull on a fresh node,
 // so a normal scale-up does not read as a failed replacement.
 const (
-	defaultReadyPollInterval = 2 * time.Second
-	defaultReadyTimeout      = 5 * time.Minute
+	defaultReadyPollInterval     = 2 * time.Second
+	defaultReadyTimeout          = 5 * time.Minute
+	defaultResizeDeferredTimeout = 5 * time.Minute
 )
 
 // New returns a Patcher; inPlace enables the pods/resize path.
 func New(c client.Client, inPlace bool, opts ...Option) *Patcher {
 	p := &Patcher{
-		client:            c,
-		inPlace:           inPlace,
-		readyPollInterval: defaultReadyPollInterval,
-		readyTimeout:      defaultReadyTimeout,
+		client:                c,
+		inPlace:               inPlace,
+		clock:                 clock.RealClock{},
+		readyPollInterval:     defaultReadyPollInterval,
+		readyTimeout:          defaultReadyTimeout,
+		resizeDeferredTimeout: defaultResizeDeferredTimeout,
 	}
 	for _, opt := range opts {
 		opt(p)
@@ -205,7 +232,7 @@ func (p *Patcher) resizeInPlaceOnly(ctx context.Context, pods []*corev1.Pod, rec
 		}
 		plan := planFor(pod, recs, s.Tolerance)
 		observeSuppressed(recs, plan.recs, c.res.countSuppressed)
-		written, err := p.resizePodInPlaceNoEvict(ctx, pod, plan.recs)
+		written, err := p.resizePodInPlaceNoEvict(ctx, pod, plan)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("pod %s: %w", pod.Name, err))
 		}
@@ -221,37 +248,20 @@ func (p *Patcher) resizeInPlaceOnly(ctx context.Context, pods []*corev1.Pod, rec
 // unapplyStrategy decides what happens when an in-place resize cannot be
 // applied. Both hooks return (evicted, err).
 type unapplyStrategy struct {
-	unappliedLog    string
-	onUnsatisfiable func(ctx context.Context, pod *corev1.Pod, verdict string) (bool, error)
-	onUnapplied     func(ctx context.Context, pod *corev1.Pod) (bool, error)
-}
-
-// resizePendingReason returns the kubelet's verdict on a staged resize
-// (Infeasible, Deferred, Error, ...) or "" when none is pending. A pending
-// verdict wins over an in-progress error since it refers to the latest spec.
-func resizePendingReason(pod *corev1.Pod) string {
-	errored := false
-	for _, c := range pod.Status.Conditions {
-		if c.Type == corev1.PodResizePending && c.Status == corev1.ConditionTrue {
-			return c.Reason
-		}
-		if c.Type == corev1.PodResizeInProgress && c.Status == corev1.ConditionTrue && c.Reason == corev1.PodReasonError {
-			errored = true
-		}
-	}
-	if errored {
-		return corev1.PodReasonError
-	}
-	return ""
+	unappliedLog string
+	// onGivenUp is called with why a staged resize of a request is no longer
+	// left to the kubelet.
+	onGivenUp   func(ctx context.Context, pod *corev1.Pod, why string) (bool, error)
+	onUnapplied func(ctx context.Context, pod *corev1.Pod) (bool, error)
 }
 
 // resizePodInPlaceNoEvict mirrors patchPodInPlace but never evicts, for
 // in-place-only kinds and for a change to limits alone: a pod it cannot
 // resize keeps its resources until it is replaced.
-func (p *Patcher) resizePodInPlaceNoEvict(ctx context.Context, pod *corev1.Pod, recs map[string]ContainerRecommendation) ([]string, error) {
-	written, _, err := p.resizePodInPlaceWith(ctx, pod, recs, unapplyStrategy{
+func (p *Patcher) resizePodInPlaceNoEvict(ctx context.Context, pod *corev1.Pod, plan podPlan) ([]string, error) {
+	written, _, err := p.resizePodInPlaceWith(ctx, pod, plan, unapplyStrategy{
 		unappliedLog: "in-place resize not applied, the pod keeps its resources until it is replaced",
-		onUnsatisfiable: func(context.Context, *corev1.Pod, string) (bool, error) {
+		onGivenUp: func(context.Context, *corev1.Pod, string) (bool, error) {
 			return false, nil
 		},
 		onUnapplied: func(context.Context, *corev1.Pod) (bool, error) {
@@ -268,27 +278,26 @@ func (p *Patcher) resizePodInPlaceNoEvict(ctx context.Context, pod *corev1.Pod, 
 // The kubelet's verdict is only consulted when the spec already carries the
 // target: a verdict refers to the staged resize, so a changed recommendation
 // is submitted and re-evaluated.
-func (p *Patcher) resizePodInPlaceWith(ctx context.Context, pod *corev1.Pod, recs map[string]ContainerRecommendation, strat unapplyStrategy) (written []string, evicted bool, err error) {
+func (p *Patcher) resizePodInPlaceWith(ctx context.Context, pod *corev1.Pod, plan podPlan, strat unapplyStrategy) (written []string, evicted bool, err error) {
 	logger := log.FromContext(ctx).WithValues("pod", pod.Name, "namespace", pod.Namespace)
 
 	base := pod.DeepCopy()
-	r := resized(logger, pod, recs)
+	r := resized(logger, pod, plan.recs)
 	if len(r.regular) == 0 && len(r.sidecars) == 0 {
-		switch verdict := resizePendingReason(pod); verdict {
-		case corev1.PodReasonInfeasible, corev1.PodReasonError:
-			logger.Info("staged in-place resize cannot complete", "verdict", verdict)
-			evicted, err = strat.onUnsatisfiable(ctx, pod, verdict)
+		staged := plan.staged
+		switch why := staged.givenUp(p.clock.Now(), p.resizeDeferredTimeout); {
+		case why != "":
+			logger.Info("staged in-place resize of a request is not left to the kubelet", "reason", why)
+			evicted, err = strat.onGivenUp(ctx, pod, why)
 			return nil, evicted, err
-		case corev1.PodReasonDeferred:
-			logger.Info("in-place resize deferred by kubelet, will apply when conditions allow")
-			return nil, false, nil
-		case "":
-			logger.V(1).Info("pod already at target resources, no in-place patch needed")
-			return nil, false, nil
+		case staged.unenacted():
+			logger.Info("staged in-place resize of a request not enacted, left to the kubelet", "verdict", staged.verdict)
+		case staged.verdict != "":
+			logger.Info("the staged resize changes limits alone, left to the kubelet or the pod's replacement", "verdict", staged.verdict)
 		default:
-			logger.Info("unrecognized resize verdict, leaving pod to the kubelet", "verdict", verdict)
-			return nil, false, nil
+			logger.V(1).Info("pod already at target resources, no in-place patch needed")
 		}
+		return nil, false, nil
 	}
 
 	// Sidecars are resized in a separate /resize call: they need extra feature
@@ -361,13 +370,13 @@ func (p *Patcher) recycle(ctx context.Context, rule applyRule, m Member, pods []
 		)
 		switch inPlace := p.inPlace && pod.Status.Phase == corev1.PodRunning; {
 		case inPlace && plan.change == limitChange:
-			written, err = p.resizePodInPlaceNoEvict(ctx, pod, plan.recs)
+			written, err = p.resizePodInPlaceNoEvict(ctx, pod, plan)
 		case inPlace:
-			written, evicted, err = p.patchPodInPlace(ctx, pod, plan.recs, gate)
-		// A pod that is not Running cannot be resized in place, so a stale one
-		// is evicted in both modes: one stuck Pending on an oversized request
-		// is exactly what the webhook should re-inject.
-		case plan.stale():
+			written, evicted, err = p.patchPodInPlace(ctx, pod, plan, gate)
+		// A pod that is not Running cannot be resized in place, so one whose
+		// spec differs is evicted in both modes: one stuck Pending on an
+		// oversized request is exactly what the webhook should re-inject.
+		case plan.change == requestChange:
 			evicted, err = p.submitEviction(ctx, pod, "stale resources", gate)
 		case plan.change == limitChange:
 			logger.V(1).Info("only limits differ, left to the pod's replacement", "pod", pod.Name)
@@ -409,41 +418,19 @@ func (p *Patcher) recycle(ctx context.Context, rule applyRule, m Member, pods []
 }
 
 // patchPodInPlace resizes a pod whose requests change in place, falling back
-// to eviction when the resize is rejected as Invalid, or when the kubelet
-// reports a staged resize of a request Infeasible or Error. It returns what
+// to eviction when the resize is rejected as Invalid, or when a staged resize
+// of a request is no longer left to the kubelet. It returns what
 // resizePodInPlaceWith does.
-func (p *Patcher) patchPodInPlace(ctx context.Context, pod *corev1.Pod, recs map[string]ContainerRecommendation, gate evictionGate) ([]string, bool, error) {
-	return p.resizePodInPlaceWith(ctx, pod, recs, unapplyStrategy{
+func (p *Patcher) patchPodInPlace(ctx context.Context, pod *corev1.Pod, plan podPlan, gate evictionGate) ([]string, bool, error) {
+	return p.resizePodInPlaceWith(ctx, pod, plan, unapplyStrategy{
 		unappliedLog: "falling back to eviction",
-		// The spec already matches the recommendation: only the resources
-		// the kubelet failed to enact tell whether a request is at stake.
-		onUnsatisfiable: func(ctx context.Context, pod *corev1.Pod, verdict string) (bool, error) {
-			if !stagedRequests(pod) {
-				log.FromContext(ctx).Info("the staged resize changes limits alone, left to the pod's replacement",
-					"pod", pod.Name, "namespace", pod.Namespace, "verdict", verdict)
-				return false, nil
-			}
-			return p.submitEviction(ctx, pod, "in-place resize verdict "+verdict, gate)
+		onGivenUp: func(ctx context.Context, pod *corev1.Pod, why string) (bool, error) {
+			return p.submitEviction(ctx, pod, why, gate)
 		},
 		onUnapplied: func(ctx context.Context, pod *corev1.Pod) (bool, error) {
 			return p.submitEviction(ctx, pod, "stale resources", gate)
 		},
 	})
-}
-
-// stagedRequests reports whether the resize staged on pod changes a request:
-// the kubelet reports, for a regular or sidecar container, requests other
-// than its spec's, or none at all, which may hide one.
-func stagedRequests(pod *corev1.Pod) bool {
-	enacted := enactedResources(pod)
-	staged := func(c corev1.Container) bool {
-		r, ok := enacted[c.Name]
-		return !ok || !requestsEqual(c.Resources, r)
-	}
-	return slices.ContainsFunc(pod.Spec.Containers, staged) ||
-		slices.ContainsFunc(pod.Spec.InitContainers, func(c corev1.Container) bool {
-			return isRestartableInitContainer(c) && staged(c)
-		})
 }
 
 // resizeAnswer is how the apiserver answered a submitted resize.
@@ -609,7 +596,7 @@ func (p *Patcher) evictionGateFor(ctx context.Context, m Member, pods []*corev1.
 	// just found no node: that withholds the evictions without failing.
 	var waited time.Duration
 	if unschedulable != nil {
-		waited = time.Since(since)
+		waited = p.clock.Since(since)
 		if waited >= p.readyTimeout {
 			gate.halted = fmt.Errorf("%w: %s, for %s", errUnschedulable, unschedulable.Name, waited.Round(time.Second))
 			return gate
@@ -679,7 +666,7 @@ func (p *Patcher) desiredPods(ctx context.Context, m Member) (int, error) {
 func (p *Patcher) waitForReplacement(ctx context.Context, rule applyRule, m Member, evicted *corev1.Pod, liveBefore int) (int, error) {
 	logger := log.FromContext(ctx).WithValues("namespace", evicted.Namespace, "evictedName", evicted.Name, "evictedUID", evicted.UID)
 
-	deadline := time.Now().Add(p.readyTimeout)
+	deadline := p.clock.Now().Add(p.readyTimeout)
 	for {
 		pods, err := rule.podsOf(ctx, p.client, m)
 		if err != nil {
@@ -719,7 +706,7 @@ func (p *Patcher) waitForReplacement(ctx context.Context, rule applyRule, m Memb
 			return live, nil
 		}
 
-		if time.Now().After(deadline) {
+		if p.clock.Now().After(deadline) {
 			cause := errReplacementNotReady
 			switch {
 			case !evictedGone:
@@ -734,7 +721,7 @@ func (p *Patcher) waitForReplacement(ctx context.Context, rule applyRule, m Memb
 		select {
 		case <-ctx.Done():
 			return 0, ctx.Err()
-		case <-time.After(p.readyPollInterval):
+		case <-p.clock.After(p.readyPollInterval):
 		}
 	}
 }

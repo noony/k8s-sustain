@@ -55,13 +55,18 @@ type PolicyReconciler struct {
 	// live OOM kills included when it is decorated by recommender.WithLiveOOMs.
 	Inputs recommender.InputsFetcher
 	// Clock dates a pass: its snapshot, the instant its recommendations are
-	// computed and its inputs fetched as of, and its records. Required.
-	Clock clock.PassiveClock
+	// computed and its inputs fetched as of, and its records. The patcher's
+	// waits and ages run on it too. Required.
+	Clock clock.Clock
 
 	// RecycleReplacementTimeout caps how long the patcher waits for a replacement
 	// pod to become Ready; it must cover node-autoscaling latency. Zero uses the
 	// patcher default.
 	RecycleReplacementTimeout time.Duration
+
+	// ResizeDeferredTimeout is how long the kubelet may defer a request
+	// increase before the pod is evicted. Zero uses the patcher default.
+	ResizeDeferredTimeout time.Duration
 
 	// RecommendationRetention is how long a Departed or Conflicted identity's
 	// Recommendation is served and its WorkloadRecommendation kept, past its
@@ -101,11 +106,10 @@ func (r *PolicyReconciler) ObserveOOM(ctx context.Context, policy string, id pro
 
 // SetupWithManager registers the PolicyReconciler with the given manager.
 func (r *PolicyReconciler) SetupWithManager(mgr ctrl.Manager) error {
-	var patcherOpts []workload.Option
-	if r.RecycleReplacementTimeout > 0 {
-		patcherOpts = append(patcherOpts, workload.WithReadyTimeout(r.RecycleReplacementTimeout))
-	}
-	r.patcher = workload.New(r.Client, r.InPlaceUpdates, patcherOpts...)
+	r.patcher = workload.New(r.Client, r.InPlaceUpdates,
+		workload.WithClock(r.Clock),
+		workload.WithReadyTimeout(r.RecycleReplacementTimeout),
+		workload.WithResizeDeferredTimeout(r.ResizeDeferredTimeout))
 	r.recorder = mgr.GetEventRecorder("k8s-sustain")
 	r.ledger = ledger.New(clock.RealClock{})
 	r.applyTuningDefaults()
