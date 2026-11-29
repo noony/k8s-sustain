@@ -238,11 +238,13 @@ Per-container memory limits with workload labels. Same rationale as the CPU limi
 sum(
   k8s_sustain_workload_template_cpu_cores
   - on(namespace, owner_kind, owner_name, container, policy)
-  k8s_sustain_recommended_cpu_cores
+  k8s_sustain_recommended_cpu_cores{node_size=""}
 )
 ```
 
 Cluster-total CPU savings: sum of `template_request - recommendation`. Uses `k8s_sustain_workload_template_cpu_cores` (the original pod-template request, stable across webhook injection) so savings reflect the gap from the user's original spec, not the injected pod's already-rightsized value.
+
+The rule reads the Recommendation over all nodes alone (`node_size=""`): a DaemonSet's recommended gauge has one more series per node size it holds a variant for, which the rule leaves out, so a DaemonSet counts once, with the value its pods get on a node whose size has no variant.
 
 Both gauges exist only for the live members of the identities a Policy governs, under that Policy, so the savings rules count each member once: a member that is deleted, opts out or becomes part of a Conflicted identity drops out at its Policy's next reconcile, and one that moves to another Policy counts under the new one only, once both have reconciled (see [Series lifecycle](metrics.md#series-lifecycle)).
 
@@ -252,7 +254,7 @@ Both gauges exist only for the live members of the identities a Policy governs, 
 sum(
   k8s_sustain_workload_template_memory_bytes
   - on(namespace, owner_kind, owner_name, container, policy)
-  k8s_sustain_recommended_memory_bytes
+  k8s_sustain_recommended_memory_bytes{node_size=""}
 )
 ```
 
@@ -284,7 +286,7 @@ Ratio of saved memory to total templated memory.
 sum by (policy) (
   k8s_sustain_workload_template_cpu_cores
   - on(namespace, owner_kind, owner_name, container, policy)
-  k8s_sustain_recommended_cpu_cores
+  k8s_sustain_recommended_cpu_cores{node_size=""}
 )
 ```
 
@@ -296,7 +298,7 @@ Per-policy CPU savings: the members of the identities the policy governs. Carrie
 sum by (policy) (
   k8s_sustain_workload_template_memory_bytes
   - on(namespace, owner_kind, owner_name, container, policy)
-  k8s_sustain_recommended_memory_bytes
+  k8s_sustain_recommended_memory_bytes{node_size=""}
 )
 ```
 

@@ -19,13 +19,13 @@ var (
 
 	recommendedCPUCores = prometheus.NewGaugeVec(prometheus.GaugeOpts{
 		Name: "k8s_sustain_recommended_cpu_cores",
-		Help: "Current CPU recommendation in cores for a workload's container, by policy.",
-	}, []string{"namespace", "owner_kind", "owner_name", "container", "container_kind", "policy"})
+		Help: "Current CPU recommendation in cores for a workload's container, by policy. node_size is empty for the value over all nodes, and names the node size a DaemonSet's pods get this value on otherwise.",
+	}, []string{"namespace", "owner_kind", "owner_name", "container", "container_kind", "policy", "node_size"})
 
 	recommendedMemoryBytes = prometheus.NewGaugeVec(prometheus.GaugeOpts{
 		Name: "k8s_sustain_recommended_memory_bytes",
-		Help: "Current memory recommendation in bytes for a workload's container, by policy.",
-	}, []string{"namespace", "owner_kind", "owner_name", "container", "container_kind", "policy"})
+		Help: "Current memory recommendation in bytes for a workload's container, by policy. node_size is empty for the value over all nodes, and names the node size a DaemonSet's pods get this value on otherwise.",
+	}, []string{"namespace", "owner_kind", "owner_name", "container", "container_kind", "policy", "node_size"})
 
 	templateCPUCores = prometheus.NewGaugeVec(prometheus.GaugeOpts{
 		Name: "k8s_sustain_workload_template_cpu_cores",

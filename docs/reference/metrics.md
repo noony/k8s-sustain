@@ -29,14 +29,16 @@ Except for the four recommendation gauges below, `namespace`, `owner_kind` and `
 
 | Name | Type | Labels |
 |------|------|--------|
-| `k8s_sustain_recommended_cpu_cores`        | gauge | `namespace`, `owner_kind`, `owner_name`, `container`, `container_kind`, `policy` |
-| `k8s_sustain_recommended_memory_bytes`     | gauge | `namespace`, `owner_kind`, `owner_name`, `container`, `container_kind`, `policy` |
+| `k8s_sustain_recommended_cpu_cores`        | gauge | `namespace`, `owner_kind`, `owner_name`, `container`, `container_kind`, `policy`, `node_size` |
+| `k8s_sustain_recommended_memory_bytes`     | gauge | `namespace`, `owner_kind`, `owner_name`, `container`, `container_kind`, `policy`, `node_size` |
 | `k8s_sustain_workload_template_cpu_cores`  | gauge | `namespace`, `owner_kind`, `owner_name`, `container`, `container_kind`, `policy` |
 | `k8s_sustain_workload_template_memory_bytes` | gauge | `namespace`, `owner_kind`, `owner_name`, `container`, `container_kind`, `policy` |
 
 `container_kind` is `regular` or `init`, identifying whether the container originated as a regular pod container or an init container (including restartable sidecars). Use it to slice dashboards by container kind.
 
 These four gauges are emitted per member object: `owner_kind` and `owner_name` are the real object's kind and name, even inside an owner-name group. Every live member of an identity the policy governs has them, for each container its Recommendation names: the one the policy computed this reconcile or, when it computed none (the fetch failed, Prometheus had no data, every member was in retry backoff), the one its `WorkloadRecommendation` kept from the policy's last computation, so a Prometheus outage does not drop the savings. A Recommendation another policy computed is never published under this one.
+
+`node_size` is empty on the Recommendation over all nodes, which is the only series of every kind but a DaemonSet. A [DaemonSet sized per node size](../concepts/recommendation-pipeline.md#variants) has that series and, beside it, one per node size it holds a trusted variant for (`node_size="8c-31Gi"`): what its pods get on nodes of that size. A size that is not trusted yet has no series of its own, since its pods get the value over all nodes, and a variant that is removed takes its series with it at the policy's next reconcile. Prometheus stores an empty label as no label, so select the value over all nodes with `{node_size=""}`: without it, a `sum` over the gauge counts a DaemonSet once per series, and a one-to-one join on the container finds several series per container. The savings rules shipped with the chart select it.
 
 `k8s_sustain_workload_template_cpu_cores` and `k8s_sustain_workload_template_memory_bytes` record the CPU/memory request from the workload's pod-template spec (the pre-injection value). Stable across webhook injection so savings rules can compare against the template.
 

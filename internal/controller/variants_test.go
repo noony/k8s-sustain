@@ -16,6 +16,7 @@ import (
 	"k8s.io/utils/ptr"
 
 	sustainv1alpha1 "github.com/noony/k8s-sustain/api/v1alpha1"
+	"github.com/noony/k8s-sustain/internal/ledger"
 	promclient "github.com/noony/k8s-sustain/internal/prometheus"
 	"github.com/noony/k8s-sustain/internal/recommender"
 	"github.com/noony/k8s-sustain/internal/recommender/recommendertest"
@@ -350,5 +351,86 @@ func TestReconcile_OnASingleNodeSizeEveryPodRunsTheAllNodesRecommendation(t *tes
 	}
 	if stale := gaugeOf(t, "k8s_sustain_workload_stale_pods", ns, "DaemonSet", "agent"); stale != 0 {
 		t.Errorf("stale pods = %v, want none", stale)
+	}
+}
+
+// recommendedCPUBySize is the recommended CPU series of member kind/name in
+// ns, by their node_size.
+func recommendedCPUBySize(t *testing.T, ns, kind, name string) map[string]float64 {
+	t.Helper()
+	out := map[string]float64{}
+	for _, m := range seriesForWorkload(t, "k8s_sustain_recommended_cpu_cores", ns, kind, name) {
+		for _, l := range m.Label {
+			if l.GetName() == "node_size" {
+				out[l.GetValue()] = m.GetGauge().GetValue()
+			}
+		}
+	}
+	return out
+}
+
+// The recommended-value gauges of a DaemonSet carry its Recommendation over
+// all nodes under an empty node_size and, beside it, one series per node size
+// it is trusted on. A size not trusted yet has none, and a variant that goes
+// takes its series with it. Every other kind has the empty node_size alone.
+func TestSeries_ADaemonSetsRecommendedGaugesCarryOneSeriesPerTrustedNodeSize(t *testing.T) {
+	const ns = "series-node-size"
+	agent, web := identityOf(ns, "DaemonSet", "agent"), identityOf(ns, "Deployment", "web")
+	inputs := recommendertest.NewStaticInputs().
+		Set(agent, podUsage(2, 800<<20)...).
+		SetForSize(agent, smallNodes, podUsage(0.2, 100<<20)...).
+		SetForSize(agent, largeNodes, podUsage(2, 800<<20)...).
+		Set(web, podUsage(0.5, 100<<20)...)
+	onCreate := sustainv1alpha1.UpdateModeOnCreate
+	policy := policyManaging("p", sustainv1alpha1.UpdateTypes{DaemonSet: &onCreate, Deployment: &onCreate})
+	r := reconcilerWithInputs(t, inputs, true, policy, establishedDaemonSet(ns, "agent", "p"), establishedDeployment(ns, "web", "p"))
+	clk := clocktesting.NewFakeClock(time.Now())
+	r.Clock = clk
+	r.ledger = ledger.New(clk)
+	r.Capacity = recommendertest.StaticCapacity{Nodes: []corev1.Node{readyNode("small", "8", "32Gi"), readyNode("large", "64", "256Gi")}}
+
+	reconcileOnce(t, r, "p")
+
+	if got := recommendedCPUBySize(t, ns, "DaemonSet", "agent"); !maps.Equal(got, map[string]float64{"": 2}) {
+		t.Fatalf("recommended cpu by node size = %v, want the 2 cores over all nodes alone while no size is trusted", got)
+	}
+
+	clk.Step(recommender.MinWorkloadAge + time.Minute)
+	reconcileOnce(t, r, "p")
+
+	if got := recommendedCPUBySize(t, ns, "DaemonSet", "agent"); !maps.Equal(got, map[string]float64{"": 2, smallNodes: 0.2, largeNodes: 2}) {
+		t.Errorf("recommended cpu by node size = %v, want 2 cores over all nodes, 200m on small nodes and 2 on large ones", got)
+	}
+	if got := gaugeValue(t, "k8s_sustain_recommended_memory_bytes", map[string]string{
+		"namespace": ns, "owner_kind": "DaemonSet", "owner_name": "agent", "container": "app", "container_kind": "regular", "policy": "p", "node_size": smallNodes,
+	}); got != 100<<20 {
+		t.Errorf("recommended memory on small nodes = %v, want 100Mi", got)
+	}
+	if got := recommendedCPUBySize(t, ns, "Deployment", "web"); !maps.Equal(got, map[string]float64{"": 0.5}) {
+		t.Errorf("a Deployment's recommended cpu by node size = %v, want its one value under an empty node_size", got)
+	}
+
+	inputs.Fail(agent, errors.New("prometheus down"))
+	clk.Step(time.Minute)
+	reconcileOnce(t, r, "p")
+
+	if got := recommendedCPUBySize(t, ns, "DaemonSet", "agent"); !maps.Equal(got, map[string]float64{"": 2, smallNodes: 0.2, largeNodes: 2}) {
+		t.Errorf("recommended cpu by node size = %v after a pass that could not compute, want what the WorkloadRecommendation still holds", got)
+	}
+
+	var stored sustainv1alpha1.Policy
+	if err := r.Get(t.Context(), types.NamespacedName{Name: "p"}, &stored); err != nil {
+		t.Fatalf("get policy: %v", err)
+	}
+	stored.Spec.RightSizing.DaemonSetSizing = sustainv1alpha1.DaemonSetSizingAllNodes
+	if err := r.Update(t.Context(), &stored); err != nil {
+		t.Fatalf("update policy: %v", err)
+	}
+	inputs.Set(agent, podUsage(2, 800<<20)...)
+	clk.Step(ledger.MaxRetryDelay)
+	reconcileOnce(t, r, "p")
+
+	if got := recommendedCPUBySize(t, ns, "DaemonSet", "agent"); !maps.Equal(got, map[string]float64{"": 2}) {
+		t.Errorf("recommended cpu by node size = %v under AllNodes, want the removed variants' series gone", got)
 	}
 }

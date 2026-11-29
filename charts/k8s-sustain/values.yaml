@@ -975,7 +975,7 @@ prometheusRule:
             sum(
               k8s_sustain_workload_template_cpu_cores
               - on(namespace, owner_kind, owner_name, container, policy)
-              k8s_sustain_recommended_cpu_cores
+              k8s_sustain_recommended_cpu_cores{node_size=""}
             )
 
         - record: k8s_sustain:cluster_memory_savings_bytes
@@ -983,7 +983,7 @@ prometheusRule:
             sum(
               k8s_sustain_workload_template_memory_bytes
               - on(namespace, owner_kind, owner_name, container, policy)
-              k8s_sustain_recommended_memory_bytes
+              k8s_sustain_recommended_memory_bytes{node_size=""}
             )
 
         - record: k8s_sustain:cluster_cpu_savings_ratio
@@ -1006,7 +1006,7 @@ prometheusRule:
             sum by (policy) (
               k8s_sustain_workload_template_cpu_cores
               - on(namespace, owner_kind, owner_name, container, policy)
-              k8s_sustain_recommended_cpu_cores
+              k8s_sustain_recommended_cpu_cores{node_size=""}
             )
 
         - record: k8s_sustain:policy_memory_savings_bytes
@@ -1016,7 +1016,7 @@ prometheusRule:
             sum by (policy) (
               k8s_sustain_workload_template_memory_bytes
               - on(namespace, owner_kind, owner_name, container, policy)
-              k8s_sustain_recommended_memory_bytes
+              k8s_sustain_recommended_memory_bytes{node_size=""}
             )
 
     - name: k8s_sustain.headroom
