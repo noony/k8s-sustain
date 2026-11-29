@@ -245,7 +245,8 @@ func agentPodOn(ns, name, node, cpu string) *corev1.Pod {
 
 // A pass applies to each pod of a DaemonSet what it stored for the pod's node
 // size, which is what the webhook serves a replacement: the Recommendation
-// over all nodes while a size is not trusted, then that size's variant. A
+// over all nodes while a size is not trusted, which the age that trusts a
+// workload does not make it, then that size's variant. A
 // variant a later pass computes nothing for, and keeps, is still what its
 // pods are held to: read from the pass's verdict instead, they would be
 // resized back to the value over all nodes and away from what the webhook
@@ -271,6 +272,13 @@ func TestReconcile_AppliesToEachDaemonSetPodWhatItStoredForItsNodeSize(t *testin
 	}
 
 	clk.Step(recommender.MinWorkloadAge + time.Minute)
+	reconcileOnce(t, r, "p")
+
+	if onSmall, onLarge := podCPU(t, r, ns, "agent-small"), podCPU(t, r, ns, "agent-large"); onSmall != "2" || onLarge != "2" {
+		t.Fatalf("pods request %s on the small node and %s on the large one, want them left on the 2 cores over all nodes: a size waits longer than a workload", onSmall, onLarge)
+	}
+
+	clk.Step(recommender.VariantTrustAge - recommender.MinWorkloadAge)
 	reconcileOnce(t, r, "p")
 
 	if onSmall, onLarge := podCPU(t, r, ns, "agent-small"), podCPU(t, r, ns, "agent-large"); onSmall != "200m" || onLarge != "2" {

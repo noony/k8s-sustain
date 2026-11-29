@@ -535,7 +535,7 @@ func TestADaemonSetOnTwoNodeSizesIsServedWhatTheControllerStores(t *testing.T) {
 		SetForSize(agentKey, smallNodes, usage(0.2, 100<<20)...).
 		SetForSize(agentKey, largeNodes, usage(2, 800<<20)...)
 	nodes := recommendertest.StaticCapacity{Nodes: nodeList}
-	clock := clocktesting.NewFakeClock(now.Add(-recommender.MinWorkloadAge - time.Minute))
+	clock := clocktesting.NewFakeClock(now.Add(-recommender.VariantTrustAge))
 
 	r := controller.ReconcilerForTest(c, inputs)
 	r.Clock, r.Capacity = clock, nodes
