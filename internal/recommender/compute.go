@@ -13,12 +13,12 @@ import (
 	"github.com/noony/k8s-sustain/internal/workload"
 )
 
-// MinWorkloadAge gates the first recommendation on a workload's age. The CPU
-// rate rule needs a few minutes after container start to stabilize;
-// recommending before that produces near-zero percentile values that get
-// floored to the hard minimum and trigger an immediate recycle on the next
-// reconcile. 10 minutes leaves headroom past the longest fallback window
-// (5m) used by k8s_sustain:container_cpu_usage:rate1m.
+// MinWorkloadAge gates the first recommendation on a workload's age. A
+// percentile over a workload's first minutes rests on a handful of one-minute
+// points, the first of which can read low, taken while its containers start:
+// recommending from them triggers a recycle on the next reconcile for a
+// number that does not describe the workload yet. 10 minutes leaves headroom
+// past the longest window (5m) read by k8s_sustain:container_cpu_usage:rate1m.
 //
 // A signal can excuse an identity's age: a recent OOM kill does, so a
 // crash-looping workload still receives a memory recommendation anchored on

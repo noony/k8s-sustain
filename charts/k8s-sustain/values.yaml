@@ -846,31 +846,67 @@ prometheusRule:
     - name: k8s_sustain.cpu_rates
       interval: 1m
       rules:
-        # Per-container CPU usage rate.
-        # Primary rate uses a 1m window so percentile-based rightsizing
-        # captures sub-5m bursts that a longer window would smooth away.
-        # Falls back to a 5m window for short-running pods (CronJobs, Jobs)
-        # whose lifetime is too brief to accumulate ≥2 samples in 1m.
+        # Per-container CPU usage rate over one minute, so percentile-based
+        # rightsizing sees the sub-5m bursts a longer window would smooth away.
+        # It is the counter's increase between the last sample at this
+        # evaluation and the last sample at the previous one, divided by the
+        # time between those two samples' own timestamps. cAdvisor stamps its
+        # samples itself (10s to 45s apart at the bundled 20s scrape), so they
+        # never fall on the evaluation's clock, and dividing by any other
+        # time span misreads the rate: rate() over a [1m:10s] subquery reads
+        # a constant load from a third to one and a half times its rate,
+        # inflating every high percentile, and rate() over [1m], which
+        # extrapolates at most half a sample gap past its window's samples,
+        # reads a tenth low on average.
+        # Consecutive evaluations share a sample, so every increase is
+        # counted exactly once: the offset must stay the group's interval.
+        # `>= 0` drops what is not a rate: the negative difference across a
+        # container restart, and the 0/0 (NaN) of a container with no sample
+        # since the previous evaluation, ended or not scraped. Nothing is
+        # recorded for it then: the evaluation after its next sample covers
+        # the whole gap.
+        # `unless resets()` drops the difference across a restart `>= 0`
+        # cannot see, when the new instance's counter has already passed the
+        # old one's. Its 2m reach back to the sample the offset reads.
+        # rate() over [1m] stands in where new samples have no difference to
+        # give: a container's first minute, the two minutes after a restart,
+        # and the whole life of a container gone within a minute, which the
+        # 5m rate alone would read about five times too low. It counts
+        # restarts and is never above the counter's rate between the samples
+        # it holds.
+        # The 5m rate is left the minute that holds a single sample and no
+        # difference. It is kept to containers with a sample in the last
+        # minute, or it would go on recording a decaying rate for 4m after a
+        # container's last sample, usage the differences have already counted.
         # node!="" drops cAdvisor series that briefly lose the node label
         # during scrape transitions.
         - record: k8s_sustain:container_cpu_usage:rate1m
           expr: |
             max by (namespace, pod, container) (
-              rate(container_cpu_usage_seconds_total{
-                container!="",
-                container!="POD",
-                image!="",
-                node!=""
-              }[1m:10s])
+              (
+                (
+                  container_cpu_usage_seconds_total{container!="", container!="POD", image!="", node!=""}
+                  - container_cpu_usage_seconds_total{container!="", container!="POD", image!="", node!=""} offset 1m
+                )
+                /
+                (
+                  timestamp(container_cpu_usage_seconds_total{container!="", container!="POD", image!="", node!=""})
+                  - timestamp(container_cpu_usage_seconds_total{container!="", container!="POD", image!="", node!=""} offset 1m)
+                )
+                >= 0
+              )
+              unless
+              resets(container_cpu_usage_seconds_total{container!="", container!="POD", image!="", node!=""}[2m]) > 0
             )
             or
             max by (namespace, pod, container) (
-              rate(container_cpu_usage_seconds_total{
-                container!="",
-                container!="POD",
-                image!="",
-                node!=""
-              }[5m])
+              rate(container_cpu_usage_seconds_total{container!="", container!="POD", image!="", node!=""}[1m])
+            )
+            or
+            max by (namespace, pod, container) (
+              rate(container_cpu_usage_seconds_total{container!="", container!="POD", image!="", node!=""}[5m])
+              and
+              count_over_time(container_cpu_usage_seconds_total{container!="", container!="POD", image!="", node!=""}[1m])
             )
         # Per-container CPU rate WITH workload labels — used by the operator.
         - record: k8s_sustain:container_cpu_usage_by_workload:rate1m

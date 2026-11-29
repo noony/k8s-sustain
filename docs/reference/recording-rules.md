@@ -100,33 +100,91 @@ Helper for rule 5: the kind of each pod's controller as `workload.ResolveControl
 
 ```promql
 max by (namespace, pod, container) (
-  rate(container_cpu_usage_seconds_total{
-    container!="",
-    container!="POD",
-    image!="",
-    node!=""
-  }[1m:10s])
+  (
+    (
+      container_cpu_usage_seconds_total{container!="", container!="POD", image!="", node!=""}
+      - container_cpu_usage_seconds_total{container!="", container!="POD", image!="", node!=""} offset 1m
+    )
+    /
+    (
+      timestamp(container_cpu_usage_seconds_total{container!="", container!="POD", image!="", node!=""})
+      - timestamp(container_cpu_usage_seconds_total{container!="", container!="POD", image!="", node!=""} offset 1m)
+    )
+    >= 0
+  )
+  unless
+  resets(container_cpu_usage_seconds_total{container!="", container!="POD", image!="", node!=""}[2m]) > 0
 )
 or
 max by (namespace, pod, container) (
-  rate(container_cpu_usage_seconds_total{
-    container!="",
-    container!="POD",
-    image!="",
-    node!=""
-  }[5m])
+  rate(container_cpu_usage_seconds_total{container!="", container!="POD", image!="", node!=""}[1m])
+)
+or
+max by (namespace, pod, container) (
+  rate(container_cpu_usage_seconds_total{container!="", container!="POD", image!="", node!=""}[5m])
+  and
+  count_over_time(container_cpu_usage_seconds_total{container!="", container!="POD", image!="", node!=""}[1m])
 )
 ```
 
-Per-container CPU usage rate, no workload labels. Primary 1m window
-(a `[1m:10s]` subquery) preserves sub-5m bursts that a longer window would smooth away (matters
-for percentile-based rightsizing). Falls back to a 5m window for
-short-running pods (CronJobs, Jobs) whose lifetime is too brief to
-accumulate ≥2 samples in 1m. `max by (namespace, pod, container)`
-deduplicates cAdvisor's occasional double-emission (cgroup v1+v2
-hierarchies, scrape transitions) so downstream `*` joins don't break
-with many-to-many. `node!=""` drops cAdvisor series that briefly lose
-the node label during scrape transitions.
+Per-container CPU usage rate over one minute, no workload labels. A
+one-minute rate preserves the sub-5m bursts a longer window would smooth
+away (matters for percentile-based rightsizing). `max by (namespace, pod,
+container)` deduplicates cAdvisor's occasional double-emission (cgroup v1+v2
+hierarchies, scrape transitions) so downstream `*` joins don't break with
+many-to-many. `node!=""` drops cAdvisor series that briefly lose the node
+label during scrape transitions.
+
+The first operand is the counter's increase between two samples, the last
+one at this evaluation and the last one at the previous evaluation a minute
+earlier, divided by the time between those two samples' own timestamps.
+cAdvisor stamps its samples itself: at the bundled 20s scrape interval they
+land 10s to 45s apart, never on the rule's evaluation clock, and the time an
+increase really spans is the only divisor that gives its rate:
+
+- `rate()` over a subquery such as `[1m:10s]` re-stamps the samples on the
+  subquery's step. A constant load then reads anywhere from a third to one
+  and a half times its rate, which inflates every high percentile taken
+  over the rule.
+- `rate()` over a range selector such as `[1m]` extrapolates at most half a
+  sample gap beyond its window's first and last sample. It never reads a
+  constant load high, but reads it low whenever the window's edge falls in
+  a long gap between two samples, about a tenth low on average. It is the
+  second operand, for the evaluations the first has no value for.
+
+Consecutive evaluations share a sample: the one an evaluation measures from
+is the one the previous evaluation measured up to. Every increase of the
+counter is counted exactly once, so a sum or an average over the rule is the
+container's usage, as a high percentile over it is the container's rate.
+This holds only while the `offset` equals the group's `interval`.
+
+A value is recorded only at an evaluation with a sample newer than the
+previous one. The first operand that has a value gives it:
+
+| The container | Recorded |
+|---|---|
+| has a new sample and one a minute earlier | The rate between the two (first operand). An idle container reads `0`. |
+| has no new sample (it ended, or a scrape was missed) | Nothing: both samples are the same one, the division is `0/0`, and `>= 0` drops the `NaN`. After a missed scrape, the next evaluation's rate covers the whole gap. A container that ended has no series from the minute after its last sample. |
+| restarted in between | `rate()` over the last minute (second operand), which counts restarts. A restart zeroes the counter, so the difference is not a rate: `>= 0` drops it when it is negative, and `unless resets(…[2m]) > 0` when the new instance's counter has already passed the old one's. The 2m reach back to the sample the `offset` reads, so the second operand decides for two minutes after a restart. |
+| has no sample a minute earlier: its first minute, or its whole life when it is gone within a minute, as a short Job's pod is | `rate()` over the last minute (second operand). It is never above the counter's rate between the samples it holds, and reads lower the less of the minute those samples cover: a container seen through two samples 15s to 30s apart reads a third to two thirds of its rate. |
+| has a single sample in the last minute and no difference to take | The 5m rate (third operand), which averages over 5m. At the bundled scrape interval this is rare. |
+
+The 5m rate is recorded only for a container with a sample in the last
+minute (`and count_over_time(…[1m])`). Without that, it would go on recording
+a decaying rate for four minutes after a container's last sample, usage the
+first operand has already counted.
+
+At a container's two ends the sum over the rule runs slightly high. Its
+first value extrapolates to the evaluation, past the sample the next value
+measures from, and its last value is the rate over a final stretch shorter
+than the minute it is recorded for. Over a container's whole life that adds
+about 20 seconds of its usage on average, a minute at most.
+
+If you bring your own Prometheus, scrape cAdvisor at an interval under one
+minute, so that every evaluation has a new sample. At a longer interval the
+evaluations between two samples record nothing, and each recorded rate is
+the average since the previous sample, which smooths bursts shorter than
+the scrape interval.
 
 ### `k8s_sustain:container_cpu_usage_by_workload:rate1m`
 

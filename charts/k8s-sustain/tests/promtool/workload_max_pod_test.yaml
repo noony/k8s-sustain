@@ -11,8 +11,6 @@ rule_files:
 evaluation_interval: 1m
 
 tests:
-  # 10s samples line up with the CPU rate's [1m:10s] subquery, so a counter
-  # rising at a constant rate reads back exactly that rate.
   - interval: 10s
     input_series:
       - series: 'kube_pod_owner{namespace="shop",pod="web-7d4-a",owner_kind="ReplicaSet",owner_name="web-7d4",owner_is_controller="true"}'
