@@ -125,8 +125,7 @@ func (r *PolicyReconciler) reconcileWorkload(
 
 	if info, ok := rec.autoscalers.Members[t.Name]; ok && info.Kind != autoscaler.KindNone {
 		r.recorder.Eventf(t.Object, nil, corev1.EventTypeNormal, "AutoscalerDetected", "AutoscalerDetected",
-			"%s %s detected targeting %s/%s (replicas %d–%d)",
-			info.Kind, info.Name, t.Kind, t.Name, info.MinReplicas, info.MaxReplicas)
+			"%s %s detected targeting %s/%s", info.Kind, info.Name, t.Kind, t.Name)
 	}
 
 	if rec.err != nil {
