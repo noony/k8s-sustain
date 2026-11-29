@@ -250,7 +250,7 @@ func TestOOMFloor_LiveKillWithinTheWindow(t *testing.T) {
 		WithMemoryUsage(promclient.ContainerValues{"app": 100 * mib, "side": 100 * mib}),
 	), oomSource{"app": liveKill("app", 10*time.Second, 200<<20)})
 
-	res := Compute(Request{containers: containers("app", "side"), inputs: in, since: now.Add(-time.Minute), now: now})
+	res := Compute(Request{containers: containers("app", "side"), inputs: in, since: now.Add(-time.Minute), minAge: MinWorkloadAge, now: now})
 
 	if res.Outcome != Recommended {
 		t.Fatalf("outcome = %v, want Recommended: a live kill bypasses the age gate", res.Outcome)
@@ -277,7 +277,7 @@ func TestOOMFloor_StaleLiveKillIsIgnored(t *testing.T) {
 		WithMemoryUsage(promclient.ContainerValues{"app": 100 * mib}),
 	), oomSource{"app": liveKill("app", LiveOOMWindow+time.Minute, 200<<20)})
 
-	res := Compute(Request{containers: containers("app"), inputs: in, since: now.Add(-time.Minute), now: now})
+	res := Compute(Request{containers: containers("app"), inputs: in, since: now.Add(-time.Minute), minAge: MinWorkloadAge, now: now})
 
 	if res.Outcome != TooYoung {
 		t.Errorf("outcome = %v, want TooYoung: a stale kill must not bypass the age gate", res.Outcome)
@@ -298,6 +298,7 @@ func TestOOMFloor_PrometheusKills(t *testing.T) {
 		containers: containers("app", "side"),
 		inputs:     NewInputs(WithOOMKills(map[string]OOM{"app": {Kills: 1, PeakBytes: 80 * mib, HasPeak: true}})),
 		since:      now.Add(-time.Minute),
+		minAge:     MinWorkloadAge,
 		now:        now,
 	})
 

@@ -468,8 +468,10 @@ spec:
                       type: string
                     since:
                       description: Since is when the DaemonSet first had data for
-                        this node size. The variant has no containers until it is
-                        as old as the minimum workload age, unless an OOM kill on
+                        this node size. The variant has no containers until the size
+                        has been seen for 4 hours, or for the longer of the Policy's
+                        CPU and memory windows when that is shorter, and never sooner
+                        than a new workload is recommended, unless an OOM kill on
                         a node of this size excuses it.
                       format: date-time
                       type: string

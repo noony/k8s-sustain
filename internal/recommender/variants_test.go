@@ -114,7 +114,14 @@ func variantOf(t *testing.T, a recommender.Assembled, size string) recommender.V
 	return recommender.Variant{}
 }
 
-var trusted = map[string]time.Time{smallSize: fitInstant.Add(-time.Hour), largeSize: fitInstant.Add(-time.Hour)}
+var trusted = map[string]time.Time{smallSize: fitInstant.Add(-recommender.VariantTrustAge), largeSize: fitInstant.Add(-recommender.VariantTrustAge)}
+
+// windows is headroom(50) with the CPU and memory windows given.
+func windows(cpu, memory string) sustainv1alpha1.RightSizingSpec {
+	spec := headroom(50)
+	spec.ResourcesConfigs.CPU.Window, spec.ResourcesConfigs.Memory.Window = cpu, memory
+	return spec
+}
 
 // A DaemonSet gets, beside its Request over all nodes, one Request per node
 // size it has inputs for, each computed from that size's inputs alone under
@@ -188,25 +195,37 @@ func TestVariants_ASingleSizeEqualsTheAllNodesRecommendation(t *testing.T) {
 
 // A size is dated by when the DaemonSet first had inputs for it: the time its
 // stored variant records, or the instant of the Request for a size it stores
-// none of. Until it is as old as the minimum workload age it is Too young,
-// whatever the DaemonSet's own age.
+// none of. It is Too young until that is 4 hours old, or as old as the longer
+// of the Policy's CPU and memory windows when that is shorter, and never
+// sooner than a workload is trusted, whatever the DaemonSet's own age.
 func TestVariants_ASizeIsTooYoungUntilItsFirstInputsAreOldEnough(t *testing.T) {
+	seen := func(ago time.Duration) map[string]time.Time {
+		return map[string]time.Time{smallSize: fitInstant.Add(-ago)}
+	}
 	cases := []struct {
 		name      string
+		spec      sustainv1alpha1.RightSizingSpec
 		stored    map[string]time.Time
 		wantSince time.Time
 		want      recommender.Outcome
 	}{
-		{"a size the DaemonSet stores no variant of", nil, fitInstant, recommender.TooYoung},
-		{"another size's variant only", map[string]time.Time{largeSize: fitInstant.Add(-time.Hour)}, fitInstant, recommender.TooYoung},
-		{"first seen 9 minutes ago", map[string]time.Time{smallSize: fitInstant.Add(-9 * time.Minute)}, fitInstant.Add(-9 * time.Minute), recommender.TooYoung},
-		{"first seen 10 minutes ago", map[string]time.Time{smallSize: fitInstant.Add(-10 * time.Minute)}, fitInstant.Add(-10 * time.Minute), recommender.Recommended},
+		{"a size the DaemonSet stores no variant of", headroom(50), nil, fitInstant, recommender.TooYoung},
+		{"another size's variant only", headroom(50), map[string]time.Time{largeSize: fitInstant.Add(-24 * time.Hour)}, fitInstant, recommender.TooYoung},
+		{"default windows, seen as long as a workload must be", headroom(50), seen(recommender.MinWorkloadAge), fitInstant.Add(-recommender.MinWorkloadAge), recommender.TooYoung},
+		{"default windows, seen a minute short of 4 hours", headroom(50), seen(4*time.Hour - time.Minute), fitInstant.Add(-4*time.Hour + time.Minute), recommender.TooYoung},
+		{"default windows, seen 4 hours", headroom(50), seen(4 * time.Hour), fitInstant.Add(-4 * time.Hour), recommender.Recommended},
+		{"windows over 4 hours, seen 4 hours", windows("6h", "12h"), seen(4 * time.Hour), fitInstant.Add(-4 * time.Hour), recommender.Recommended},
+		{"longest window 1h, seen 59 minutes", windows("30m", "1h"), seen(59 * time.Minute), fitInstant.Add(-59 * time.Minute), recommender.TooYoung},
+		{"longest window 1h, seen 1 hour", windows("1h", "30m"), seen(time.Hour), fitInstant.Add(-time.Hour), recommender.Recommended},
+		{"one window 1h, the other the default, seen 1 hour", windows("1h", ""), seen(time.Hour), fitInstant.Add(-time.Hour), recommender.TooYoung},
+		{"windows of 5m, seen 9 minutes", windows("5m", "5m"), seen(9 * time.Minute), fitInstant.Add(-9 * time.Minute), recommender.TooYoung},
+		{"windows of 5m, seen 10 minutes", windows("5m", "5m"), seen(10 * time.Minute), fitInstant.Add(-10 * time.Minute), recommender.Recommended},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			inputs := recommendertest.NewStaticInputs().Set(agentKey, usage(2, 800)...).SetForSize(agentKey, smallSize, usage(0.2, 100)...)
 
-			a := assembleAgent(t, twoSizes(), inputs, headroom(50), agent(tc.stored))
+			a := assembleAgent(t, twoSizes(), inputs, tc.spec, agent(tc.stored))
 
 			small := variantOf(t, a, smallSize)
 			if !small.Since.Equal(tc.wantSince) {
@@ -222,9 +241,52 @@ func TestVariants_ASizeIsTooYoungUntilItsFirstInputsAreOldEnough(t *testing.T) {
 	}
 }
 
+// Only a variant waits longer than a workload: an identity that is not a
+// DaemonSet, a DaemonSet sized over all nodes, and a DaemonSet's own value
+// over all nodes are all trusted at the minimum workload age, where the
+// DaemonSet's sizes, seen as long, are not.
+func TestVariants_OnlyAVariantWaitsLongerThanAWorkload(t *testing.T) {
+	aged := func(kind string, age time.Duration) *inventory.Identity {
+		id := agent(map[string]time.Time{smallSize: fitInstant.Add(-age)})
+		id.Key.OwnerKind = kind
+		id.Since = fitInstant.Add(-age)
+		return id
+	}
+	allNodes := headroom(50)
+	allNodes.DaemonSetSizing = sustainv1alpha1.DaemonSetSizingAllNodes
+	cases := []struct {
+		name string
+		spec sustainv1alpha1.RightSizingSpec
+		id   *inventory.Identity
+		want recommender.Outcome
+	}{
+		{"a StatefulSet a minute short", headroom(50), aged("StatefulSet", recommender.MinWorkloadAge-time.Minute), recommender.TooYoung},
+		{"a StatefulSet", headroom(50), aged("StatefulSet", recommender.MinWorkloadAge), recommender.Recommended},
+		{"a DaemonSet sized over all nodes", allNodes, aged("DaemonSet", recommender.MinWorkloadAge), recommender.Recommended},
+		{"a DaemonSet sized per node size", headroom(50), aged("DaemonSet", recommender.MinWorkloadAge), recommender.Recommended},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			inputs := recommendertest.NewStaticInputs().Set(tc.id.Key, usage(2, 800)...).SetForSize(tc.id.Key, smallSize, usage(0.2, 100)...)
+
+			a := assembleAgent(t, twoSizes(), inputs, tc.spec, tc.id)
+
+			if got := recommender.Compute(a.Request).Outcome; got != tc.want {
+				t.Errorf("outcome = %v, want %v", got, tc.want)
+			}
+			if a.Variants == nil {
+				return
+			}
+			if got := recommender.Compute(variantOf(t, a, smallSize).Request).Outcome; got != recommender.TooYoung {
+				t.Errorf("the size's outcome = %v, want TooYoung: seen as long as the DaemonSet, it waits longer", got)
+			}
+		})
+	}
+}
+
 // An OOM kill on the nodes of one size excuses that size's age and floors
-// that size's memory, and leaves the other sizes as their usage reads: the
-// kills of each size are its own evidence.
+// that size's memory, and leaves the other sizes, seen as long, Too young:
+// the kills of each size are its own evidence.
 func TestVariants_AnOOMKillCountsForItsOwnSize(t *testing.T) {
 	killed := recommender.WithOOMKills(map[string]recommender.OOM{"app": {Kills: 2, LimitBytes: 200 * mi}})
 	inputs := recommendertest.NewStaticInputs().
@@ -232,7 +294,9 @@ func TestVariants_AnOOMKillCountsForItsOwnSize(t *testing.T) {
 		SetForSize(agentKey, smallSize, append(usage(0.2, 100), killed)...).
 		SetForSize(agentKey, largeSize, usage(2, 800)...)
 
-	a := assembleAgent(t, twoSizes(), inputs, headroom(0), agent(nil))
+	seenAnHour := map[string]time.Time{smallSize: fitInstant.Add(-time.Hour), largeSize: fitInstant.Add(-time.Hour)}
+
+	a := assembleAgent(t, twoSizes(), inputs, headroom(0), agent(seenAnHour))
 
 	small := recommender.Compute(variantOf(t, a, smallSize).Request)
 	if small.Outcome != recommender.Recommended {

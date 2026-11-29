@@ -72,6 +72,7 @@ func Assemble(ctx context.Context, inputs InputsFetcher, autoscalers Autoscalers
 			resources:    resources,
 			coordination: spec.AutoscalerCoordination,
 			since:        id.Since,
+			minAge:       MinWorkloadAge,
 			integerCPU:   spec.KeepIntegerCPU,
 		}
 		reqs[i] = InputsRequest{Identity: id.Key, Containers: len(ContainersOf(spec, id))}

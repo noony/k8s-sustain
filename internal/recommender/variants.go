@@ -6,6 +6,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/prometheus/common/model"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
@@ -33,10 +34,37 @@ type Variant struct {
 	// Since is when the identity first had inputs for the size: what its
 	// WorkloadRecommendation stores for the variant, or the instant the
 	// Request computes as of for a size it stores none of yet. The age gate
-	// measures it, so a size is Too young for MinWorkloadAge after its first
-	// inputs unless a signal excuses it.
+	// measures it against the age the Request asks (variantMinAge), so a
+	// size is Too young for that long after its first inputs unless a signal
+	// excuses it.
 	Since   time.Time
 	Request Request
+}
+
+// VariantTrustAge is how long a DaemonSet must have had inputs for a node
+// size before that size's variant is trusted, when the Policy's window is not
+// shorter (variantMinAge). A variant, unlike a new workload, has an
+// alternative: the value over all nodes, computed on the whole window. And
+// the per-size recording rules start with no history, so a variant trusted at
+// MinWorkloadAge would first lower a DaemonSet's requests on ten minutes of
+// samples (docs/adr/0016).
+const VariantTrustAge = 4 * time.Hour
+
+// variantMinAge is the age a variant's Request asks of its size under
+// resources, whose windows are explicit (WithDefaults): VariantTrustAge, or
+// the longer of the CPU and memory windows when that is shorter, a variant
+// never being computed on more than its window, and at least MinWorkloadAge.
+// A window that cannot be read counts as longer than VariantTrustAge.
+func variantMinAge(resources sustainv1alpha1.ResourcesConfigs) time.Duration {
+	var longest time.Duration
+	for _, window := range []string{resources.CPU.Window, resources.Memory.Window} {
+		d, err := model.ParseDuration(window)
+		if err != nil {
+			return VariantTrustAge
+		}
+		longest = max(longest, time.Duration(d))
+	}
+	return max(MinWorkloadAge, min(VariantTrustAge, longest))
 }
 
 // sizedPerNode reports whether spec sizes id per node size: a DaemonSet,
@@ -78,6 +106,7 @@ func variantsOf(spec sustainv1alpha1.RightSizingSpec, id *inventory.Identity, al
 		req := allNodes
 		req.inputs = bySize[size]
 		req.since = firstSeen(id, size, allNodes.now)
+		req.minAge = variantMinAge(req.resources)
 		req.containers, req.limitsUndefined = defaulted(req.bounds, sizedContainers(spec, id, req.inputs))
 		req.fit = nil
 		if spec.NodeFit != sustainv1alpha1.NodeFitDisabled {

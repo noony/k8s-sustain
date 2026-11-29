@@ -94,7 +94,7 @@ type WorkloadRecommendationStatus struct {
 // computed as the Recommendation over all nodes is, from the pods on nodes of
 // that size alone.
 type RecommendationVariant struct {
-	// Since is when the DaemonSet first had data for this node size. The variant has no containers until it is as old as the minimum workload age, unless an OOM kill on a node of this size excuses it.
+	// Since is when the DaemonSet first had data for this node size. The variant has no containers until the size has been seen for 4 hours, or for the longer of the Policy's CPU and memory windows when that is shorter, and never sooner than a new workload is recommended, unless an OOM kill on a node of this size excuses it.
 	Since metav1.Time `json:"since"`
 
 	// LastSeen is when the cluster last had a node of this size, to within the interval a stored status is refreshed at. The variant is removed once that is longer ago than the retention window.

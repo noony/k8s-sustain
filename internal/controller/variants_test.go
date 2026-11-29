@@ -75,10 +75,11 @@ func variantSizes(w *sustainv1alpha1.WorkloadRecommendation) []string {
 }
 
 // A pass stores a DaemonSet's variants with its Recommendation over all
-// nodes: first each size with the time it was first seen and no values, then,
-// once a size is as old as the minimum workload age, the Recommendation its
-// own pods' usage computes. The Recommendation over all nodes is computed and
-// stored as for any workload throughout.
+// nodes: first each size with the time it was first seen and no values, which
+// the age that trusts a workload does not give it, then, once a size has been
+// seen for recommender.VariantTrustAge, the Recommendation its own pods' usage
+// computes. The Recommendation over all nodes is computed and stored as for
+// any workload throughout.
 func TestReconcile_StoresADaemonSetsVariantsOnceTheirSizeIsTrusted(t *testing.T) {
 	const ns = "sized"
 	id := identityOf(ns, "DaemonSet", "agent")
@@ -107,6 +108,15 @@ func TestReconcile_StoresADaemonSetsVariantsOnceTheirSizeIsTrusted(t *testing.T)
 	}
 
 	clk.Step(recommender.MinWorkloadAge + time.Minute)
+	reconcileOnce(t, r, "p")
+
+	for size, v := range getWLRFor(t, r, ns, "DaemonSet", "agent").Status.Variants {
+		if len(v.Containers) != 0 {
+			t.Errorf("variant %s = %+v, want no values yet: a size waits longer than a workload", size, v)
+		}
+	}
+
+	clk.Step(recommender.VariantTrustAge - recommender.MinWorkloadAge)
 	reconcileOnce(t, r, "p")
 
 	trusted := getWLRFor(t, r, ns, "DaemonSet", "agent")

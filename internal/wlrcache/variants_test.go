@@ -118,7 +118,7 @@ func TestRecordKeepsWhenASizeWasFirstSeenAndWhatItHolds(t *testing.T) {
 	firstSeen := now.Add(-time.Minute)
 	recordAgent(t, c, sized([]string{small}, map[string]wlrcache.Variant{small: {Since: firstSeen}}), now)
 
-	trustedAt := now.Add(10 * time.Minute)
+	trustedAt := now.Add(4 * time.Hour)
 	got := recordAgent(t, c, sized([]string{small}, map[string]wlrcache.Variant{small: variantAt(trustedAt, "100m")}), trustedAt)
 
 	if cpu := variantCPU(t, got, small); cpu != "100m" {
