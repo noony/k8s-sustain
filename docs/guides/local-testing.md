@@ -529,9 +529,11 @@ Kubernetes version.
 
 **Expected:**
 
-- The controller evicts **one** pod. The ReplicaSet's replacement, with the
-  recommendation injected by the webhook, is rejected by the API server for
-  exceeding the quota (`FailedCreate`), so no pod appears.
+- The controller evicts **one** pod, which a `ResourcesUpdated` event on the
+  Deployment reports (`Evicted pods …`) although the reconcile then fails.
+  The ReplicaSet's replacement, with the recommendation injected by the
+  webhook, is rejected by the API server for exceeding the quota
+  (`FailedCreate`), so no pod appears.
 - After `--recycle-replacement-timeout` the controller stops and the
   workload is Blocked (`patch`), with a Warning event saying the replacement
   was not created. The following reconciles find the Deployment short of a
@@ -542,6 +544,8 @@ Kubernetes version.
 # two pods left, still at 100m
 kubectl get pods -n scenario-quota-reject -l app=stress \
   -o custom-columns=NAME:.metadata.name,CPU:.spec.containers[0].resources.requests.cpu,PHASE:.status.phase
+# the eviction
+kubectl get events -n scenario-quota-reject --field-selector reason=ResourcesUpdated
 # why no replacement appears
 kubectl get events -n scenario-quota-reject --field-selector reason=FailedCreate
 # the controller stopping, and why
@@ -628,8 +632,9 @@ leaves it out: apply it by name, on its own.
   custom-columns command below both show `RUNS` equal to `SPEC` and no
   `VERDICT`. The controller logs one `evicting pod` line with
   `deferred for`, the fillers carry `Preempted` events, and the Deployment's
-  `ResourcesUpdated` events report pods resized in place first, then a single
-  `1 evicted`.
+  `ResourcesUpdated` events tell the same: `Resized pods in place …` first,
+  then one `Evicted pods …`. A later `Resized pods in place …` is the
+  recommendation moving with the short window.
 - Both pods end on ~`770m` and the workload is Safe.
 
 ```bash

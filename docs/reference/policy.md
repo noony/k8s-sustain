@@ -354,8 +354,10 @@ cycle succeeds, whether the error is transient or permanent:
   doubling with each consecutive transient failure up to 5 minutes (a
   permanent error in between starts it over). Each attempt records a
   `ReconciliationRetryScheduled` Warning event on the workload object naming
-  when the next one runs, and the policy's next cycle is scheduled for that
-  time when it comes before `--reconcile-interval`.
+  the step that failed and its error; Kubernetes counts attempts that follow
+  one another closely on one Event (`series.count`), under the message of the
+  first. The policy's next cycle is scheduled for the retry when it comes
+  before `--reconcile-interval`.
 - A **permanent** error (an API rejection such as 403, 401 or Invalid, e.g.
   missing RBAC on `pods/eviction`, or a workload the controller refuses to
   apply to: one without a UID or a valid selector) records one `ReconciliationFailed`

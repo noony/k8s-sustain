@@ -145,7 +145,7 @@ kubectl get pods -n <namespace> -l <workload-selector> \
   -o jsonpath='{range .items[*]}{.metadata.name}{"\t"}{.spec.containers[*].resources}{"\n"}{end}'
 ```
 
-The workload also gets a `ResourcesUpdated` event whenever the controller resizes or evicts at least one of its pods (`kubectl describe`).
+The workload also gets a `ResourcesUpdated` event whenever the controller resizes or evicts at least one of its pods (`kubectl describe`): one saying its pods were resized in place, another saying pods were evicted, each naming the containers whose resources changed.
 
 ---
 
