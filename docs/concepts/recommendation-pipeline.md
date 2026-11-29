@@ -190,7 +190,7 @@ When a size becomes trusted, its pods move from the value over all nodes to the 
 
 **Without the node-size series.** The per-size rules need `kube_pod_info` and `kube_node_status_capacity` from kube-state-metrics (see [Prerequisites](../getting-started/prerequisites.md#prometheus)). Without them they record nothing: every DaemonSet keeps its one Recommendation over all nodes, and each pass logs the DaemonSets it has usage for and no per-size data.
 
-A Simulation and its [history](#history) are over all nodes.
+**Where to see them.** The dashboard's [workload detail](../guides/dashboard.md#by-node-size) lists the stored variants by node size under the Recommendation over all nodes, and a [Simulation](../guides/dashboard.md#policy-simulator) of a DaemonSet computes them the same way. Its [history](#history) is over all nodes. The [recommended-value gauges](../reference/metrics.md#recommendations) carry one series per trusted size, under `node_size`.
 
 ## Diagram
 
