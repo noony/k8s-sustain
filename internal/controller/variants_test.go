@@ -297,3 +297,50 @@ func TestReconcile_AppliesToEachDaemonSetPodWhatItStoredForItsNodeSize(t *testin
 		t.Errorf("stale pods = %v, want none", stale)
 	}
 }
+
+// On a cluster of one node size, serving the variant changes nothing: every
+// pod is driven to the one variant, which is the Recommendation over all
+// nodes, and a pod already running that is left alone and never stale.
+func TestReconcile_OnASingleNodeSizeEveryPodRunsTheAllNodesRecommendation(t *testing.T) {
+	const ns = "onesize-served"
+	id := identityOf(ns, "DaemonSet", "agent")
+	usage := append(podUsage(0.37, 210<<20), recommender.WithOOMKills(map[string]recommender.OOM{"app": {Kills: 1, LimitBytes: 256 << 20}}))
+	inputs := recommendertest.NewStaticInputs().Set(id, usage...).SetForSize(id, smallNodes, usage...)
+	a, b := readyNode("a", "8", "32Gi"), readyNode("b", "8", "32Gi")
+	r := reconcilerWithInputs(t, inputs, true, ongoingDaemonSets("p"), establishedDaemonSet(ns, "agent", "p"),
+		&a, &b, agentPodOn(ns, "agent", "a", "100m"), agentPodOn(ns, "agent", "b", "100m"))
+	r.Capacity = recommendertest.StaticCapacity{Nodes: []corev1.Node{a, b}}
+
+	reconcileOnce(t, r, "p")
+
+	stored := getWLRFor(t, r, ns, "DaemonSet", "agent").Status
+	all, variant := stored.Containers["app"].CPURequest, stored.Variants[smallNodes].Containers["app"].CPURequest
+	if all == nil || variant == nil || all.Cmp(*variant) != 0 {
+		t.Fatalf("stored %v over all nodes and %v for the one size, want them equal", all, variant)
+	}
+	versionOf := func(pod string) string {
+		var got corev1.Pod
+		if err := r.Get(t.Context(), types.NamespacedName{Namespace: ns, Name: pod}, &got); err != nil {
+			t.Fatalf("get pod %s: %v", pod, err)
+		}
+		return got.ResourceVersion
+	}
+	written := map[string]string{}
+	for _, pod := range []string{"agent-a", "agent-b"} {
+		if got := podCPU(t, r, ns, pod); got != all.String() {
+			t.Errorf("%s requests %s, want the %s every node gets", pod, got, all)
+		}
+		written[pod] = versionOf(pod)
+	}
+
+	reconcileOnce(t, r, "p")
+
+	for pod, before := range written {
+		if after := versionOf(pod); after != before {
+			t.Errorf("%s was written again by a pass with nothing to change", pod)
+		}
+	}
+	if stale := gaugeOf(t, "k8s_sustain_workload_stale_pods", ns, "DaemonSet", "agent"); stale != 0 {
+		t.Errorf("stale pods = %v, want none", stale)
+	}
+}
