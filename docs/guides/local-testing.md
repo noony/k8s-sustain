@@ -769,7 +769,7 @@ sets `noLimit` on CPU and a memory limit of three times the request.
   `max` caps it.
 - CPU limit `200m`: the namespace defaults a limit, so `noLimit` cannot remove
   it and the limit is the `max`.
-- Memory request ~`177Mi`, memory limit twice that (~`354Mi`): the
+- Memory request ~`180Mi`, memory limit twice that (~`360Mi`): the
   LimitRange's ratio, not the policy's `3`.
 - The pod is resized or replaced with those values and admitted; the workload
   is never Blocked.
