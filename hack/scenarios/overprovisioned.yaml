@@ -1,5 +1,5 @@
 # scenario: overprovisioned
-# expected: CPU request drops from 1000m to ~60m and memory request from 512Mi
+# expected: CPU request drops from 300m to ~60m and memory request from 512Mi
 # to ~50Mi within ~WINDOW + reconcile_interval. Demonstrates aggressive downsizing.
 
 apiVersion: v1

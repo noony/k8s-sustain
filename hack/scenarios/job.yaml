@@ -17,7 +17,7 @@
 #     -o jsonpath='{.items[0].spec.containers[0].resources}{"\n"}'
 #   # First run: webhook has no history, requests stay near the original.
 #   # Re-apply the Job after WINDOW elapses to see the recommendation kick in:
-#   kubectl delete -f hack/scenarios/job.yaml
+#   kubectl delete job oneshot -n scenario-job --ignore-not-found
 #   make test-scenario-job
 #   kubectl get pod -n scenario-job -l app=stress \
 #     -o jsonpath='{.items[0].spec.containers[0].resources}{"\n"}'

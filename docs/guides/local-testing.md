@@ -101,7 +101,7 @@ are deliberately oversized at `500m / 256Mi`.
 
 ### `overprovisioned`
 
-Same shape as `steady` but with extreme oversizing: `1000m / 512Mi`
+Same shape as `steady` but with extreme oversizing: `300m / 512Mi`
 requests for ~`50m / 40Mi` of usage.
 
 **Expected:** Aggressive downsizing — CPU to ~`60m`, memory to ~`50Mi`.
@@ -252,7 +252,7 @@ kubectl get pod -n scenario-cronjob-long-running $POD \
 ### `cronjob-overprovisioned`
 
 CronJob analogue of the `overprovisioned` Deployment scenario. Initial
-requests `1000m / 512Mi`, actual per-run usage ~`50m / 40Mi` for ~90s.
+requests `300m / 512Mi`, actual per-run usage ~`50m / 40Mi` for ~90s.
 
 **Expected:** Aggressive downsizing — CPU to ~`60m`, memory to ~`50Mi`,
 observed on each new run's pod (webhook-injected). The CronJob spec
@@ -278,7 +278,7 @@ workload-age gate keys on the earlier of the Job's creation time and its
 across runs.
 
 ```bash
-kubectl delete -f hack/scenarios/job.yaml
+kubectl delete job oneshot -n scenario-job --ignore-not-found
 make test-scenario-job
 kubectl get pod -n scenario-job -l app=stress \
   -o jsonpath='{.items[0].spec.containers[0].resources}{"\n"}'
