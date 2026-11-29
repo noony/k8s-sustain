@@ -186,7 +186,7 @@ while the pod is Running.
 Inspect the `container_kind` label on emitted gauges:
 
 ```bash
-kubectl --raw \
+kubectl get --raw \
   /api/v1/namespaces/k8s-sustain/services/k8s-sustain-metrics:8080/proxy/metrics \
   | grep 'k8s_sustain_recommended_cpu_cores{.*container_kind="init"'
 ```
@@ -452,7 +452,7 @@ container, Kubernetes restarts it, and the cycle repeats.
 
 ```bash
 kubectl get wlrec -n scenario-oom-kill deployment-stress -o yaml
-kubectl --raw \
+kubectl get --raw \
   /api/v1/namespaces/k8s-sustain/services/k8s-sustain-metrics:8080/proxy/metrics \
   | grep 'k8s_sustain_oom_floor_applied_total'
 ```

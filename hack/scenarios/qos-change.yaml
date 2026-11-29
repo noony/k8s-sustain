@@ -19,7 +19,7 @@
 #   kubectl get pod -n scenario-qos-change -l app=stress \
 #     -o jsonpath='{range .items[*]}{.metadata.name}{": "}{.status.qosClass}{"\n"}{end}'
 # Verify the per-pod Invalid rejection and the eviction fallback in the logs:
-#   kubectl logs -n k8s-sustain deploy/k8s-sustain-controller \
+#   kubectl logs -n k8s-sustain deploy/k8s-sustain \
 #     | grep -E 'rejected as invalid|falling back to eviction'
 # Verify the PDB was honored during the recycle (disruptionsAllowed never
 # exceeds 1, and at least 2 pods stay Ready):
