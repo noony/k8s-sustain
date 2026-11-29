@@ -31,6 +31,7 @@ import { simulateRangeBody, resolveRange, DEFAULT_RANGE, type TimeRange } from '
 import DurationCombobox from '../components/DurationCombobox.vue'
 import ResourceDiff from '../components/ResourceDiff.vue'
 import RecommendationTrace from '../components/RecommendationTrace.vue'
+import NodeSizeVariants from '../components/NodeSizeVariants.vue'
 import KpiCard from '../components/KpiCard.vue'
 import ErrorState from '../components/ErrorState.vue'
 import EmptyState from '../components/EmptyState.vue'
@@ -805,6 +806,10 @@ onUnmounted(() => {
           {{ formatSeconds(simData.liveOOMWindowSeconds) }}, not yet in Prometheus, raises the
           controller's memory floor but not this one.
         </p>
+        <p v-if="simData.variants?.length" class="form-helper" data-test="all-nodes-note">
+          The all-nodes values, computed from the busiest pod on any node: what a pod gets on a node
+          whose size has no trusted variant below. The savings and the charts are theirs.
+        </p>
         <div v-if="simAllContainers().length > 0" class="rec-grid">
           <div
             v-for="{ name: cname, rec, isInit } in simAllContainers()"
@@ -855,6 +860,12 @@ onUnmounted(() => {
           </div>
         </div>
       </div>
+
+      <NodeSizeVariants
+        v-if="simData.variants?.length"
+        :variants="simData.variants"
+        :init-containers="simData.initContainers"
+      />
 
       <div class="charts-toolbar">
         <h2>Usage over time</h2>

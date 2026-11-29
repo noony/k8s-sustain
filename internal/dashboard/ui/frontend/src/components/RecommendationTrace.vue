@@ -4,7 +4,9 @@ import type { ContainerTrace, TraceStage } from '../lib/api'
 import { parseCPUQuantity, parseMemoryQuantity } from '../lib/format'
 import { limitModeOrder, limitModes } from '../lib/limits'
 
-const props = defineProps<{ trace: ContainerTrace }>()
+// nodeSize is set for the trace of a DaemonSet's variant, which is fitted to
+// the nodes of its own size.
+const props = defineProps<{ trace: ContainerTrace; nodeSize?: string }>()
 
 type Format = (q: string) => string
 
@@ -65,6 +67,12 @@ function mergeOrder(...lists: string[][]): string[] {
   return out
 }
 
+function label(name: string, key: 'request' | 'limit'): string {
+  if (name === 'limitRange') return limitRangeLabels[key]
+  if (name === 'nodeFit' && props.nodeSize) return `Fit to the ${props.nodeSize} nodes`
+  return stageLabels[name] ?? name
+}
+
 function side(key: 'request' | 'limit') {
   const c = props.trace.cpu?.[key] ?? []
   const m = props.trace.memory?.[key] ?? []
@@ -73,7 +81,7 @@ function side(key: 'request' | 'limit') {
     m.map((s) => s.stage),
   ).map((name) => ({
     key: `${key}:${name}`,
-    label: name === 'limitRange' ? limitRangeLabels[key] : (stageLabels[name] ?? name),
+    label: label(name, key),
     cpu: cell(
       c.find((s) => s.stage === name),
       cpu,

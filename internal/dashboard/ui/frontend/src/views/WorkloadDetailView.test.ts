@@ -92,6 +92,62 @@ describe('WorkloadDetailView', () => {
     expect(paths.some((p: string) => p.includes('/recommendations'))).toBe(false)
   })
 
+  it('shows no table of node sizes, and no all-nodes note, for a Recommendation without variants', async () => {
+    serve({
+      automated: true,
+      policyName: 'p',
+      riskState: 'safe',
+      oom24h: 0,
+      stalePods: 0,
+      totalPods: 1,
+      recommendation: { outcome: 'Computed', containers: { app: { cpuRequest: '250m' } } },
+    })
+    const w = mountDetail()
+    await flushPromises()
+
+    expect(w.find('[data-test="node-sizes"]').exists()).toBe(false)
+    expect(w.find('[data-test="all-nodes-note"]').exists()).toBe(false)
+  })
+
+  it("shows a DaemonSet's variants per node size under its all-nodes Recommendation", async () => {
+    serve({
+      automated: true,
+      policyName: 'p',
+      riskState: 'safe',
+      oom24h: 0,
+      stalePods: 0,
+      totalPods: 3,
+      recommendation: {
+        outcome: 'Computed',
+        containers: { app: { cpuRequest: '2' } },
+        variants: [
+          {
+            nodeSize: '8c-32Gi',
+            nodes: 2,
+            trusted: true,
+            containers: { app: { cpuRequest: '200m' }, migrate: { cpuRequest: '50m' } },
+          },
+          { nodeSize: '64c-256Gi', nodes: 1, trusted: false },
+        ],
+      },
+    })
+    const w = mountDetail()
+    await flushPromises()
+
+    expect(w.find('[data-test="all-nodes-note"]').text()).toContain(
+      'what a pod gets on a node whose size has no trusted variant below',
+    )
+    const table = w.findComponent({ name: 'NodeSizeVariants' })
+    expect(table.props('variants').map((v: api.NodeSizeVariant) => v.nodeSize)).toEqual([
+      '8c-32Gi',
+      '64c-256Gi',
+    ])
+    expect(table.props('initContainers')).toEqual(['migrate'])
+    expect(table.text()).toContain('200m')
+    expect(table.find('tbody[data-size="64c-256Gi"]').text()).toContain('Not trusted yet')
+    expect(w.find('.container-card').text()).toContain('2')
+  })
+
   it('draws the stored request and limit, and shows them next to what the pods run with', async () => {
     ;(chart.createTimeSeriesChart as any).mockClear()
     const usage = [{ timestamp: '2026-10-05T12:00:00Z', value: 1 }]

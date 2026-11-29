@@ -1560,6 +1560,41 @@ a.kpi-card {
   background: none;
 }
 
+/* Variants per node size */
+.variants-table {
+  margin-top: 12px;
+  font-size: 13px;
+}
+/* Child combinators throughout: a variant's trace is a table nested in a cell. */
+.variants-table > thead th {
+  position: static;
+}
+.variants-table > tbody > tr {
+  cursor: default;
+}
+.variants-table > tbody > tr:hover {
+  background: none;
+}
+.variants-table > tbody > tr > td {
+  vertical-align: top;
+}
+.variants-table > tbody:not(:last-child) > tr:last-child > td {
+  border-bottom: 1px solid var(--border-strong);
+}
+.variants-table > tbody > tr.has-trace > td {
+  border-bottom: none;
+}
+.variants-table > tbody > tr.variant-trace > td {
+  padding-top: 0;
+}
+.variants-table .variant-since {
+  font-family: var(--font);
+  font-size: 12px;
+}
+.variants-table .variant-trace .trace {
+  margin-top: 0;
+}
+
 /* Resource diff */
 .resource-diff {
   display: inline-flex;
