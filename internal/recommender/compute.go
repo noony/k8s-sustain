@@ -36,11 +36,12 @@ const MinWorkloadAge = 10 * time.Minute
 //
 // Wall-clock age is a PROXY for sample stability, and the two come apart for
 // duty-cycled workloads: a bare pod running ~35s every 2 minutes clears the
-// 10-minute gate on ~3 minutes of runtime and lands on the hard floor anyway
-// (measurements in hack/scenarios/recurring.yaml). Left as is deliberately —
-// the alternative signal is a per-identity Prometheus subquery that cannot be
-// sharded, which is exactly what was removed to cut query load. The mitigation
-// is the configured window; see docs/guides/standalone-pods-and-grouping.md.
+// 10-minute gate on ~3 minutes of runtime, with one CPU point per run, each
+// read at a third to two thirds of the run's rate (measurements in
+// hack/scenarios/recurring.yaml). Left as is deliberately — the alternative
+// signal is a per-identity Prometheus subquery that cannot be sharded, which
+// is exactly what was removed to cut query load. The mitigation is the
+// configured window; see docs/guides/standalone-pods-and-grouping.md.
 //
 // The narrow hole: losing Prometheus data resets first observation while the
 // WLR keeps its old age, so the gate can pass an identity whose samples are
