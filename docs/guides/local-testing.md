@@ -760,7 +760,7 @@ reference](../reference/annotation.md)).
 One Deployment in a namespace whose LimitRange caps a container at `200m` /
 `512Mi`, allows a limit of at most twice its request, and defaults limits of
 `200m` / `256Mi`. The container declares requests of `100m` / `128Mi` and no
-limit, and asks for ~`300m` of CPU, throttled at its `200m` limit. The policy
+limit, and keeps a whole core busy, throttled at its `200m` limit. The policy
 sets `noLimit` on CPU and a memory limit of three times the request.
 
 **Expected:**
@@ -769,7 +769,7 @@ sets `noLimit` on CPU and a memory limit of three times the request.
   `max` caps it.
 - CPU limit `200m`: the namespace defaults a limit, so `noLimit` cannot remove
   it and the limit is the `max`.
-- Memory request ~`185Mi`, memory limit twice that (~`370Mi`): the
+- Memory request ~`177Mi`, memory limit twice that (~`354Mi`): the
   LimitRange's ratio, not the policy's `3`.
 - The pod is resized or replaced with those values and admitted; the workload
   is never Blocked.
