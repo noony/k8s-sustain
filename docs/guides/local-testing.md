@@ -572,13 +572,25 @@ leaves it out: apply it by name, on its own.
   specs show ~`770m` while they still run `100m`.
 - Meanwhile the pods count stale and the workload is **Drifted**, although
   their specs match the recommendation.
-- Once a resize has been deferred for longer than `--resize-deferred-timeout`
-  (`RESIZE_DEFERRED_TIMEOUT`, `1m` in the harness), the controller evicts the
-  pod. The scheduler preempts fillers for its replacement, which the webhook
-  gives ~`770m`: more of them than that request alone needs, since it counts
-  both stress pods at the ~`770m` their specs carry, not at the `100m` they
-  run. The controller waits for the replacement to be Ready and evicts the
-  second pod the same way.
+- Once the resizes have been deferred for longer than
+  `--resize-deferred-timeout` (`RESIZE_DEFERRED_TIMEOUT`, `1m` in the
+  harness), the controller evicts one pod, the first by name. The scheduler
+  preempts fillers for its replacement, which the webhook gives ~`770m`: more
+  of them than that request alone needs, since it counts both stress pods at
+  the ~`770m` their specs carry, not at the `100m` they run.
+- The room the preempted fillers leave serves the second pod too: within
+  seconds the kubelet enacts the resize it had deferred, and that pod runs
+  ~`770m` without a restart. The controller waits for the replacement to be
+  Ready, reads the second pod again, finds it running the recommendation and
+  leaves it alone. Only a second pod whose resize is still `Deferred` after
+  the wait is evicted in turn.
+- So expect one eviction, not two. `kubectl get pods` shows one stress pod
+  seconds old and one as old as the scenario, neither restarted; in the
+  custom-columns command below both show `RUNS` equal to `SPEC` and no
+  `VERDICT`. The controller logs one `evicting pod` line with
+  `deferred for`, the fillers carry `Preempted` events, and the Deployment's
+  `ResourcesUpdated` events report pods resized in place first, then a single
+  `1 evicted`.
 - Both pods end on ~`770m` and the workload is Safe.
 
 ```bash
@@ -590,6 +602,9 @@ kubectl get pods -n scenario-resize-deferred -l app=stress \
 # the eviction past the deadline, and the fillers preempted for the replacement
 kubectl logs -n k8s-sustain deploy/k8s-sustain --since=15m | grep 'deferred for'
 kubectl get events -n scenario-resize-deferred --field-selector reason=Preempted
+# the outcome: one new stress pod, one that kept its age, then what was applied
+kubectl get pods -n scenario-resize-deferred -l app=stress
+kubectl get events -n scenario-resize-deferred --field-selector reason=ResourcesUpdated
 ```
 
 On a node with more than 32 CPUs, raise the filler Deployment's `replicas`

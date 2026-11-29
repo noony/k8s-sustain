@@ -945,6 +945,8 @@ One predicate, `planFor` (`internal/workload/match.go`), decides for each pod bo
 
 The Patcher reads time from one clock (`workload.WithClock`, the reconciler's `Clock` in production): the wait for a replacement and its polls, how long a pod has been unschedulable, and how long a resize has been deferred. Tests give it a fake clock and never sleep for a deadline.
 
+A pass that evicts waits for each replacement, for up to `--recycle-replacement-timeout`, and the pods it listed before the wait are no longer what the cluster holds after it: the eviction frees room on the node, so the kubelet enacts resizes it had deferred, and pods end or are replaced meanwhile. No pod is judged or counted on a read older than the last wait. `waitForReplacement` returns the member's pods as its last poll read them, the read the live count already came from, and `recycle` carries on with those (`changes.asOf`), for the pods it has yet to judge and for the ones the stale count reads. A pod gone meanwhile is left out of both; an evicted one stays in the count, where it stands for its replacement. `resizeInPlaceOnly` never waits, so it judges every pod as listed.
+
 The controller keeps what Apply does not decide: shutdown, the fetch failure (`prometheus`) and the unstored Recommendation (`store`), on which it fails the member without calling Apply, the `AutoscalerDetected` and `ResourcesUpdated` events, and the member's result for the ledger.
 
 #### Apply results and the ledger

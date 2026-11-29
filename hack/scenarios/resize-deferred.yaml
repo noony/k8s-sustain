@@ -12,16 +12,24 @@
 # (PodResizePending). The pods' specs now show ~770m while they still run
 # 100m: they count stale and the workload is Drifted.
 #
-# Once a resize has been Deferred for longer than --resize-deferred-timeout
-# (the harness sets RESIZE_DEFERRED_TIMEOUT=1m), the controller evicts the
-# pod. The kubelet could not make room for a resize; the scheduler can for a
-# new pod: the fillers run at a negative priority, so the replacement, which
-# the webhook gives ~770m, preempts some of them and is scheduled. It preempts
-# more of them than its own request needs: the scheduler counts both stress
-# pods at the ~770m their specs carry, not at the 100m they run. On one node
-# that preemption stands in for "another node with room". The
-# controller waits for the replacement to be Ready, then evicts the second
-# pod the same way. Both pods end on ~770m and the workload is Safe.
+# Once the resizes have been Deferred for longer than --resize-deferred-timeout
+# (the harness sets RESIZE_DEFERRED_TIMEOUT=1m), the controller evicts one
+# pod, the first by name. The kubelet could not make room for a resize; the
+# scheduler can for a new pod: the fillers run at a negative priority, so the
+# replacement, which the webhook gives ~770m, preempts some of them and is
+# scheduled. It preempts more of them than its own request needs: the
+# scheduler counts both stress pods at the ~770m their specs carry, not at the
+# 100m they run. On one node that preemption stands in for "another node with
+# room".
+#
+# The room the preempted fillers leave serves the second pod too: within
+# seconds the kubelet enacts the resize it had deferred, and that pod runs
+# ~770m without a restart. The controller waits for the replacement to be
+# Ready, reads the second pod again, finds it running the recommendation and
+# leaves it alone. So expect one eviction, not two: one stress pod is new, the
+# other keeps its name and its age. Only a second pod whose resize is still
+# Deferred after the wait is evicted in turn. Both pods end on ~770m and the
+# workload is Safe.
 #
 # This scenario fills the node, so every other scenario's request increase is
 # deferred too while it runs. `make test-scenario-all` leaves it out: apply it
@@ -32,13 +40,19 @@
 # Verify the resizes are deferred, and since when:
 #   kubectl get pods -n scenario-resize-deferred -l app=stress \
 #     -o custom-columns='NAME:.metadata.name,SPEC:.spec.containers[0].resources.requests.cpu,RUNS:.status.containerStatuses[0].resources.requests.cpu,VERDICT:.status.conditions[?(@.type=="PodResizePending")].reason,SINCE:.status.conditions[?(@.type=="PodResizePending")].lastTransitionTime'
-# Verify the pods count stale meanwhile (2, then 1, then 0):
+# Verify the pods count stale meanwhile (2, then 0 once the first is evicted):
 #   kubectl -n k8s-sustain port-forward deploy/k8s-sustain 8080:8080 &
 #   curl -s localhost:8080/metrics | grep 'k8s_sustain_workload_stale_pods{namespace="scenario-resize-deferred"'
-# Verify the eviction past the deadline, and the fillers preempted for the
-# replacement:
+# Verify the eviction past the deadline (one "evicting pod" line), and the
+# fillers preempted for the replacement:
 #   kubectl logs -n k8s-sustain deploy/k8s-sustain | grep 'deferred for'
 #   kubectl get events -n scenario-resize-deferred --field-selector reason=Preempted
+# Verify the outcome: one stress pod seconds old and one as old as the
+# scenario, neither restarted, and in the custom-columns command above both
+# with RUNS equal to SPEC and no VERDICT. The Deployment's ResourcesUpdated
+# events tell the same: pods resized in place first, then a single "1 evicted".
+#   kubectl get pods -n scenario-resize-deferred -l app=stress
+#   kubectl get events -n scenario-resize-deferred --field-selector reason=ResourcesUpdated
 # Clean up (the PriorityClass is cluster-scoped; `make test-scenario-clean`
 # deletes it too):
 #   kubectl delete namespace scenario-resize-deferred
