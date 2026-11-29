@@ -144,9 +144,9 @@ type Result struct {
 	// KeptLastReady names the pods still stale because evicting them would
 	// have left the member with no Ready pod. It is not a failure.
 	KeptLastReady []string
-	// Containers names, sorted, the containers whose resources changed on a
-	// pod resized or evicted.
-	Containers []string
+	// ResizedContainers and EvictedContainers name, sorted, the containers
+	// whose resources changed on a pod resized in place and on an evicted one.
+	ResizedContainers, EvictedContainers []string
 	// Suppressed counts the pods on which the Tolerance withheld a change, by
 	// resource and direction.
 	Suppressed map[Suppression]int

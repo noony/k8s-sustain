@@ -234,13 +234,13 @@ func (p *Patcher) targetsOf(ctx context.Context, rec Recommendation, pods []*cor
 
 // changes collects what one pass did to a member's pods.
 type changes struct {
-	res        Result
-	fixed      map[types.UID]bool
-	containers map[string]bool
+	res                                  Result
+	fixed                                map[types.UID]bool
+	resizedContainers, evictedContainers map[string]bool
 }
 
 func newChanges() *changes {
-	return &changes{fixed: map[types.UID]bool{}, containers: map[string]bool{}}
+	return &changes{fixed: map[types.UID]bool{}, resizedContainers: map[string]bool{}, evictedContainers: map[string]bool{}}
 }
 
 // resized records an in-place resize of pod that changed containers, planned
@@ -249,7 +249,7 @@ func (c *changes) resized(pod *corev1.Pod, containers []string, plan podPlan) {
 	c.res.Resized = append(c.res.Resized, pod.Name)
 	c.fixed[pod.UID] = plan.settledByResize()
 	for _, name := range containers {
-		c.containers[name] = true
+		c.resizedContainers[name] = true
 	}
 }
 
@@ -260,7 +260,7 @@ func (c *changes) evicted(pod *corev1.Pod, recs map[string]ContainerRecommendati
 	c.fixed[pod.UID] = true
 	containers, initContainers := running(pod)
 	for _, w := range Inject(containers, initContainers, false, recs).Writes {
-		c.containers[w.Name] = true
+		c.evictedContainers[w.Name] = true
 	}
 }
 
@@ -303,7 +303,8 @@ func (c *changes) heldIncreases(plan podPlan, written []string) {
 
 // result is the pass's Result, counted against pods unless it failed.
 func (c *changes) result(pods []*corev1.Pod, t targets, tol Tolerance, err error) (Result, error) {
-	c.res.Containers = slices.Sorted(maps.Keys(c.containers))
+	c.res.ResizedContainers = slices.Sorted(maps.Keys(c.resizedContainers))
+	c.res.EvictedContainers = slices.Sorted(maps.Keys(c.evictedContainers))
 	if err == nil {
 		c.res.Pods, c.res.Counted = countPods(pods, t, tol, c.fixed), true
 	}
