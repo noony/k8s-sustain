@@ -7,7 +7,8 @@
 # On k8s >= 1.33 with InPlacePodVerticalScaling available, and with no QoS
 # class change forced, the pods are resized IN PLACE and NOTHING IS EVICTED.
 # Measured on kind (k8s 1.35): all three pods kept their original UIDs, zero
-# Evicted/Killing events, `status.allocatedResources` moved to 275m / 120Mi.
+# Evicted/Killing events, `status.allocatedResources` moved to 213m / 120Mi
+# on the first resize and to 218m over the next 13 minutes.
 # Only item 3 below is exercised in that case — items 1 and 2 are the
 # EVICTION path and need either a cluster below 1.33 or a policy that forces
 # the eviction fallback (see the `qos-change` scenario, which does exactly

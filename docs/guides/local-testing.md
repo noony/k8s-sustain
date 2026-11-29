@@ -104,7 +104,7 @@ are deliberately oversized at `500m / 256Mi`.
 Same shape as `steady` but with extreme oversizing: `300m / 512Mi`
 requests for ~`50m / 40Mi` of usage.
 
-**Expected:** Aggressive downsizing — CPU to ~`60m`, memory to ~`50Mi`.
+**Expected:** Aggressive downsizing — CPU to ~`55m`, memory to ~`50Mi`.
 
 ### `underprovisioned`
 
@@ -254,7 +254,7 @@ kubectl get pod -n scenario-cronjob-long-running $POD \
 CronJob analogue of the `overprovisioned` Deployment scenario. Initial
 requests `300m / 512Mi`, actual per-run usage ~`50m / 40Mi` for ~90s.
 
-**Expected:** Aggressive downsizing — CPU to ~`60m`, memory to ~`50Mi`,
+**Expected:** Aggressive downsizing — CPU to ~`55m`, memory to ~`50Mi`,
 observed on each new run's pod (webhook-injected). The CronJob spec
 itself is unchanged.
 
@@ -270,7 +270,7 @@ it into the next run's pod. Under `OnCreate` the running pod is never touched
 (no history yet); the webhook creates a cold-start stub
 `WorkloadRecommendation` (`job-oneshot`). Re-apply the Job after `WINDOW`
 elapses — once the controller has filled the stub, the new run's pod is
-injected with the percentile-based recommendation (~`60m / 35Mi`).
+injected with the percentile-based recommendation (~`55m / 35Mi`).
 
 The re-applied Job object is only seconds old, but the 10-minute
 workload-age gate keys on the earlier of the Job's creation time and its
@@ -827,8 +827,8 @@ kubectl get pod -n scenario-limitrange -l app=stress \
 
 ```text
 NAMESPACE                    POD                    CPUreq    CPUrec    MEMreq    MEMrec    RECYCLED
-scenario-overprovisioned     stress-xxxxx           1000m     62m       512Mi     48Mi      yes
-scenario-steady              stress-yyyyy           500m      230m      256Mi     115Mi     yes
+scenario-overprovisioned     stress-xxxxx           1000m     54m       512Mi     48Mi      yes
+scenario-steady              stress-yyyyy           500m      217m      256Mi     115Mi     yes
 ```
 
 The dashboard remains the richer source of truth — start a port-forward
