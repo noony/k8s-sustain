@@ -43,10 +43,12 @@ than any node can hold (see [Node fit](recommendation-pipeline.md#node-fit)).
 The second is each node's size, its CPU cores and its memory to the nearest
 GiB: a DaemonSet's pod stays on one node for life, so a DaemonSet gets one
 recommendation per node size, computed from its pods on nodes of that size and
-fitted to them (see
-[DaemonSets and node sizes](recommendation-pipeline.md#variants)).
+fitted to them, and each of its pods runs the one of its own node's size (see
+[DaemonSets and node sizes](recommendation-pipeline.md#variants)). A small
+node no longer reserves what the largest node's pod needs.
 
-It needs only `get`/`list`/`watch` on `nodes` for that. It still does not
+It needs only `get`/`list`/`watch` on `nodes` for that, in the controller and
+in the webhook, which sizes the node a DaemonSet's pod is created for. It still does not
 manage nodes: it never creates, resizes, cordons, drains or deletes one, and it
 does not choose instance types or node pools. A node's size is read, never
 chosen. A cluster whose large nodes are provisioned on demand is not sized down

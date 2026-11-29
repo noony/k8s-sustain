@@ -183,11 +183,11 @@ capacity is read and what the fit leaves alone.
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `daemonSetSizing` | `PerNodeSize` \| `AllNodes` | `PerNodeSize` | `PerNodeSize` computes for each DaemonSet, beside its Recommendation over all its nodes, one variant per node size (a node's CPU cores and its memory to the nearest GiB), from the usage and the OOM kills of its pods on nodes of that size, and stores them in the WorkloadRecommendation's `status.variants`. A size's variant holds values once the DaemonSet has had data for the size for 4 hours, or for the longer of the `cpu` and `memory` windows when that is shorter, and never sooner than 10 minutes. `AllNodes` computes and stores the Recommendation over all nodes alone, and removes the variants its DaemonSets hold. Other kinds are unaffected. |
+| `daemonSetSizing` | `PerNodeSize` \| `AllNodes` | `PerNodeSize` | `PerNodeSize` computes for each DaemonSet, beside its Recommendation over all its nodes, one variant per node size (a node's CPU cores and its memory to the nearest GiB), from the usage and the OOM kills of its pods on nodes of that size, stores them in the WorkloadRecommendation's `status.variants`, and injects and resizes each pod with the variant of its own node's size, or with the Recommendation over all nodes while that size has none. A size's variant holds values once the DaemonSet has had data for the size for 4 hours, or for the longer of the `cpu` and `memory` windows when that is shorter, and never sooner than 10 minutes. `AllNodes` computes, stores and applies the Recommendation over all nodes alone, and removes the variants its DaemonSets hold. Other kinds are unaffected. |
 
 See [DaemonSets and node sizes](../concepts/recommendation-pipeline.md#variants)
-for what a variant is computed from, when a size is trusted and how long a
-size with no node left is kept. The variants need two kube-state-metrics
+for what a variant is computed from, when a size is trusted, which one a pod
+gets and how long a size with no node left is kept. The variants need two kube-state-metrics
 series, listed in the [prerequisites](../getting-started/prerequisites.md#prometheus);
 without them a DaemonSet has none under either value.
 
