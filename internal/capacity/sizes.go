@@ -1,12 +1,14 @@
 package capacity
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"maps"
 	"math"
 	"slices"
 	"strconv"
+	"strings"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -80,6 +82,35 @@ func wholeNumber(v float64) string {
 	return strconv.FormatFloat(math.Floor(v+0.5), 'f', -1, 64)
 }
 
+// CompareSizes orders two node sizes as SizeOf writes them, by cores then by
+// memory, smallest first: their names alone would put 64c before 8c. A string
+// that is no node size comes after every size, by name.
+func CompareSizes(a, b string) int {
+	ac, am, aok := parseSize(a)
+	bc, bm, bok := parseSize(b)
+	switch {
+	case aok && bok:
+		return cmp.Or(cmp.Compare(ac, bc), cmp.Compare(am, bm))
+	case aok:
+		return -1
+	case bok:
+		return 1
+	default:
+		return cmp.Compare(a, b)
+	}
+}
+
+func parseSize(size string) (cores, gib float64, ok bool) {
+	c, m, found := strings.Cut(size, "c-")
+	m, isGi := strings.CutSuffix(m, "Gi")
+	if !found || !isGi {
+		return 0, 0, false
+	}
+	cores, cerr := strconv.ParseFloat(c, 64)
+	gib, merr := strconv.ParseFloat(m, 64)
+	return cores, gib, cerr == nil && merr == nil
+}
+
 // Sizes is the cluster's nodes by node size: which sizes it has a node of,
 // and how much a DaemonSet's pod can request on the nodes of each. The zero
 // value knows no node. A Sizes a Reader returned is shared with its other
@@ -103,6 +134,11 @@ type sizedNode struct {
 // node's condition.
 func (s Sizes) Present() []string {
 	return slices.Sorted(maps.Keys(s.bySize))
+}
+
+// Nodes is how many nodes of size the cluster has, whatever their condition.
+func (s Sizes) Nodes(size string) int {
+	return len(s.bySize[size])
 }
 
 // Of is the size of the node named name, false when the cluster has no such

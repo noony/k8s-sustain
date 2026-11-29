@@ -5,7 +5,6 @@ import (
 	"context"
 	"net/http"
 	"slices"
-	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -13,6 +12,7 @@ import (
 	sustainv1alpha1 "github.com/noony/k8s-sustain/api/v1alpha1"
 	"github.com/noony/k8s-sustain/internal/inventory"
 	promclient "github.com/noony/k8s-sustain/internal/prometheus"
+	"github.com/noony/k8s-sustain/internal/workload"
 )
 
 type workloadDetailResponse struct {
@@ -51,6 +51,10 @@ type storedRecommendation struct {
 	Containers map[string]simulationContainerResult  `json:"containers,omitempty"`
 	// Trace is how each container's values were derived, stage by stage.
 	Trace map[string]sustainv1alpha1.ContainerTrace `json:"trace,omitempty"`
+	// Variants is what a DaemonSet holds per node size beside Containers,
+	// its Recommendation over all nodes; absent for an identity that holds
+	// none.
+	Variants []nodeSizeVariant `json:"variants,omitempty"`
 }
 
 func (s *Server) handleWorkloadDetail(w http.ResponseWriter, r *http.Request, namespace, kind, name string) {
@@ -78,7 +82,7 @@ func (s *Server) handleWorkloadDetail(w http.ResponseWriter, r *http.Request, na
 		TotalPods:           st.health.TotalPods,
 		OOM24h:              st.health.OOM24h,
 		CoordinationFactors: st.coordination,
-		Recommendation:      storedRecommendationOf(id.Recommendation),
+		Recommendation:      s.storedRecommendation(ctx, id.Recommendation),
 	}
 	if b := st.health.Blocked; b != nil {
 		resp.Blocked = &workloadDetailBlocked{Reason: b.Reason, Attempts: b.Attempts}
@@ -94,32 +98,21 @@ func (s *Server) handleWorkloadDetail(w http.ResponseWriter, r *http.Request, na
 	writeJSON(w, http.StatusOK, resp)
 }
 
-func storedRecommendationOf(wlr *sustainv1alpha1.WorkloadRecommendation) *storedRecommendation {
+func (s *Server) storedRecommendation(ctx context.Context, wlr *sustainv1alpha1.WorkloadRecommendation) *storedRecommendation {
 	if wlr == nil {
 		return nil
 	}
-	out := &storedRecommendation{Outcome: wlr.Status.Outcome, Trace: wlr.Status.Trace}
-	if !wlr.Status.ObservedAt.IsZero() {
-		out.ObservedAt = wlr.Status.ObservedAt.UTC().Format(time.RFC3339)
+	out := &storedRecommendation{
+		Outcome:    wlr.Status.Outcome,
+		ObservedAt: rfc3339(wlr.Status.ObservedAt.Time),
+		Trace:      wlr.Status.Trace,
+		Variants:   s.storedVariants(ctx, wlr),
 	}
 	if len(wlr.Status.Containers) > 0 {
 		out.Containers = make(map[string]simulationContainerResult, len(wlr.Status.Containers))
 	}
 	for name, rec := range wlr.Status.Containers {
-		c := simulationContainerResult{CPULimitRemoved: rec.RemoveCPULimit, MemoryLimitRemoved: rec.RemoveMemoryLimit}
-		if rec.CPURequest != nil {
-			c.CPURequest = rec.CPURequest.String()
-		}
-		if rec.MemoryRequest != nil {
-			c.MemoryRequest = rec.MemoryRequest.String()
-		}
-		if rec.CPULimit != nil {
-			c.CPULimit = rec.CPULimit.String()
-		}
-		if rec.MemoryLimit != nil {
-			c.MemoryLimit = rec.MemoryLimit.String()
-		}
-		out.Containers[name] = c
+		out.Containers[name] = renderedRecommendation(workload.ContainerRecommendation(rec))
 	}
 	return out
 }

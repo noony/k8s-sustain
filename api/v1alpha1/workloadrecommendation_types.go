@@ -109,6 +109,12 @@ type RecommendationVariant struct {
 	Trace map[string]ContainerTrace `json:"trace,omitempty"`
 }
 
+// Trusted reports whether the variant holds values of its own. Until it
+// does, the pods on nodes of its size get the Recommendation over all nodes.
+func (v RecommendationVariant) Trusted() bool {
+	return len(v.Containers) > 0
+}
+
 // ContainerRecommendation is the per-container recommended resource set. An
 // unset quantity means "leave the spec entry alone"; RemoveCPULimit and
 // RemoveMemoryLimit carry the explicit "strip the limit" intent.

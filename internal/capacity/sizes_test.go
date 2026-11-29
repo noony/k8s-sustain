@@ -91,6 +91,11 @@ func TestSizes_ListsTheSizeOfEveryNode(t *testing.T) {
 	if want := []string{"16c-64Gi", "64c-256Gi", "8c-32Gi"}; !slices.Equal(got.Present(), want) {
 		t.Errorf("sizes present = %v, want %v", got.Present(), want)
 	}
+	for size, want := range map[string]int{"8c-32Gi": 2, "16c-64Gi": 1, "64c-256Gi": 1, "4c-16Gi": 0} {
+		if n := got.Nodes(size); n != want {
+			t.Errorf("nodes of %s = %d, want %d", size, n, want)
+		}
+	}
 	if size, ok := got.Of("small-b"); !ok || size != "8c-32Gi" {
 		t.Errorf("size of small-b = %q (%v), want 8c-32Gi", size, ok)
 	}
@@ -98,6 +103,16 @@ func TestSizes_ListsTheSizeOfEveryNode(t *testing.T) {
 		if size, ok := got.Of(name); ok {
 			t.Errorf("size of %s = %q, want none", name, size)
 		}
+	}
+}
+
+// Node sizes sort by cores, then by memory, smallest first, where their names
+// alone would put 64 cores before 8.
+func TestCompareSizes_OrdersByCoresThenMemory(t *testing.T) {
+	got := []string{"64c-256Gi", "8c-64Gi", "not a size", "8c-32Gi", "16c-64Gi", "another"}
+	slices.SortFunc(got, capacity.CompareSizes)
+	if want := []string{"8c-32Gi", "8c-64Gi", "16c-64Gi", "64c-256Gi", "another", "not a size"}; !slices.Equal(got, want) {
+		t.Errorf("sorted = %v, want %v", got, want)
 	}
 }
 

@@ -161,10 +161,15 @@ type recResult struct {
 }
 
 // computeRecommendations assembles every identity under the policy's own
-// right-sizing spec and computes each, exactly as the controller would.
+// right-sizing spec and computes each, exactly as the controller would. A
+// DaemonSet is computed over all nodes alone, whatever the policy says: the
+// batch reports one value per identity, the one the savings rules count, so
+// the inputs per node size are not fetched to be dropped.
 func (s *Server) computeRecommendations(ctx context.Context, policy *sustainv1alpha1.Policy, workloads []*inventory.Identity) []recResult {
+	spec := policy.Spec.RightSizing
+	spec.DaemonSetSizing = sustainv1alpha1.DaemonSetSizingAllNodes
 	// One snapshot per request: it lists each namespace's autoscalers once.
-	assembled := recommender.Assemble(ctx, s.Inputs, autoscaler.NewNamespacedSnapshot(s.K8sClient), s.Capacity, s.Bounds, s.Clock.Now, policy.Spec.RightSizing, workloads)
+	assembled := recommender.Assemble(ctx, s.Inputs, autoscaler.NewNamespacedSnapshot(s.K8sClient), s.Capacity, s.Bounds, s.Clock.Now, spec, workloads)
 	out := make([]recResult, len(workloads))
 	for i, a := range assembled {
 		if a.Err != nil {
