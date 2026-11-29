@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	sustainv1alpha1 "github.com/noony/k8s-sustain/api/v1alpha1"
@@ -54,7 +55,7 @@ func variantAt(since time.Time, cpu string) wlrcache.Variant {
 
 func recordAgent(t *testing.T, c *cluster, d wlrcache.Decision, at time.Time) *sustainv1alpha1.WorkloadRecommendation {
 	t.Helper()
-	if err := wlrcache.Record(context.Background(), c, c.mustStored(t, agent), d, at, lifetimes); err != nil {
+	if _, err := wlrcache.Record(context.Background(), c, c.mustStored(t, agent), d, at, lifetimes); err != nil {
 		t.Fatalf("Record: %v", err)
 	}
 	return c.mustStored(t, agent)
@@ -293,5 +294,154 @@ func TestRecordCreatesNoVariantForASizeWithoutANode(t *testing.T) {
 	}
 	if seen := got.Status.Variants[small].LastSeen; !seen.Equal(&stored) {
 		t.Errorf("lastSeen = %v, want the stored %v", seen, stored)
+	}
+}
+
+// servedAgent is agentRecommendation holding the variants a pass stored under
+// Policy "p": the small size's, trusted at 100m, and the large size's, first
+// seen and not trusted yet.
+func servedAgent(now time.Time) *sustainv1alpha1.WorkloadRecommendation {
+	w := agentRecommendation(now)
+	seen := metav1.NewTime(now.Add(-time.Hour))
+	w.Status.Variants = map[string]sustainv1alpha1.RecommendationVariant{
+		small: {Since: seen, LastSeen: seen, Containers: map[string]sustainv1alpha1.ContainerRecommendation{"app": {CPURequest: qty("100m")}}},
+		large: {Since: seen, LastSeen: seen},
+	}
+	return w
+}
+
+func servedCPU(rec workload.Recommendation, size string) string {
+	app, ok := rec.ForNodeSize(size)["app"]
+	if !ok || app.CPURequest == nil {
+		return ""
+	}
+	return app.CPURequest.String()
+}
+
+// A read serves a DaemonSet's variants with its Recommendation over all nodes
+// and under the same rules: to pods of the Policy that computed them, before
+// servableUntil. A pod gets its node size's variant once that size is
+// trusted, and the Recommendation over all nodes for a size not trusted yet,
+// one the object holds no variant of, or one that is not known. Whatever
+// withholds the Recommendation over all nodes withholds every variant.
+func TestReadServesAVariantOnlyWhereTheRecommendationIsServed(t *testing.T) {
+	now := time.Now()
+	for _, tc := range []struct {
+		name   string
+		known  func() *sustainv1alpha1.WorkloadRecommendation
+		policy string
+		want   wlrcache.Verdict
+		// wantSmall is what a pod on a small node is served, empty for
+		// nothing.
+		wantSmall string
+	}{
+		{"fresh", func() *sustainv1alpha1.WorkloadRecommendation { return servedAgent(now) }, "p", wlrcache.Fresh, "100m"},
+		{"retained for a departed identity", func() *sustainv1alpha1.WorkloadRecommendation {
+			w := servableFor(servedAgent(now), now, 48*time.Hour)
+			w.Status.Departed = true
+			return w
+		}, "p", wlrcache.Retained, "100m"},
+		{"past its servableUntil", func() *sustainv1alpha1.WorkloadRecommendation {
+			return servableFor(servedAgent(now), now, -time.Minute)
+		}, "p", wlrcache.Stale, ""},
+		{"read for a pod of another Policy", func() *sustainv1alpha1.WorkloadRecommendation { return servedAgent(now) }, "q", wlrcache.Withheld, ""},
+		{"adopted by the pod's Policy, computed by the previous one", func() *sustainv1alpha1.WorkloadRecommendation {
+			w := servedAgent(now)
+			w.Spec.Policy = "q"
+			return w
+		}, "q", wlrcache.Withheld, ""},
+		{"variants left without a Recommendation over all nodes", func() *sustainv1alpha1.WorkloadRecommendation {
+			w := servedAgent(now)
+			w.Status.Containers = nil
+			return w
+		}, "p", wlrcache.NoData, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := wlrcache.Read(tc.known(), tc.policy, now)
+			if got.Verdict != tc.want {
+				t.Fatalf("verdict = %s, want %s", got.Verdict, tc.want)
+			}
+			if cpu := servedCPU(got.Recommendation, small); cpu != tc.wantSmall {
+				t.Errorf("a pod on a small node is served %q, want %q", cpu, tc.wantSmall)
+			}
+			if tc.wantSmall == "" {
+				if len(got.Recommendation.Variants) != 0 {
+					t.Errorf("variants = %v on a verdict that injects nothing", got.Recommendation.Variants)
+				}
+				return
+			}
+			for what, size := range map[string]string{"a size not trusted yet": large, "a size without a variant": "16c-64Gi", "a size that is not known": ""} {
+				if cpu := servedCPU(got.Recommendation, size); cpu != "200m" {
+					t.Errorf("a pod on a node of %s is served %q, want the 200m over all nodes", what, cpu)
+				}
+			}
+			if _, trusted := got.Recommendation.Variants[large]; trusted {
+				t.Errorf("variants = %v, want the size not trusted yet left out", got.Recommendation.Variants)
+			}
+		})
+	}
+}
+
+// An identity that is not a DaemonSet sized per node size reads as it always
+// did: its Recommendation, and no variant.
+func TestReadOfAnIdentityWithoutVariantsHoldsNone(t *testing.T) {
+	now := time.Now()
+	got := wlrcache.Read(computed(time.Minute, now), "p", now)
+	if got.Verdict != wlrcache.Fresh || got.Recommendation.Variants != nil || servedCPU(got.Recommendation, small) != "200m" {
+		t.Errorf("reading = %s %+v, want the fresh Recommendation and no variant", got.Verdict, got.Recommendation)
+	}
+}
+
+// What a Policy holds of a DaemonSet includes the variants it computed, and
+// nothing of another Policy's.
+func TestHeldIncludesTheTrustedVariants(t *testing.T) {
+	now := time.Now()
+	held := wlrcache.Held(servedAgent(now), "p")
+	if servedCPU(held, small) != "100m" || servedCPU(held, large) != "200m" || len(held.Variants) != 1 {
+		t.Errorf("held = %+v, want the small variant at 100m beside 200m over all nodes", held)
+	}
+	if other := wlrcache.Held(servedAgent(now), "q"); other.AllNodes != nil || other.Variants != nil {
+		t.Errorf("held for another Policy = %+v, want nothing", other)
+	}
+}
+
+// Record returns the object as it stored it, so the caller applies exactly
+// what the webhook serves from then on: a variant this decision computed, and
+// one it only kept from an earlier decision. An unchanged decision, which
+// writes nothing, returns the object it was given.
+func TestRecordReturnsWhatItStored(t *testing.T) {
+	now := time.Now().Truncate(time.Second)
+	c := newCluster(t, agentRecommendation(now))
+	recordAgent(t, c, sized([]string{small, large}, map[string]wlrcache.Variant{
+		small: variantAt(now.Add(-time.Hour), "100m"),
+		large: variantAt(now.Add(-time.Hour), "2"),
+	}), now)
+
+	known := c.mustStored(t, agent)
+	later := now.Add(time.Minute)
+	stored, err := wlrcache.Record(context.Background(), c, known, sized([]string{small, large}, map[string]wlrcache.Variant{
+		small: variantAt(now.Add(-time.Hour), "150m"),
+		large: {Since: now.Add(-time.Hour)},
+	}), later, lifetimes)
+	if err != nil {
+		t.Fatalf("Record: %v", err)
+	}
+	if after := c.mustStored(t, agent); !equality.Semantic.DeepEqual(stored.Status, after.Status) {
+		t.Errorf("returned status = %+v, stored %+v", stored.Status, after.Status)
+	}
+	held := wlrcache.Held(stored, "p")
+	if servedCPU(held, small) != "150m" || servedCPU(held, large) != "2" || servedCPU(held, "") != "250m" {
+		t.Errorf("held once recorded = %+v, want the small variant just computed, the large one kept and 250m over all nodes", held)
+	}
+
+	same, err := wlrcache.Record(context.Background(), c, stored, sized([]string{small, large}, map[string]wlrcache.Variant{
+		small: variantAt(now.Add(-time.Hour), "150m"),
+	}), later, lifetimes)
+	if err != nil || same != stored {
+		t.Errorf("unchanged Record = %p, %v; want the object it was given, %p", same, err, stored)
+	}
+
+	if failed, err := wlrcache.Record(context.Background(), c, nil, computedDecision("250m"), later, lifetimes); err == nil || failed != nil {
+		t.Errorf("Record into no object = %v, %v; want an error and no object", failed, err)
 	}
 }

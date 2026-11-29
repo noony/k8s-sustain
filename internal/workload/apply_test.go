@@ -283,7 +283,7 @@ func TestApply_EveryKindUnderEveryMode(t *testing.T) {
 				var acts podActions
 				p := New(acts.client(t, fx.objs...), mode.inPlace, testEvictionOpts()...)
 
-				out := p.Apply(context.Background(), fx.member, applyRecs, ApplySettings{DryRun: mode.dryRun, EvictLastReady: mode.evictLastReady})
+				out := p.Apply(context.Background(), fx.member, Recommendation{AllNodes: applyRecs}, ApplySettings{DryRun: mode.dryRun, EvictLastReady: mode.evictLastReady})
 				if out.Err != nil {
 					t.Fatalf("Apply: %v", out.Err)
 				}
@@ -342,7 +342,7 @@ func TestApply_RefusesMemberWithoutUID(t *testing.T) {
 			}
 			var acts podActions
 			p := New(acts.client(t, fx.objs...), true)
-			out := p.Apply(context.Background(), m, applyRecs, ApplySettings{})
+			out := p.Apply(context.Background(), m, Recommendation{AllNodes: applyRecs}, ApplySettings{})
 			if !errors.Is(out.Err, ErrRefused) {
 				t.Fatal("expected a member without UID to be refused")
 			}
@@ -363,7 +363,7 @@ func TestApply_RefusesWorkloadWithoutSelector(t *testing.T) {
 	p := New(acts.client(t, cpuPod("a", "50m")), true)
 	m := testMember()
 	m.Object.(*appsv1.DaemonSet).Spec.Selector = nil
-	if err := p.Apply(context.Background(), m, applyRecs, ApplySettings{}).Err; !errors.Is(err, ErrRefused) {
+	if err := p.Apply(context.Background(), m, Recommendation{AllNodes: applyRecs}, ApplySettings{}).Err; !errors.Is(err, ErrRefused) {
 		t.Fatal("expected a workload without selector to be refused")
 	}
 }
@@ -372,7 +372,7 @@ func TestApply_RefusesKindWithoutRule(t *testing.T) {
 	var acts podActions
 	p := New(acts.client(t), true)
 	m := Member{Kind: "ReplicaSet", Object: &appsv1.ReplicaSet{ObjectMeta: metav1.ObjectMeta{Name: "rs", UID: "rs-uid"}}, Containers: appContainers}
-	if err := p.Apply(context.Background(), m, applyRecs, ApplySettings{}).Err; !errors.Is(err, ErrRefused) {
+	if err := p.Apply(context.Background(), m, Recommendation{AllNodes: applyRecs}, ApplySettings{}).Err; !errors.Is(err, ErrRefused) {
 		t.Fatal("expected a kind without apply rule to be refused")
 	}
 }
@@ -381,7 +381,7 @@ func TestApply_RefusesObjectOfAnotherKind(t *testing.T) {
 	var acts podActions
 	p := New(acts.client(t), true)
 	m := Member{Kind: "CronJob", Object: &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: "j", UID: "j-uid"}}, Containers: appContainers}
-	if err := p.Apply(context.Background(), m, applyRecs, ApplySettings{}).Err; !errors.Is(err, ErrRefused) {
+	if err := p.Apply(context.Background(), m, Recommendation{AllNodes: applyRecs}, ApplySettings{}).Err; !errors.Is(err, ErrRefused) {
 		t.Fatal("expected a CronJob member carrying a Job to be refused")
 	}
 }
@@ -401,7 +401,7 @@ func TestApply_BarePodsAreNotListed(t *testing.T) {
 		},
 	})
 	p := New(c, true)
-	out := p.Apply(context.Background(), Member{Kind: "Pod", Pods: []*corev1.Pod{a, b}, Containers: appContainers}, applyRecs, ApplySettings{})
+	out := p.Apply(context.Background(), Member{Kind: "Pod", Pods: []*corev1.Pod{a, b}, Containers: appContainers}, Recommendation{AllNodes: applyRecs}, ApplySettings{})
 	if out.Err != nil {
 		t.Fatalf("Apply: %v", out.Err)
 	}
@@ -423,7 +423,7 @@ func TestApply_InPlaceOnlyMemberWithoutPods(t *testing.T) {
 		t.Run(m.Kind, func(t *testing.T) {
 			var acts podActions
 			p := New(acts.client(t, finishedRun), true)
-			out := p.Apply(context.Background(), m, applyRecs, ApplySettings{})
+			out := p.Apply(context.Background(), m, Recommendation{AllNodes: applyRecs}, ApplySettings{})
 			if out.Kind != ResultDone || out.Changed() != 0 || out.Pods != (PodCounts{}) {
 				t.Errorf("result = %+v, want a converged member with nothing changed and no pod counted", out)
 			}
@@ -449,7 +449,7 @@ func TestApply_InPlace_PendingPod(t *testing.T) {
 			var acts podActions
 			p := New(acts.client(t, fx.objs...), true, testEvictionOpts()...)
 
-			out := p.Apply(context.Background(), fx.member, applyRecs, ApplySettings{})
+			out := p.Apply(context.Background(), fx.member, Recommendation{AllNodes: applyRecs}, ApplySettings{})
 			if out.Err != nil {
 				t.Fatalf("Apply: %v", out.Err)
 			}
@@ -609,7 +609,7 @@ func TestApply_NothingToApplyIsIdle(t *testing.T) {
 					return errors.New("no pod may be read")
 				},
 			})
-			out := New(c, true).Apply(context.Background(), testMember(), tc.recs, tc.s)
+			out := New(c, true).Apply(context.Background(), testMember(), Recommendation{AllNodes: tc.recs}, tc.s)
 			if out.Kind != ResultIdle || out.Err != nil || out.Counted {
 				t.Errorf("result = %+v, want idle, uncounted", out)
 			}
@@ -626,7 +626,7 @@ func TestApply_DryRunThatCannotListCountsNothing(t *testing.T) {
 			return apierrors.NewServiceUnavailable("apiserver unavailable")
 		},
 	})
-	out := New(c, true).Apply(context.Background(), testMember(), applyRecs, ApplySettings{DryRun: true})
+	out := New(c, true).Apply(context.Background(), testMember(), Recommendation{AllNodes: applyRecs}, ApplySettings{DryRun: true})
 	if out.Kind != ResultCountedOnly || out.Err != nil || out.Counted {
 		t.Errorf("result = %+v, want counted-only without counts or error", out)
 	}
@@ -657,7 +657,7 @@ func TestApply_FailureNamesItsStep(t *testing.T) {
 		t.Run(tc.kind, func(t *testing.T) {
 			fx := kindFixtures()[tc.kind]
 			c := interceptor.NewClient(fake.NewClientBuilder().WithScheme(testScheme(t)).WithObjects(fx.objs...).Build(), failPods)
-			out := New(c, tc.inPlace, testEvictionOpts()...).Apply(context.Background(), fx.member, applyRecs, ApplySettings{EvictLastReady: true})
+			out := New(c, tc.inPlace, testEvictionOpts()...).Apply(context.Background(), fx.member, Recommendation{AllNodes: applyRecs}, ApplySettings{EvictLastReady: true})
 			if out.Kind != ResultFailed || out.Step != tc.want || !errors.Is(out.Err, unavailable) {
 				t.Errorf("result = %+v, want failed on %s", out, tc.want)
 			}
@@ -665,7 +665,7 @@ func TestApply_FailureNamesItsStep(t *testing.T) {
 	}
 	t.Run("kind without a rule", func(t *testing.T) {
 		m := Member{Kind: "ReplicaSet", Object: &appsv1.ReplicaSet{ObjectMeta: metav1.ObjectMeta{Name: "rs", UID: "rs-uid"}}, Containers: appContainers}
-		if out := New(fake.NewClientBuilder().Build(), true).Apply(context.Background(), m, applyRecs, ApplySettings{}); out.Step != StepPatch {
+		if out := New(fake.NewClientBuilder().Build(), true).Apply(context.Background(), m, Recommendation{AllNodes: applyRecs}, ApplySettings{}); out.Step != StepPatch {
 			t.Errorf("step = %q, want %q", out.Step, StepPatch)
 		}
 	})
@@ -702,7 +702,7 @@ func TestApply_ContainersAreWhatChangedOnThePods(t *testing.T) {
 			}
 			var acts podActions
 			p := New(acts.client(t, objs...), tc.inPlace, testEvictionOpts()...)
-			out := p.Apply(context.Background(), declaring(testMember(), tc.pods[0]), recs, ApplySettings{EvictLastReady: true})
+			out := p.Apply(context.Background(), declaring(testMember(), tc.pods[0]), Recommendation{AllNodes: recs}, ApplySettings{EvictLastReady: true})
 			if out.Err != nil {
 				t.Fatalf("Apply: %v", out.Err)
 			}
@@ -857,7 +857,7 @@ func TestApply_ChangesThatNeverEvict(t *testing.T) {
 				tol = *tc.tol
 			}
 
-			out := New(c, tc.inPlace, testEvictionOpts()...).Apply(context.Background(), declaring(tc.member, pod), tc.recs, ApplySettings{Tolerance: tol, EvictLastReady: true})
+			out := New(c, tc.inPlace, testEvictionOpts()...).Apply(context.Background(), declaring(tc.member, pod), Recommendation{AllNodes: tc.recs}, ApplySettings{Tolerance: tol, EvictLastReady: true})
 
 			if out.Kind != ResultDone {
 				t.Fatalf("result = %+v, want done", out)

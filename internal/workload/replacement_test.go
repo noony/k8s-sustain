@@ -95,7 +95,7 @@ func TestApply_WaitForAReplacementRunsOnTheClock(t *testing.T) {
 	clk := leapingClock{clocktesting.NewFakeClock(start)}
 	p := New(c, false, WithClock(clk), WithReadyTimeout(10*time.Minute), WithReadyPollInterval(time.Minute))
 
-	out := p.Apply(context.Background(), m, applyRecs, ApplySettings{})
+	out := p.Apply(context.Background(), m, Recommendation{AllNodes: applyRecs}, ApplySettings{})
 
 	if out.Kind != ResultFailed || !errors.Is(out.Err, errReplacementNotCreated) {
 		t.Fatalf("result = kind %v err %v, want failed on a replacement not created", out.Kind, out.Err)
@@ -120,7 +120,7 @@ func TestApply_ReplacementNeverCreatedCostsOnePod(t *testing.T) {
 		Build()
 	p := New(c, false, shortWaitOpts()...)
 
-	out := p.Apply(context.Background(), m, applyRecs, ApplySettings{})
+	out := p.Apply(context.Background(), m, Recommendation{AllNodes: applyRecs}, ApplySettings{})
 	if out.Kind != ResultFailed || out.Step != StepPatch || !errors.Is(out.Err, errReplacementNotCreated) {
 		t.Fatalf("pass 1 = kind %v step %q err %v, want failed at %q on a replacement not created", out.Kind, out.Step, out.Err, StepPatch)
 	}
@@ -128,7 +128,7 @@ func TestApply_ReplacementNeverCreatedCostsOnePod(t *testing.T) {
 		t.Fatalf("pass 1 evicted %v (result %v), want exactly %v", evicted, out.Evicted, want)
 	}
 
-	out = p.Apply(context.Background(), m, applyRecs, ApplySettings{})
+	out = p.Apply(context.Background(), m, Recommendation{AllNodes: applyRecs}, ApplySettings{})
 	if out.Kind != ResultFailed || out.Step != StepPatch || !errors.Is(out.Err, errShortOfPods) {
 		t.Fatalf("pass 2 = kind %v step %q err %v, want failed at %q on a member short of pods", out.Kind, out.Step, out.Err, StepPatch)
 	}
@@ -151,7 +151,7 @@ func TestApply_EveryEvictingKindWaitsForItsReplacement(t *testing.T) {
 			c := fake.NewClientBuilder().WithScheme(testScheme(t)).WithObjects(fx.objs...).
 				WithInterceptorFuncs(evictionInterceptor(&evicted)).Build()
 
-			out := New(c, false, shortWaitOpts()...).Apply(context.Background(), fx.member, applyRecs, ApplySettings{EvictLastReady: true})
+			out := New(c, false, shortWaitOpts()...).Apply(context.Background(), fx.member, Recommendation{AllNodes: applyRecs}, ApplySettings{EvictLastReady: true})
 			if out.Kind != ResultFailed || out.Step != StepPatch || !errors.Is(out.Err, errReplacementNotCreated) {
 				t.Fatalf("result = kind %v step %q err %v, want failed at %q on a replacement not created", out.Kind, out.Step, out.Err, StepPatch)
 			}
@@ -170,7 +170,7 @@ func TestApply_DaemonSetWantsItsDesiredNumberScheduled(t *testing.T) {
 		WithInterceptorFuncs(evictionInterceptor(&evicted)).
 		Build()
 
-	out := New(c, false, shortWaitOpts()...).Apply(context.Background(), m, applyRecs, ApplySettings{})
+	out := New(c, false, shortWaitOpts()...).Apply(context.Background(), m, Recommendation{AllNodes: applyRecs}, ApplySettings{})
 	if !errors.Is(out.Err, errReplacementNotCreated) {
 		t.Fatalf("err = %v, want a replacement not created", out.Err)
 	}
@@ -207,7 +207,7 @@ func TestApply_ScaleDownDuringTheWaitDoesNotStallTheLoop(t *testing.T) {
 		}).
 		Build()
 
-	out := New(c, false, testEvictionOpts()...).Apply(context.Background(), m, applyRecs, ApplySettings{EvictLastReady: true})
+	out := New(c, false, testEvictionOpts()...).Apply(context.Background(), m, Recommendation{AllNodes: applyRecs}, ApplySettings{EvictLastReady: true})
 	if out.Kind != ResultDone {
 		t.Fatalf("result = kind %v err %v, want done", out.Kind, out.Err)
 	}
@@ -239,7 +239,7 @@ func TestApply_ReplacementNotReadyHaltsTheLoop(t *testing.T) {
 		}).
 		Build()
 
-	out := New(c, false, shortWaitOpts()...).Apply(context.Background(), m, applyRecs, ApplySettings{})
+	out := New(c, false, shortWaitOpts()...).Apply(context.Background(), m, Recommendation{AllNodes: applyRecs}, ApplySettings{})
 	if out.Kind != ResultFailed || out.Step != StepPatch || !errors.Is(out.Err, errReplacementNotReady) {
 		t.Fatalf("result = kind %v step %q err %v, want failed at %q on a replacement not Ready", out.Kind, out.Step, out.Err, StepPatch)
 	}
@@ -265,7 +265,7 @@ func TestApply_EvictedPodThatRemainsHaltsTheLoop(t *testing.T) {
 		}).
 		Build()
 
-	out := New(c, false, shortWaitOpts()...).Apply(context.Background(), m, applyRecs, ApplySettings{})
+	out := New(c, false, shortWaitOpts()...).Apply(context.Background(), m, Recommendation{AllNodes: applyRecs}, ApplySettings{})
 	if !errors.Is(out.Err, errEvictedPodRemains) {
 		t.Fatalf("err = %v, want an evicted pod that remains", out.Err)
 	}
@@ -297,7 +297,7 @@ func TestApply_CrashLoopDuringTheWaitHaltsTheLoop(t *testing.T) {
 		Build()
 	p := New(c, false, testEvictionOpts()...)
 
-	out := p.Apply(context.Background(), m, applyRecs, ApplySettings{})
+	out := p.Apply(context.Background(), m, Recommendation{AllNodes: applyRecs}, ApplySettings{})
 	if out.Kind != ResultFailed || !errors.Is(out.Err, errCrashLoopBackOff) {
 		t.Fatalf("pass 1 = kind %v err %v, want the crash-loop halt", out.Kind, out.Err)
 	}
@@ -308,7 +308,7 @@ func TestApply_CrashLoopDuringTheWaitHaltsTheLoop(t *testing.T) {
 	// The wait only sees a crash loop that starts during the pass that
 	// evicted: without the gate, pass 2 would evict "b" before noticing the
 	// same replacement.
-	out = p.Apply(context.Background(), m, applyRecs, ApplySettings{})
+	out = p.Apply(context.Background(), m, Recommendation{AllNodes: applyRecs}, ApplySettings{})
 	if out.Kind != ResultFailed || !errors.Is(out.Err, errCrashLoopBackOff) {
 		t.Fatalf("pass 2 = kind %v err %v, want the crash-loop halt reported again", out.Kind, out.Err)
 	}
@@ -366,7 +366,7 @@ func TestApply_EvictsNothingWhileReplacementsAreUnhealthy(t *testing.T) {
 				b = b.WithObjects(tc.peer)
 			}
 
-			out := New(b.Build(), false, hourOpts()...).Apply(context.Background(), m, applyRecs, ApplySettings{Tolerance: tc.tol})
+			out := New(b.Build(), false, hourOpts()...).Apply(context.Background(), m, Recommendation{AllNodes: applyRecs}, ApplySettings{Tolerance: tc.tol})
 
 			if !slices.Equal(evicted, tc.wantEvicted) {
 				t.Errorf("evicted %v, want %v", evicted, tc.wantEvicted)
@@ -414,7 +414,7 @@ func TestApply_ShortMemberWithATerminatingPod(t *testing.T) {
 				WithInterceptorFuncs(replacingEvictions(&evicted, applyRecs)).
 				Build()
 
-			out := New(c, false, hourOpts()...).Apply(context.Background(), m, applyRecs, ApplySettings{})
+			out := New(c, false, hourOpts()...).Apply(context.Background(), m, Recommendation{AllNodes: applyRecs}, ApplySettings{})
 
 			if len(evicted) != 0 {
 				t.Errorf("evicted %v from a member short of a pod", evicted)
@@ -451,7 +451,7 @@ func TestApply_StaleUnhealthyPodIsStillEvicted(t *testing.T) {
 				WithInterceptorFuncs(replacingEvictions(&evicted, applyRecs)).
 				Build()
 
-			out := New(c, false, hourOpts()...).Apply(context.Background(), m, applyRecs, ApplySettings{})
+			out := New(c, false, hourOpts()...).Apply(context.Background(), m, Recommendation{AllNodes: applyRecs}, ApplySettings{})
 			if out.Kind != ResultDone {
 				t.Fatalf("result = kind %v err %v, want done", out.Kind, out.Err)
 			}
@@ -481,7 +481,7 @@ func TestApply_UnhealthyReplacementsWithNothingToEvict(t *testing.T) {
 				b = b.WithObjects(pod)
 			}
 
-			out := New(b.Build(), false, hourOpts()...).Apply(context.Background(), m, applyRecs, ApplySettings{})
+			out := New(b.Build(), false, hourOpts()...).Apply(context.Background(), m, Recommendation{AllNodes: applyRecs}, ApplySettings{})
 			if out.Kind != ResultDone || len(evicted) != 0 || out.Pods != (PodCounts{Total: len(tc.pods)}) {
 				t.Errorf("result = kind %v err %v pods %+v, evicted %v; want done, nothing evicted, every pod counted fresh",
 					out.Kind, out.Err, out.Pods, evicted)
@@ -507,7 +507,7 @@ func TestApply_InPlace_GateHoldsBackFallbackEvictionsNotResizes(t *testing.T) {
 		},
 	})
 
-	out := New(c, true, testEvictionOpts()...).Apply(context.Background(), m, applyRecs, ApplySettings{})
+	out := New(c, true, testEvictionOpts()...).Apply(context.Background(), m, Recommendation{AllNodes: applyRecs}, ApplySettings{})
 	if out.Kind != ResultFailed || !errors.Is(out.Err, errCrashLoopBackOff) {
 		t.Fatalf("result = kind %v err %v, want the crash-loop halt", out.Kind, out.Err)
 	}

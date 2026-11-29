@@ -101,7 +101,7 @@ func TestARetainedRecommendationIsServedAsLongAsItsObjectIsKept(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			computedAt := time.Now().Truncate(time.Second)
 			c := newCluster(t, computed(0, computedAt))
-			if err := wlrcache.Record(context.Background(), c, c.mustStored(t, web), tc.d, computedAt, lifetimes); err != nil {
+			if _, err := wlrcache.Record(context.Background(), c, c.mustStored(t, web), tc.d, computedAt, lifetimes); err != nil {
 				t.Fatalf("Record: %v", err)
 			}
 			known := c.mustStored(t, web)

@@ -168,8 +168,8 @@ func TestReadVerdictPerState(t *testing.T) {
 			if got.Verdict != tc.want {
 				t.Fatalf("verdict = %s, want %s", got.Verdict, tc.want)
 			}
-			if got.Verdict.Injects() != (got.Recs != nil) {
-				t.Errorf("verdict %s with recs %v: a Recommendation comes with an injecting verdict and only with one", got.Verdict, got.Recs)
+			if got.Verdict.Injects() != (got.Recommendation.AllNodes != nil) {
+				t.Errorf("verdict %s with recs %v: a Recommendation comes with an injecting verdict and only with one", got.Verdict, got.Recommendation)
 			}
 		})
 	}
@@ -198,7 +198,7 @@ func TestReadCarriesTheWholeRecommendation(t *testing.T) {
 		CPURequest: qty("200m"), MemoryRequest: qty("256Mi"), MemoryLimit: qty("512Mi"),
 		RemoveCPULimit: true,
 	}
-	got := wlrcache.Read(w, "p", now).Recs["app"]
+	got := wlrcache.Read(w, "p", now).Recommendation.AllNodes["app"]
 	if got.CPURequest.Cmp(*qty("200m")) != 0 || got.MemoryRequest.Cmp(*qty("256Mi")) != 0 ||
 		got.MemoryLimit.Cmp(*qty("512Mi")) != 0 {
 		t.Errorf("recs[app] = %+v, want the stored quantities", got)
@@ -229,7 +229,7 @@ func TestHeldIsOnlyWhatThePolicyComputed(t *testing.T) {
 		{"never computed", withoutRecommendation(now, sustainv1alpha1.OutcomeNoData), "p", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got := wlrcache.Held(tc.known(), tc.policy)
+			got := wlrcache.Held(tc.known(), tc.policy).AllNodes
 			if tc.want != (got != nil) {
 				t.Fatalf("held = %v, want a Recommendation: %v", got, tc.want)
 			}
@@ -602,13 +602,13 @@ func TestAnAdoptedRecommendationIsWithheldUntilTheAdoptingPolicyComputesItsOwn(t
 	for _, outcome := range []sustainv1alpha1.RecommendationOutcome{
 		sustainv1alpha1.OutcomeFetchFailed, sustainv1alpha1.OutcomeNoData, sustainv1alpha1.OutcomeTooYoung,
 	} {
-		if err := wlrcache.Record(context.Background(), c, c.mustStored(t, web), wlrcache.Decision{Outcome: outcome}, now, lifetimes); err != nil {
+		if _, err := wlrcache.Record(context.Background(), c, c.mustStored(t, web), wlrcache.Decision{Outcome: outcome}, now, lifetimes); err != nil {
 			t.Fatalf("Record %s: %v", outcome, err)
 		}
 		verdicts("q recorded "+string(outcome), wlrcache.Withheld, wlrcache.Withheld)
 	}
 
-	if err := wlrcache.Record(context.Background(), c, c.mustStored(t, web), computedDecision("300m"), now, lifetimes); err != nil {
+	if _, err := wlrcache.Record(context.Background(), c, c.mustStored(t, web), computedDecision("300m"), now, lifetimes); err != nil {
 		t.Fatalf("Record: %v", err)
 	}
 	if got := c.mustStored(t, web); got.Status.ComputedBy != "q" || cpuOf(t, got, "app") != "300m" {
@@ -634,7 +634,7 @@ func TestAConflictResolvedToTheOtherPolicyWithholdsTheFrozenRecommendation(t *te
 	if err != nil {
 		t.Fatalf("Ensure: %v", err)
 	}
-	if err := wlrcache.Record(context.Background(), c, known, wlrcache.Decision{Outcome: sustainv1alpha1.OutcomeFetchFailed}, now, lifetimes); err != nil {
+	if _, err := wlrcache.Record(context.Background(), c, known, wlrcache.Decision{Outcome: sustainv1alpha1.OutcomeFetchFailed}, now, lifetimes); err != nil {
 		t.Fatalf("Record: %v", err)
 	}
 
@@ -655,7 +655,7 @@ func TestRecordStoresIntoTheObjectEnsureReturnedWhileTheCacheLags(t *testing.T) 
 	}
 
 	now := time.Now()
-	if err := wlrcache.Record(context.Background(), c, known, computedDecision("250m"), now, lifetimes); err != nil {
+	if _, err := wlrcache.Record(context.Background(), c, known, computedDecision("250m"), now, lifetimes); err != nil {
 		t.Fatalf("Record must not depend on reading the object back: %v", err)
 	}
 
@@ -688,7 +688,7 @@ func TestRecordComputedStoresTheWholeRecommendation(t *testing.T) {
 			Limit:   []sustainv1alpha1.TraceStage{{Stage: "noLimit", Removed: true}},
 		}}},
 	}
-	if err := wlrcache.Record(context.Background(), c, known, d, now, lifetimes); err != nil {
+	if _, err := wlrcache.Record(context.Background(), c, known, d, now, lifetimes); err != nil {
 		t.Fatalf("Record: %v", err)
 	}
 
@@ -712,7 +712,7 @@ func TestRecordIsANoOpForAnUnchangedDecision(t *testing.T) {
 	now := time.Now()
 	record := func(d wlrcache.Decision, at time.Time) {
 		t.Helper()
-		if err := wlrcache.Record(context.Background(), c, c.mustStored(t, web), d, at, lifetimes); err != nil {
+		if _, err := wlrcache.Record(context.Background(), c, c.mustStored(t, web), d, at, lifetimes); err != nil {
 			t.Fatalf("Record: %v", err)
 		}
 	}
@@ -739,11 +739,11 @@ func TestRecordIsANoOpForAnUnchangedDecision(t *testing.T) {
 func TestRecordRefreshesObservedAtOnceItIsRefreshIntervalOld(t *testing.T) {
 	c := newCluster(t, computed(time.Hour, time.Now()))
 	start := time.Now()
-	if err := wlrcache.Record(context.Background(), c, c.mustStored(t, web), computedDecision("250m"), start, lifetimes); err != nil {
+	if _, err := wlrcache.Record(context.Background(), c, c.mustStored(t, web), computedDecision("250m"), start, lifetimes); err != nil {
 		t.Fatalf("Record: %v", err)
 	}
 	later := start.Add(wlrcache.RefreshInterval + time.Second)
-	if err := wlrcache.Record(context.Background(), c, c.mustStored(t, web), computedDecision("250m"), later, lifetimes); err != nil {
+	if _, err := wlrcache.Record(context.Background(), c, c.mustStored(t, web), computedDecision("250m"), later, lifetimes); err != nil {
 		t.Fatalf("Record: %v", err)
 	}
 	if got := c.mustStored(t, web).Status.ObservedAt; got.Time.Before(later.Add(-time.Second)) {
@@ -763,7 +763,7 @@ func TestRecordWritesTheTraceOnlyWithTheValues(t *testing.T) {
 		d.Traces = map[string]sustainv1alpha1.ContainerTrace{"app": {CPU: &sustainv1alpha1.ResourceTrace{
 			Request: []sustainv1alpha1.TraceStage{{Stage: "percentile", Value: qty(percentile)}, {Stage: "clamp", Value: &req}},
 		}}}
-		if err := wlrcache.Record(context.Background(), c, c.mustStored(t, web), d, now, lifetimes); err != nil {
+		if _, err := wlrcache.Record(context.Background(), c, c.mustStored(t, web), d, now, lifetimes); err != nil {
 			t.Fatalf("Record: %v", err)
 		}
 		return c.mustStored(t, web)
@@ -800,7 +800,7 @@ func TestRecordKeepsTheLastRecommendationForEveryOtherOutcome(t *testing.T) {
 			c := newCluster(t, stored)
 
 			d := wlrcache.Decision{Outcome: outcome}
-			if err := wlrcache.Record(context.Background(), c, c.mustStored(t, web), d, time.Now(), lifetimes); err != nil {
+			if _, err := wlrcache.Record(context.Background(), c, c.mustStored(t, web), d, time.Now(), lifetimes); err != nil {
 				t.Fatalf("Record: %v", err)
 			}
 
@@ -822,12 +822,12 @@ func TestRecordKeepsTheLastRecommendationForEveryOtherOutcome(t *testing.T) {
 // read it — so a record with nothing to land in must fail, never no-op.
 func TestRecordFailsWithoutAnObject(t *testing.T) {
 	c := newCluster(t)
-	if err := wlrcache.Record(context.Background(), c, nil, computedDecision("250m"), time.Now(), lifetimes); err == nil {
+	if _, err := wlrcache.Record(context.Background(), c, nil, computedDecision("250m"), time.Now(), lifetimes); err == nil {
 		t.Error("Record into no object returned nil")
 	}
 
 	gone := computed(time.Minute, time.Now())
-	if err := wlrcache.Record(context.Background(), c, gone, computedDecision("250m"), time.Now(), lifetimes); err == nil {
+	if _, err := wlrcache.Record(context.Background(), c, gone, computedDecision("250m"), time.Now(), lifetimes); err == nil {
 		t.Error("Record into an object that no longer exists returned nil")
 	}
 }
@@ -847,7 +847,7 @@ func TestADepartedIdentityCostsAtMostOneStatusWritePerRefreshInterval(t *testing
 	const cycles = 12
 	for i := range cycles {
 		now := start.Add(time.Duration(i) * cycle)
-		if err := wlrcache.Record(context.Background(), c, c.mustStored(t, web), departed, now, lifetimes); err != nil {
+		if _, err := wlrcache.Record(context.Background(), c, c.mustStored(t, web), departed, now, lifetimes); err != nil {
 			t.Fatalf("cycle %d: %v", i, err)
 		}
 		if v := wlrcache.Read(c.mustStored(t, web), "p", now).Verdict; v != wlrcache.Retained {
@@ -862,7 +862,7 @@ func TestADepartedIdentityCostsAtMostOneStatusWritePerRefreshInterval(t *testing
 	_, before := c.writes()
 	for i := range cycles {
 		now := start.Add(time.Duration(cycles+i) * cycle)
-		if err := wlrcache.Record(context.Background(), c, c.mustStored(t, web), nodata, now, lifetimes); err != nil {
+		if _, err := wlrcache.Record(context.Background(), c, c.mustStored(t, web), nodata, now, lifetimes); err != nil {
 			t.Fatalf("Record: %v", err)
 		}
 	}
@@ -878,7 +878,7 @@ func TestDepartedFollowsTheIdentity(t *testing.T) {
 	c := newCluster(t, computed(0, start))
 	departed := computedDecision("200m")
 	departed.Departed = true
-	if err := wlrcache.Record(context.Background(), c, c.mustStored(t, web), departed, start, lifetimes); err != nil {
+	if _, err := wlrcache.Record(context.Background(), c, c.mustStored(t, web), departed, start, lifetimes); err != nil {
 		t.Fatalf("Record: %v", err)
 	}
 	if v := wlrcache.Read(c.mustStored(t, web), "p", start.Add(24*time.Hour)).Verdict; v != wlrcache.Retained {
@@ -892,10 +892,10 @@ func TestDepartedFollowsTheIdentity(t *testing.T) {
 		t.Error("the claim on a live identity left it departed")
 	}
 
-	if err := wlrcache.Record(context.Background(), c, c.mustStored(t, web), departed, start.Add(time.Minute), lifetimes); err != nil {
+	if _, err := wlrcache.Record(context.Background(), c, c.mustStored(t, web), departed, start.Add(time.Minute), lifetimes); err != nil {
 		t.Fatalf("Record: %v", err)
 	}
-	if err := wlrcache.Record(context.Background(), c, c.mustStored(t, web), computedDecision("200m"), start.Add(2*time.Minute), lifetimes); err != nil {
+	if _, err := wlrcache.Record(context.Background(), c, c.mustStored(t, web), computedDecision("200m"), start.Add(2*time.Minute), lifetimes); err != nil {
 		t.Fatalf("Record: %v", err)
 	}
 	if c.mustStored(t, web).Status.Departed {
@@ -914,7 +914,7 @@ func TestRecordingConflictedFreezesTheRecommendationAndClearsDeparted(t *testing
 	c := newCluster(t, stored)
 
 	d := wlrcache.Decision{Outcome: sustainv1alpha1.OutcomeConflicted}
-	if err := wlrcache.Record(context.Background(), c, c.mustStored(t, web), d, now, lifetimes); err != nil {
+	if _, err := wlrcache.Record(context.Background(), c, c.mustStored(t, web), d, now, lifetimes); err != nil {
 		t.Fatalf("Record: %v", err)
 	}
 
@@ -955,7 +955,7 @@ func TestRecordStampsServableUntilByWhereTheIdentityStands(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := newCluster(t, computed(now.Sub(computedAt), now))
-			if err := wlrcache.Record(context.Background(), c, c.mustStored(t, web), tc.d, now, lifetimes); err != nil {
+			if _, err := wlrcache.Record(context.Background(), c, c.mustStored(t, web), tc.d, now, lifetimes); err != nil {
 				t.Fatalf("Record: %v", err)
 			}
 			if got := c.mustStored(t, web).Status.ServableUntil; !got.Time.Equal(tc.want) {
@@ -1006,7 +1006,7 @@ func TestOnlyAComputedRecordStampsAnUnstampedObject(t *testing.T) {
 		t.Run(string(outcome), func(t *testing.T) {
 			c := newCluster(t, unstamped())
 			d := wlrcache.Decision{Outcome: outcome}
-			if err := wlrcache.Record(context.Background(), c, c.mustStored(t, web), d, now, lifetimes); err != nil {
+			if _, err := wlrcache.Record(context.Background(), c, c.mustStored(t, web), d, now, lifetimes); err != nil {
 				t.Fatalf("Record: %v", err)
 			}
 			servedNothing(t, c.mustStored(t, web))
@@ -1014,7 +1014,7 @@ func TestOnlyAComputedRecordStampsAnUnstampedObject(t *testing.T) {
 	}
 	t.Run(string(sustainv1alpha1.OutcomeComputed), func(t *testing.T) {
 		c := newCluster(t, unstamped())
-		if err := wlrcache.Record(context.Background(), c, c.mustStored(t, web), computedDecision("250m"), now, lifetimes); err != nil {
+		if _, err := wlrcache.Record(context.Background(), c, c.mustStored(t, web), computedDecision("250m"), now, lifetimes); err != nil {
 			t.Fatalf("Record: %v", err)
 		}
 		got := c.mustStored(t, web)
@@ -1062,7 +1062,7 @@ func TestAStableRecommendationStaysServableThroughALatePass(t *testing.T) {
 			passes := 3 + int(2*wlrcache.RefreshInterval/interval)
 			for i := range passes {
 				at := start.Add(time.Duration(i) * interval)
-				if err := wlrcache.Record(context.Background(), c, c.mustStored(t, web), computedDecision("250m"), at, l); err != nil {
+				if _, err := wlrcache.Record(context.Background(), c, c.mustStored(t, web), computedDecision("250m"), at, l); err != nil {
 					t.Fatalf("pass %d: %v", i, err)
 				}
 				lateNext := at.Add(2*interval - time.Second)

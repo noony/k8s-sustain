@@ -249,9 +249,13 @@ type Decision struct {
 // observedAt, and so servableUntil, once it is RefreshInterval old, so a
 // stable Recommendation never goes stale. A missing object is an error, never
 // a silent no-op: the caller must not act as if the decision were stored.
-func Record(ctx context.Context, c client.Client, known *sustainv1alpha1.WorkloadRecommendation, d Decision, now time.Time, l Lifetimes) error {
+//
+// It returns the object as stored, known itself when nothing was written:
+// what the webhook serves from now on, which the caller applies (Held)
+// without re-reading it.
+func Record(ctx context.Context, c client.Client, known *sustainv1alpha1.WorkloadRecommendation, d Decision, now time.Time, l Lifetimes) (*sustainv1alpha1.WorkloadRecommendation, error) {
 	if known == nil {
-		return errNotEnsured
+		return nil, errNotEnsured
 	}
 	desired := *known.Status.DeepCopy()
 	desired.Outcome = d.Outcome
@@ -272,12 +276,12 @@ func Record(ctx context.Context, c client.Client, known *sustainv1alpha1.Workloa
 		desired.ObservedAt.Equal(&known.Status.ObservedAt) &&
 		desired.ServableUntil.Equal(&known.Status.ServableUntil) &&
 		variantsSeenAlike(known.Status.Variants, desired.Variants) {
-		return nil
+		return known, nil
 	}
 	patched := known.DeepCopy()
 	patched.Status = desired
 	if err := c.Status().Patch(ctx, patched, client.MergeFrom(known)); err != nil {
-		return fmt.Errorf("recording %s into WorkloadRecommendation %s/%s: %w", d.Outcome, known.Namespace, known.Name, err)
+		return nil, fmt.Errorf("recording %s into WorkloadRecommendation %s/%s: %w", d.Outcome, known.Namespace, known.Name, err)
 	}
-	return nil
+	return patched, nil
 }

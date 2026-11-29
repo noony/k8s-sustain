@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"errors"
 	"maps"
 	"slices"
 	"testing"
@@ -12,6 +13,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	clocktesting "k8s.io/utils/clock/testing"
+	"k8s.io/utils/ptr"
 
 	sustainv1alpha1 "github.com/noony/k8s-sustain/api/v1alpha1"
 	promclient "github.com/noony/k8s-sustain/internal/prometheus"
@@ -208,5 +210,90 @@ func TestReconcile_AllNodesStoresNoVariantAndRemovesStoredOnes(t *testing.T) {
 	calls := inputs.Calls()
 	if last := calls[len(calls)-1].Requests; len(last) != 1 || last[0].NodeSizes != 0 {
 		t.Errorf("fetched %+v under AllNodes, want no inputs per node size asked for", last)
+	}
+}
+
+// ongoingDaemonSets manages DaemonSets as Ongoing: a pass drives running pods
+// toward what it stored.
+func ongoingDaemonSets(name string) *sustainv1alpha1.Policy {
+	ongoing := sustainv1alpha1.UpdateModeOngoing
+	return policyManaging(name, sustainv1alpha1.UpdateTypes{DaemonSet: &ongoing})
+}
+
+// agentPodOn is a Ready pod of the DaemonSet establishedDaemonSet returns as
+// name, bound to node and requesting cpu.
+func agentPodOn(ns, name, node, cpu string) *corev1.Pod {
+	return &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Namespace: ns, Name: name + "-" + node, UID: types.UID(name + "-" + node + "-uid"),
+			Labels:          map[string]string{"app": name},
+			Annotations:     map[string]string{sustainv1alpha1.PolicyAnnotation: "p"},
+			OwnerReferences: []metav1.OwnerReference{{APIVersion: "apps/v1", Kind: "DaemonSet", Name: name, UID: types.UID(name + "-uid"), Controller: ptr.To(true)}},
+		},
+		Spec: corev1.PodSpec{
+			NodeName: node,
+			Containers: []corev1.Container{{Name: "app", Resources: corev1.ResourceRequirements{
+				Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse(cpu)},
+			}}},
+		},
+		Status: corev1.PodStatus{
+			Phase:      corev1.PodRunning,
+			Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}},
+		},
+	}
+}
+
+// A pass applies to each pod of a DaemonSet what it stored for the pod's node
+// size, which is what the webhook serves a replacement: the Recommendation
+// over all nodes while a size is not trusted, then that size's variant. A
+// variant a later pass computes nothing for, and keeps, is still what its
+// pods are held to: read from the pass's verdict instead, they would be
+// resized back to the value over all nodes and away from what the webhook
+// injects.
+func TestReconcile_AppliesToEachDaemonSetPodWhatItStoredForItsNodeSize(t *testing.T) {
+	const ns = "served"
+	id := identityOf(ns, "DaemonSet", "agent")
+	inputs := recommendertest.NewStaticInputs().
+		Set(id, podUsage(2, 800<<20)...).
+		SetForSize(id, smallNodes, podUsage(0.2, 100<<20)...).
+		SetForSize(id, largeNodes, podUsage(2, 800<<20)...)
+	small, large := readyNode("small", "8", "32Gi"), readyNode("large", "64", "256Gi")
+	r := reconcilerWithInputs(t, inputs, true, ongoingDaemonSets("p"), establishedDaemonSet(ns, "agent", "p"),
+		&small, &large, agentPodOn(ns, "agent", "small", "100m"), agentPodOn(ns, "agent", "large", "100m"))
+	clk := clocktesting.NewFakeClock(time.Now())
+	r.Clock = clk
+	r.Capacity = recommendertest.StaticCapacity{Nodes: []corev1.Node{small, large}}
+
+	reconcileOnce(t, r, "p")
+
+	if onSmall, onLarge := podCPU(t, r, ns, "agent-small"), podCPU(t, r, ns, "agent-large"); onSmall != "2" || onLarge != "2" {
+		t.Fatalf("pods request %s on the small node and %s on the large one, want the 2 cores over all nodes while no size is trusted", onSmall, onLarge)
+	}
+
+	clk.Step(recommender.MinWorkloadAge + time.Minute)
+	reconcileOnce(t, r, "p")
+
+	if onSmall, onLarge := podCPU(t, r, ns, "agent-small"), podCPU(t, r, ns, "agent-large"); onSmall != "200m" || onLarge != "2" {
+		t.Fatalf("pods request %s on the small node and %s on the large one, want each its node size's variant: 200m and 2", onSmall, onLarge)
+	}
+	if stale := gaugeOf(t, "k8s_sustain_workload_stale_pods", ns, "DaemonSet", "agent"); stale != 0 {
+		t.Errorf("stale pods = %v, want none: each pod runs its own variant", stale)
+	}
+
+	inputs.Fail(id, errors.New("reset")).
+		Set(id, podUsage(2, 800<<20)...).
+		SetForSize(id, largeNodes, podUsage(2, 800<<20)...)
+	clk.Step(time.Minute)
+	reconcileOnce(t, r, "p")
+
+	kept := getWLRFor(t, r, ns, "DaemonSet", "agent").Status.Variants[smallNodes].Containers["app"]
+	if kept.CPURequest == nil || kept.CPURequest.String() != "200m" {
+		t.Fatalf("small variant = %+v, want the 200m kept through a pass that computed nothing for it", kept)
+	}
+	if onSmall := podCPU(t, r, ns, "agent-small"); onSmall != "200m" {
+		t.Errorf("pod on the small node requests %s, want it left on the 200m its WorkloadRecommendation still holds for its size", onSmall)
+	}
+	if stale := gaugeOf(t, "k8s_sustain_workload_stale_pods", ns, "DaemonSet", "agent"); stale != 0 {
+		t.Errorf("stale pods = %v, want none", stale)
 	}
 }

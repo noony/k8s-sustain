@@ -199,7 +199,7 @@ func controllerStores(t *testing.T, c client.Client, policy string, recs map[str
 		t.Fatalf("Ensure: %v", err)
 	}
 	decision := wlrcache.Decision{Outcome: sustainv1alpha1.OutcomeComputed, Recs: recs}
-	if err := wlrcache.Record(context.Background(), c, known, decision, at, l); err != nil {
+	if _, err := wlrcache.Record(context.Background(), c, known, decision, at, l); err != nil {
 		t.Fatalf("Record: %v", err)
 	}
 }

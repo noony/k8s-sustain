@@ -68,7 +68,7 @@ func TestApply_LastReadyPodOnEveryWayToAnEviction(t *testing.T) {
 				}
 				p := New(c, tc.inPlace, WithClock(clocktesting.NewFakeClock(stagedNow)), WithResizeDeferredTimeout(deferredTimeout))
 
-				out := p.Apply(context.Background(), m, stagedRecs, ApplySettings{EvictLastReady: evict})
+				out := p.Apply(context.Background(), m, Recommendation{AllNodes: stagedRecs}, ApplySettings{EvictLastReady: evict})
 
 				if out.Kind != ResultDone {
 					t.Fatalf("result = kind %v err %v, want done", out.Kind, out.Err)
@@ -115,7 +115,7 @@ func TestApply_PodThatIsNotReadyIsAlwaysEvicted(t *testing.T) {
 			var acts podActions
 			c := acts.client(t, m.Object, rs, tc.pod(pod("p", "50m")))
 
-			out := New(c, tc.inPlace, testEvictionOpts()...).Apply(context.Background(), m, applyRecs, ApplySettings{})
+			out := New(c, tc.inPlace, testEvictionOpts()...).Apply(context.Background(), m, Recommendation{AllNodes: applyRecs}, ApplySettings{})
 
 			if want := []string{"p"}; out.Kind != ResultDone || !slices.Equal(acts.evicted, want) || len(out.KeptLastReady) != 0 {
 				t.Errorf("result = kind %v err %v, evicted %v, kept %v; want done with %v evicted", out.Kind, out.Err, acts.evicted, out.KeptLastReady, want)
@@ -167,7 +167,7 @@ func TestApply_WhatStandsInForTheLastReadyPod(t *testing.T) {
 				WithInterceptorFuncs(replacingEvictions(&evicted, applyRecs)).
 				Build()
 
-			out := New(c, false, testEvictionOpts()...).Apply(context.Background(), testMember(), applyRecs, ApplySettings{})
+			out := New(c, false, testEvictionOpts()...).Apply(context.Background(), testMember(), Recommendation{AllNodes: applyRecs}, ApplySettings{})
 
 			if out.Kind != ResultDone {
 				t.Fatalf("result = kind %v err %v, want done", out.Kind, out.Err)
@@ -212,7 +212,7 @@ func TestApply_LastReadyPodIsEvictedOnceTheOthersAreReplaced(t *testing.T) {
 		}).
 		Build()
 
-	out := New(c, false, testEvictionOpts()...).Apply(context.Background(), m, applyRecs, ApplySettings{})
+	out := New(c, false, testEvictionOpts()...).Apply(context.Background(), m, Recommendation{AllNodes: applyRecs}, ApplySettings{})
 
 	if out.Kind != ResultDone {
 		t.Fatalf("result = kind %v err %v, want done", out.Kind, out.Err)
@@ -251,7 +251,7 @@ func TestApply_LastReadyPodStaysWhileTheReplacementIsNotReady(t *testing.T) {
 		}).
 		Build()
 
-	out := New(c, false, shortWaitOpts()...).Apply(context.Background(), m, applyRecs, ApplySettings{})
+	out := New(c, false, shortWaitOpts()...).Apply(context.Background(), m, Recommendation{AllNodes: applyRecs}, ApplySettings{})
 
 	if out.Kind != ResultFailed || !errors.Is(out.Err, errReplacementNotReady) {
 		t.Fatalf("result = kind %v err %v, want failed on a replacement not Ready", out.Kind, out.Err)
@@ -336,7 +336,7 @@ func TestApply_LastReadyPodIsAskedAgainAsTheWaitLeftIt(t *testing.T) {
 				Build()
 			p := New(c, true, WithClock(clocktesting.NewFakeClock(stagedNow)), WithResizeDeferredTimeout(deferredTimeout))
 
-			out := p.Apply(context.Background(), m, stagedRecs, ApplySettings{})
+			out := p.Apply(context.Background(), m, Recommendation{AllNodes: stagedRecs}, ApplySettings{})
 
 			if out.Kind != ResultDone {
 				t.Fatalf("result = kind %v err %v, want done", out.Kind, out.Err)
@@ -376,7 +376,7 @@ func TestApply_LastReadyPodUnknownEvictsNothing(t *testing.T) {
 		}).
 		Build()
 
-	out := New(c, false, testEvictionOpts()...).Apply(context.Background(), testMember(), applyRecs, ApplySettings{})
+	out := New(c, false, testEvictionOpts()...).Apply(context.Background(), testMember(), Recommendation{AllNodes: applyRecs}, ApplySettings{})
 
 	if out.Kind != ResultFailed || out.Step != StepPatch || !errors.Is(out.Err, unavailable) {
 		t.Errorf("result = kind %v step %q err %v, want failed at %q on the list", out.Kind, out.Step, out.Err, StepPatch)
@@ -408,7 +408,7 @@ func TestApply_EvictingTheLastReadyPodListsNoPodsForIt(t *testing.T) {
 		}).
 		Build()
 
-	out := New(c, false, WithReadyPollInterval(time.Millisecond)).Apply(context.Background(), testMember(), applyRecs, ApplySettings{EvictLastReady: true})
+	out := New(c, false, WithReadyPollInterval(time.Millisecond)).Apply(context.Background(), testMember(), Recommendation{AllNodes: applyRecs}, ApplySettings{EvictLastReady: true})
 
 	if want := []string{"a"}; out.Kind != ResultDone || !slices.Equal(evicted, want) {
 		t.Fatalf("result = kind %v err %v, asked to evict %v; want done, %v asked", out.Kind, out.Err, evicted, want)

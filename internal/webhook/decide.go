@@ -92,7 +92,7 @@ func (h *Handler) decide(ctx context.Context, pod *corev1.Pod) admission {
 		return a
 	}
 	reading := wlrcache.Read(known, policy.Name, time.Now())
-	a.source, a.verdict, a.held = recommendationSource(reading.Verdict), reading.Verdict.String(), reading.Recs
+	a.source, a.verdict, a.held = recommendationSource(reading.Verdict), reading.Verdict.String(), reading.Recommendation.AllNodes
 	observed := wlrcache.BuildObservedResources(pod.Spec.Containers, pod.Spec.InitContainers)
 	if wlrcache.ShouldRequest(known, policy.Name, observed) {
 		a.stub = &stubRequest{known: known, identity: g.Identity, policy: policy.Name, observed: observed}
@@ -102,7 +102,7 @@ func (h *Handler) decide(ctx context.Context, pod *corev1.Pod) admission {
 		return a
 	}
 
-	inj := workload.Inject(pod.Spec.Containers, pod.Spec.InitContainers, policy.Spec.RightSizing.ExcludeInitContainers, reading.Recs)
+	inj := workload.Inject(pod.Spec.Containers, pod.Spec.InitContainers, policy.Spec.RightSizing.ExcludeInitContainers, reading.Recommendation.AllNodes)
 	a.recs = inj.Recs
 	switch {
 	case len(inj.Recs) == 0:

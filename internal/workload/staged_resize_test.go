@@ -148,7 +148,7 @@ func TestApply_StagedResizeTheKubeletHasNotEnacted(t *testing.T) {
 			var acts podActions
 			p := New(acts.client(t, objs...), true, WithClock(clocktesting.NewFakeClock(stagedNow)), WithResizeDeferredTimeout(deferredTimeout))
 
-			out := p.Apply(context.Background(), m, stagedRecs, ApplySettings{EvictLastReady: true})
+			out := p.Apply(context.Background(), m, Recommendation{AllNodes: stagedRecs}, ApplySettings{EvictLastReady: true})
 
 			if out.Kind != ResultDone {
 				t.Fatalf("result = kind %v err %v, want done", out.Kind, out.Err)
@@ -186,7 +186,7 @@ func TestApply_DryRun_CountsAStagedRequestTheKubeletHasNotEnacted(t *testing.T) 
 			pod.Status.ContainerStatuses = []corev1.ContainerStatus{{Name: "app", Resources: tc.running}}
 			var acts podActions
 
-			out := New(acts.client(t, objs...), true).Apply(context.Background(), m, stagedRecs, ApplySettings{DryRun: true})
+			out := New(acts.client(t, objs...), true).Apply(context.Background(), m, Recommendation{AllNodes: stagedRecs}, ApplySettings{DryRun: true})
 
 			if want := (PodCounts{Total: 1, Stale: tc.wantStale}); out.Kind != ResultCountedOnly || out.Pods != want {
 				t.Errorf("result = kind %v pods %+v, want counted only with %+v", out.Kind, out.Pods, want)
@@ -286,7 +286,7 @@ func TestApply_ChangedRecommendationOnAStagedResize(t *testing.T) {
 			var acts podActions
 			p := New(acts.client(t, objs...), true, WithClock(clocktesting.NewFakeClock(stagedNow)), WithResizeDeferredTimeout(deferredTimeout))
 
-			out := p.Apply(context.Background(), m, recs, ApplySettings{EvictLastReady: true})
+			out := p.Apply(context.Background(), m, Recommendation{AllNodes: recs}, ApplySettings{EvictLastReady: true})
 
 			if out.Kind != ResultDone {
 				t.Fatalf("result = kind %v err %v, want done", out.Kind, out.Err)
@@ -372,7 +372,7 @@ func TestApply_StagedSmallIncreaseNeverEvicts(t *testing.T) {
 			var acts podActions
 			p := New(acts.client(t, objs...), true, WithClock(clocktesting.NewFakeClock(stagedNow)), WithResizeDeferredTimeout(deferredTimeout))
 
-			out := p.Apply(context.Background(), m, recs, ApplySettings{Tolerance: tol, EvictLastReady: true})
+			out := p.Apply(context.Background(), m, Recommendation{AllNodes: recs}, ApplySettings{Tolerance: tol, EvictLastReady: true})
 
 			if out.Kind != ResultDone {
 				t.Fatalf("result = kind %v err %v, want done", out.Kind, out.Err)
@@ -407,7 +407,7 @@ func TestApply_CrashLoopOnAnUnenactedResizeDoesNotHaltThePass(t *testing.T) {
 	var acts podActions
 	p := New(acts.client(t, objs...), true, WithClock(clocktesting.NewFakeClock(stagedNow)))
 
-	out := p.Apply(context.Background(), m, stagedRecs, ApplySettings{EvictLastReady: true})
+	out := p.Apply(context.Background(), m, Recommendation{AllNodes: stagedRecs}, ApplySettings{EvictLastReady: true})
 
 	if out.Kind != ResultDone {
 		t.Fatalf("result = kind %v err %v, want done", out.Kind, out.Err)
@@ -512,7 +512,7 @@ func TestApply_PodIsJudgedAsTheWaitForAReplacementLeftIt(t *testing.T) {
 				Build()
 			p := New(c, true, WithClock(clk), WithResizeDeferredTimeout(deferredTimeout))
 
-			out := p.Apply(context.Background(), m, stagedRecs, ApplySettings{})
+			out := p.Apply(context.Background(), m, Recommendation{AllNodes: stagedRecs}, ApplySettings{})
 
 			if out.Kind != ResultDone {
 				t.Fatalf("result = kind %v err %v, want done", out.Kind, out.Err)

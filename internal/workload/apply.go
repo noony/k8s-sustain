@@ -179,22 +179,26 @@ func (r *Result) countSuppressed(resource corev1.ResourceName, direction Directi
 	r.Suppressed[Suppression{Resource: resource, Direction: direction}]++
 }
 
-// Apply drives a member's pods toward recs, the identity's Recommendation,
-// narrowed to the containers the member declares. Pods are resized in place
-// where the cluster supports it and otherwise evicted one at a time, so the
-// webhook injects recs into the replacement, and only while the member has the
-// pods it wants and those already carrying recs are healthy. Unless s says
-// otherwise, the member's last Ready pod is not evicted. Pods of in-place-only
-// kinds are never evicted.
-func (p *Patcher) Apply(ctx context.Context, m Member, recs map[string]ContainerRecommendation, s ApplySettings) Result {
+// Apply drives a member's pods toward rec, the identity's Recommendation,
+// narrowed to the containers the member declares. Each pod is judged against
+// its own Recommendation, which for a DaemonSet holding variants is the one
+// of its node's size (docs/adr/0016): what it is resized to, whether it
+// counts stale, and whether it is evidence that replacements arrive healthy.
+// Pods are resized in place where the cluster supports it and otherwise
+// evicted one at a time, so the webhook injects its Recommendation into the
+// replacement, and only while the member has the pods it wants and those
+// already carrying theirs are healthy. Unless s says otherwise, the member's
+// last Ready pod is not evicted. Pods of in-place-only kinds are never
+// evicted.
+func (p *Patcher) Apply(ctx context.Context, m Member, rec Recommendation, s ApplySettings) Result {
 	logger := log.FromContext(ctx)
-	recs = Inject(m.Containers, m.InitContainers, false, recs).Recs
-	if len(recs) == 0 {
+	rec = rec.narrowed(m.Containers, m.InitContainers)
+	if len(rec.AllNodes) == 0 {
 		logger.V(1).Info("no recommendation for the member's containers, nothing to apply")
 		return Result{Kind: ResultIdle}
 	}
 	if s.RecommendOnly != "" {
-		logger.Info("recommend-only: applying nothing", "source", s.RecommendOnly, "recommendations", recs)
+		logger.Info("recommend-only: applying nothing", "source", s.RecommendOnly, "recommendations", rec.AllNodes, "variants", rec.Variants)
 		return Result{Kind: ResultIdle}
 	}
 	rule, ok := applyRules[m.Kind]
@@ -206,6 +210,10 @@ func (p *Patcher) Apply(ctx context.Context, m Member, recs map[string]Container
 		step = StepResize
 	}
 	pods, err := rule.podsOf(ctx, p.client, m)
+	var t targets
+	if err == nil {
+		t, err = p.targetsOf(ctx, rec, pods)
+	}
 	switch {
 	case err != nil && s.DryRun:
 		// Not a failure: a dry run touches no pod.
@@ -214,14 +222,14 @@ func (p *Patcher) Apply(ctx context.Context, m Member, recs map[string]Container
 	case err != nil:
 		return Result{Kind: ResultFailed, Step: step, Err: err}
 	case s.DryRun:
-		return Result{Kind: ResultCountedOnly, Pods: countPods(pods, recs, s.Tolerance, nil), Counted: true}
+		return Result{Kind: ResultCountedOnly, Pods: countPods(pods, t, s.Tolerance, nil), Counted: true}
 	}
-	logger.V(1).Info("applying recommendations", "recommendations", recs)
+	logger.V(1).Info("applying recommendations", "recommendations", rec.AllNodes, "variants", rec.Variants)
 	var res Result
 	if rule.inPlaceOnly {
-		res, err = p.resizeInPlaceOnly(ctx, pods, recs, s)
+		res, err = p.resizeInPlaceOnly(ctx, pods, t, s)
 	} else {
-		res, err = p.recycle(ctx, rule, m, pods, recs, s)
+		res, err = p.recycle(ctx, rule, m, pods, t, s)
 	}
 	if err != nil {
 		res.Kind, res.Step, res.Err = ResultFailed, step, err
