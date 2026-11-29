@@ -50,8 +50,12 @@ type admission struct {
 	// read found; both are empty when nothing was read.
 	source  string
 	verdict string
-	// held is the Recommendation the verdict injects, recs the part of it
-	// that names the pod's containers.
+	// nodeSize is the node size whose variant the pod is served, empty when
+	// it is served the Recommendation over all nodes.
+	nodeSize string
+	// held is the Recommendation the verdict injects, the pod's node size's
+	// for a DaemonSet holding a variant of it, and recs the part of it that
+	// names the pod's containers.
 	held map[string]workload.ContainerRecommendation
 	recs map[string]workload.ContainerRecommendation
 	// writes are the containers the response sets resources on; only an
@@ -68,7 +72,10 @@ type admission struct {
 // it; the stub request, the one effect an admission can call for, is left in
 // the admission it returns for admit to run. A pod is injected only when a
 // Policy governs it and its identity's WorkloadRecommendation holds a
-// Recommendation that Policy computed for it, fresh or retained.
+// Recommendation that Policy computed for it, fresh or retained. A DaemonSet's
+// pod is injected the variant of its node's size, and the Recommendation over
+// all nodes whenever that size is not known for certain or holds no variant
+// (docs/adr/0016).
 func (h *Handler) decide(ctx context.Context, pod *corev1.Pod) admission {
 	govCtx, govCancel := context.WithTimeout(ctx, governanceTimeout)
 	g, err := governance.Decide(govCtx, governance.Pod(pod), admissionReader{h})
@@ -84,15 +91,17 @@ func (h *Handler) decide(ctx context.Context, pod *corev1.Pod) admission {
 	policy := g.Policy
 	a.policy, a.mode = policy.Name, g.Mode
 
+	// One deadline for the WorkloadRecommendation and the Node: both are
+	// informer-cache reads.
 	readCtx, readCancel := context.WithTimeout(ctx, recommendationReadTimeout)
+	defer readCancel()
 	known, err := h.storedRecommendation(readCtx, g.Identity)
-	readCancel()
 	if err != nil {
 		a.reason, a.source, a.err = reasonRecommendationUnreadable, RecSourceError, err
 		return a
 	}
 	reading := wlrcache.Read(known, policy.Name, time.Now())
-	a.source, a.verdict, a.held = recommendationSource(reading.Verdict), reading.Verdict.String(), reading.Recommendation.AllNodes
+	a.source, a.verdict = recommendationSource(reading.Verdict), reading.Verdict.String()
 	observed := wlrcache.BuildObservedResources(pod.Spec.Containers, pod.Spec.InitContainers)
 	if wlrcache.ShouldRequest(known, policy.Name, observed) {
 		a.stub = &stubRequest{known: known, identity: g.Identity, policy: policy.Name, observed: observed}
@@ -102,7 +111,9 @@ func (h *Handler) decide(ctx context.Context, pod *corev1.Pod) admission {
 		return a
 	}
 
-	inj := workload.Inject(pod.Spec.Containers, pod.Spec.InitContainers, policy.Spec.RightSizing.ExcludeInitContainers, reading.Recommendation.AllNodes)
+	a.nodeSize = h.variantFor(readCtx, pod, policy, reading.Recommendation)
+	a.held = reading.Recommendation.ForNodeSize(a.nodeSize)
+	inj := workload.Inject(pod.Spec.Containers, pod.Spec.InitContainers, policy.Spec.RightSizing.ExcludeInitContainers, a.held)
 	a.recs = inj.Recs
 	switch {
 	case len(inj.Recs) == 0:
@@ -133,6 +144,9 @@ func (h *Handler) logAdmission(logger logr.Logger, pod *corev1.Pod, a admission)
 	}
 	if a.verdict != "" {
 		logger = logger.WithValues("verdict", a.verdict)
+	}
+	if a.nodeSize != "" {
+		logger = logger.WithValues("nodeSize", a.nodeSize)
 	}
 	switch a.reason {
 	case reasonPanic:
