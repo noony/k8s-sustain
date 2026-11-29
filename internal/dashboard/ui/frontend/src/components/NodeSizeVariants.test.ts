@@ -69,6 +69,9 @@ describe('NodeSizeVariants', () => {
     expect(row[2]).toContain('Not trusted yet')
     expect(row[2]).toContain('Pods on these nodes get the all-nodes Recommendation.')
     expect(row[2]).toContain('First seen 1 hour ago.')
+    expect(w.find('.form-helper').text()).toContain(
+      "trusted once the DaemonSet has had data for it for 4 hours, or for the Policy's longest window when that is shorter",
+    )
     expect(w.find('[data-test="trace"]').exists()).toBe(false)
   })
 

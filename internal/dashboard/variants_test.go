@@ -211,11 +211,11 @@ func TestHandleWorkloadDetail_ShowsVariantsWithoutNodeCountWhenNodesCannotBeRead
 
 // A Simulation of a DaemonSet computes, beside its value over all nodes, one
 // variant per node size its inputs hold, each from that size's own usage: a
-// size its WorkloadRecommendation has seen for the minimum workload age is
+// size its WorkloadRecommendation has seen for recommender.VariantTrustAge is
 // trusted, one first seen now is not and has no values.
 func TestRunSimulation_ComputesADaemonSetsVariants(t *testing.T) {
 	now := time.Now().Truncate(time.Second)
-	since := now.Add(-recommender.MinWorkloadAge - time.Minute)
+	since := now.Add(-recommender.VariantTrustAge)
 	srv, _ := newDaemonSetServer(t, now, agentRecommendation(map[string]sustainv1alpha1.RecommendationVariant{
 		smallNodes: {Since: metav1.NewTime(since), LastSeen: metav1.NewTime(now)},
 	}))
@@ -241,6 +241,48 @@ func TestRunSimulation_ComputesADaemonSetsVariants(t *testing.T) {
 	}
 	if large.Trusted || len(large.Containers) != 0 || len(large.Trace) != 0 || *large.Nodes != 1 || large.Since != now.UTC().Format(time.RFC3339) {
 		t.Errorf("large = %+v, want it not trusted, first seen now, on 1 node", large)
+	}
+}
+
+// A Simulation trusts a size as the controller would under the settings it
+// runs with: a size seen for an hour, longer than a workload waits, is not
+// trusted under the Policy's default windows, and is under an override whose
+// longest window is that hour.
+func TestRunSimulation_TrustsASizeForTheSettingsItRunsWith(t *testing.T) {
+	now := time.Now().Truncate(time.Second)
+	for name, tc := range map[string]struct {
+		override string
+		trusted  bool
+	}{
+		"the Policy's windows":         {"", false},
+		"windows overridden to 1h":     {`{"resourcesConfigs":{"cpu":{"window":"1h"},"memory":{"window":"30m"}}}`, true},
+		"one window overridden to 1h":  {`{"resourcesConfigs":{"cpu":{"window":"1h"}}}`, false},
+		"windows overridden to 5m":     {`{"resourcesConfigs":{"cpu":{"window":"5m"},"memory":{"window":"5m"}}}`, true},
+		"windows overridden above 4h":  {`{"resourcesConfigs":{"cpu":{"window":"6h"},"memory":{"window":"6h"}}}`, false},
+		"sized over all nodes instead": {`{"daemonSetSizing":"AllNodes"}`, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv, _ := newDaemonSetServer(t, now, agentRecommendation(map[string]sustainv1alpha1.RecommendationVariant{
+				smallNodes: {Since: metav1.NewTime(now.Add(-time.Hour)), LastSeen: metav1.NewTime(now)},
+			}))
+			req := simulateRequest{Namespace: "default", OwnerKind: "DaemonSet", OwnerName: "agent"}
+			if tc.override != "" {
+				req.Override = json.RawMessage(tc.override)
+			}
+
+			res, err := srv.runSimulation(context.Background(), req)
+			if err != nil {
+				t.Fatalf("runSimulation: %v", err)
+			}
+
+			if res.Outcome != sustainv1alpha1.OutcomeComputed {
+				t.Errorf("outcome = %q, want the DaemonSet, a day old, Computed over all nodes", res.Outcome)
+			}
+			trusted := len(res.Variants) > 0 && res.Variants[0].NodeSize == smallNodes && res.Variants[0].Trusted
+			if trusted != tc.trusted {
+				t.Errorf("small size trusted = %v in %+v, want %v", trusted, res.Variants, tc.trusted)
+			}
+		})
 	}
 }
 

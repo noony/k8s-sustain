@@ -33,7 +33,8 @@ function limit(value: string | undefined, removed: boolean | undefined): string 
     <p class="form-helper">
       A pod of this DaemonSet gets the values of its node's size, computed from the pods on nodes of
       that size alone. A size that is not trusted yet has no values of its own: its pods get the
-      all-nodes Recommendation.
+      all-nodes Recommendation. A size is trusted once the DaemonSet has had data for it for 4
+      hours, or for the Policy's longest window when that is shorter.
     </p>
     <div class="table-wrap">
       <table class="variants-table">

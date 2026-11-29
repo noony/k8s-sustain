@@ -395,7 +395,7 @@ func TestSeries_ADaemonSetsRecommendedGaugesCarryOneSeriesPerTrustedNodeSize(t *
 		t.Fatalf("recommended cpu by node size = %v, want the 2 cores over all nodes alone while no size is trusted", got)
 	}
 
-	clk.Step(recommender.MinWorkloadAge + time.Minute)
+	clk.Step(recommender.VariantTrustAge)
 	reconcileOnce(t, r, "p")
 
 	if got := recommendedCPUBySize(t, ns, "DaemonSet", "agent"); !maps.Equal(got, map[string]float64{"": 2, smallNodes: 0.2, largeNodes: 2}) {
