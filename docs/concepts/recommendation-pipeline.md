@@ -99,19 +99,27 @@ The 10 minutes are read from the node's `Ready` condition (`lastTransitionTime`)
 
 **What a node offers.** A candidate offers its `allocatable` less the requests of the pods that run nowhere else, its DaemonSet pods and the mirror pods of its static pods, less a margin of 1% of what is left, for CPU and for memory. A node with nothing left of either holds no pod and is no candidate.
 
-**The capacity.** The capacity is one node's offer, for both resources: the pod is fitted to the candidate on which it keeps the most, the one with the highest `min(1, free CPU / wanted CPU, free memory / wanted memory)`, where wanted is the pod request before the fit. Ties go to the higher sum of the two ratios, then to the larger CPU. A node that holds the pod as it is therefore always wins, and nothing is trimmed; a pod no candidate holds whole gives up some of one resource on the node that leaves it most of both, and is never fitted to the CPU of one node and the memory of another.
+**The capacity.** The capacity is one node's offer, for both resources. Only a candidate that holds the pod's floors (see below), CPU and memory at once, can be picked: the fit lowers no request below its floor, so a pod trimmed to any other node would still not fit it. Among those, the pod is fitted to the candidate on which it keeps the most, the one with the highest `min(1, free CPU / wanted CPU, free memory / wanted memory)`, where wanted is the pod request before the fit. Ties go:
 
-**Several members.** The pod of an identity with several members must fit each of them. Each member has its own candidates and its own node, picked as above, and the capacity is, for CPU and for memory, the tightest of those nodes. A member with no candidate bounds nothing.
+1. under a Policy that keeps [integer CPU](#integer-cpu), to the node that holds the most of the pod once its qualifying containers are rounded up: the same ratio, with the rounded CPU as the wanted CPU;
+2. to the higher sum of the two ratios;
+3. to the larger CPU.
+
+A node that holds the pod as it is therefore always wins, and nothing is trimmed; of several such nodes, one with room for the rounding to integer CPU wins. A pod no candidate holds whole gives up some of one resource on the node that leaves it most of both, and is never fitted to the CPU of one node and the memory of another.
+
+**Several members.** The pod of an identity with several members must fit each of them. Each member has its own candidates and its own node, picked as above, and the capacity is, for CPU and for memory, the tightest of those nodes. A member with no candidate, or with none that holds the floors, bounds nothing.
 
 **No candidate.** With no candidate node, no capacity is known and nothing is fitted: a node pool scaled to zero, a selector no node satisfies yet, or nodes that all became `Ready` less than 10 minutes ago are not a capacity of zero. Nodes an autoscaler could add are not counted either.
 
+**No candidate holds the floors.** When what the pod uses fits none of its candidates, nothing is fitted either, and the requests stay as computed, headroom included: no trimming makes the pod fit, and its usage is proof that a larger node held it.
+
 The controller and the dashboard each read the cluster's Nodes and Pods at most once a minute. When the read fails, the pass computes without the stage and logs it once; a failed read is not kept.
 
-**The pod request.** The pod request of a resource is the sum of the final requests of the identity's regular and sidecar containers. A container the Policy does not recommend — its request is kept, it has no usage to recommend from, or it is an excluded sidecar — counts with the request it declares. A classic init container runs before the others and is fitted on its own.
+**The pod request.** The pod request of a resource is the sum of the final requests of the identity's regular and sidecar containers. A container the Policy does not recommend — its request is kept, it has no usage to recommend from, or it is an excluded sidecar — counts with the request it runs with: the one it declares, or, when it declares a limit and no request, that limit, which the apiserver gives it as its request. A classic init container runs before the others and is fitted on its own.
 
 **The fit.** When the pod request exceeds the capacity, every recommended container's request is lowered by one common factor so that the sum fits, rounded down to a whole millicore or MiB.
 
-**The floor.** A request is never lowered below what its signals read — the highest of the usage percentile and the OOM floor, before headroom — nor below `minAllowed`. The fit therefore trims only headroom and coordination. Observed usage is itself proof that a node held the container, which keeps a cluster whose large nodes exist only on demand (node auto-provisioning, a pool scaled to zero) from being sized down to the small nodes present when the pass ran. A container its floor holds leaves the others to give up more; when the floors alone exceed the capacity, every request stays at its floor.
+**The floor.** A request is never lowered below what its signals read — the highest of the usage percentile and the OOM floor, before headroom — nor below `minAllowed`. The fit therefore trims only headroom and coordination. Observed usage is itself proof that a node held the container, which keeps a cluster whose large nodes exist only on demand (node auto-provisioning, a pool scaled to zero) from being sized down to the small nodes present when the pass ran. A container its floor holds leaves the others to give up more. The floors together always fit the node picked, so the fitted pod does too.
 
 A request the fit lowered was set by no signal: the `determined` fact of an `oomFloor` stage is `false` then, as after a clamp.
 
@@ -150,7 +158,7 @@ The apiserver rejects a pod whose containers break a LimitRange of its namespace
 
 A request a LimitRange moved was set by no signal: the `determined` fact of an `oomFloor` stage is `false` then, as after a clamp.
 
-The rounding to [integer CPU](#integer-cpu) follows the LimitRange and overrides none of these bounds: it moves a CPU request only within `maxAllowed`, the capacity the node fit reads and the LimitRange's `min` and `max`.
+The rounding to [integer CPU](#integer-cpu) follows the LimitRange and overrides none of these bounds: it moves a CPU request only within `maxAllowed`, the node the node fit picked and the LimitRange's `min` and `max`, and never lowers it below the node fit's floor.
 
 What the bound does not model: `type: Pod` items, which bound the sum of a pod's containers, and `PersistentVolumeClaim` items. A pod a `Pod` item rejects is not prevented here. A resource the Recommendation does not size (`keepRequest`, or no usage to recommend from) is left as the pod declares it and as the namespace defaults it, whatever the namespace then makes of it.
 
@@ -162,13 +170,15 @@ Under the kubelet's static CPU manager policy, a container gets exclusive cores 
 
 **The rounding.** The CPU request of a qualifying container is rounded up to the next integer CPU: `1870m` becomes `2`, `2100m` becomes `3`, `300m` becomes `1`. It is the last stage of the CPU request side, so it rounds the request the node fit and the LimitRange left. Memory is not touched.
 
-**Bounds.** The request is rounded down instead when rounding up would pass one of:
+**Bounds.** The request is not rounded up when that would pass one of:
 
-- the Policy's `maxAllowed`: with `maxAllowed: 2500m`, `2100m` becomes `2`;
-- what the node the [node fit](#node-fit) settled on holds beside the pod's other containers, where the node fit applies. The capacity bounds the pod, so qualifying containers are rounded in the order the pod lists them, each within what the others leave at that point. A classic init container, which runs alone, has the whole capacity;
+- the Policy's `maxAllowed`;
+- what the node the [node fit](#node-fit) picked holds beside the pod's other containers, where the pod is fitted. The capacity bounds the pod, so qualifying containers are rounded in the order the pod lists them, each within what the others leave at that point. A classic init container, which runs alone, has the whole capacity;
 - the `max` of the namespace's LimitRanges.
 
-It is never rounded down below 1 CPU, below `minAllowed`, or below the `min` of the namespace's LimitRanges. When no whole number of CPUs fits between those and the bound above, the request stays as the earlier stages left it, and the container will not get exclusive cores.
+It is then rounded down, but never below what the container uses: the floor of the [node fit](#node-fit), what the signals read before headroom. With `maxAllowed: 2500m`, a request of `2280m` made of `1900m` of usage and 20% of headroom becomes `2`; a request of `2100m` that is all usage stays `2100m`. Nor is it rounded down below 1 CPU, below `minAllowed`, or below the `min` of the namespace's LimitRanges. When no whole number of CPUs fits between those and the bound above, the request stays as the earlier stages left it, unrounded, and the container will not get exclusive cores. That is also what happens when a LimitRange's `max` has already cut the request below what the container uses: the capped request stands.
+
+**The node.** The rounding is not held to a node picked without it. The node fit picks its node knowing what the rounding would ask for: when a candidate holds the pod with every qualifying container rounded up, the pod is fitted to such a node and each is rounded up; otherwise, of the candidates that hold the pod as it is, the one with the most CPU is picked, which leaves the rounding the most room. Keeping more of what the pod wants still comes first: a node on which the pod would have to give up more CPU or memory is not picked for the sake of an integer. A pod that is not fitted, because no candidate holds what it uses, is rounded up without regard to any node.
 
 **The limit.** The limit strategy runs on the rounded request. The Policy CRD requires `keepIntegerCPU` to come with `equalsToRequest` or `keepLimitRequestRatio` on CPU, and a qualifying container's ratio is 1, so its CPU limit equals the rounded request under either. The pod is Guaranteed only if its memory limit equals its memory request too, in every container: use one of the same two strategies for memory on a workload declared Guaranteed. The CRD cannot check that a pod is Guaranteed.
 
@@ -304,9 +314,9 @@ The trace is the record of how a Recommendation was derived. `recommender.Comput
 | `headroom` | request | after headroom, rounded up | — |
 | `clamp` | request | after `minAllowed`/`maxAllowed` | — |
 | `coordination` | request | after the factors and the second clamp | `overheadFactor`, `replicaFactor` (CPU with a `replicaBudgetAnchor`), `scaled` (what the factors produced, when the clamp replaced it) |
-| `nodeFit` | request | the request fitted to the largest node the pod can land on | `capacity` (what the node the pod was fitted to has left of the resource), `candidates` (how many nodes the pod can land on: those of the member the capacity comes from, for an identity with several; absent for a DaemonSet's variant), `podRequest` (the requests judged against it, before the fit: the pod's, or a classic init container's own), `floor` (set when the floor held this container above its share) |
+| `nodeFit` | request | the request fitted to the largest node the pod can land on | `capacity` (what the node the pod was fitted to has left of the resource), `candidates` (how many nodes the pod can land on: those of the member the capacity comes from, for an identity with several; absent for a DaemonSet's variant), `podRequest` (the requests judged against it, before the fit: the pod's, or a classic init container's own), `floor` (set when the floor held this container above its share). The capacity is always that of a node holding the pod's floors |
 | `limitRange` | request | the request within the namespace's LimitRanges | the bounds that moved it: `min`, `max`, `ratio` (it was raised to meet a kept limit) |
-| `integerCPU` | request (CPU) | the request rounded to an integer CPU, or the request as it was when no integer CPU fits its bounds | `from` (the request before rounding), `bounded` (what stopped it rounding up, when it rounded down or could not round: `maxAllowed`, `capacity` or `limitRange`) |
+| `integerCPU` | request (CPU) | the request rounded to an integer CPU, or the request as it was when no integer CPU fits its bounds | `from` (the request before rounding), `bounded` (what stopped it rounding up, when it rounded down or could not round: `maxAllowed`, `capacity`, the node the pod is fitted to, or `limitRange`). A value equal to `from` means it could not round |
 | `keepLimit`, `noLimit`, `equalsToRequest`, `requestsLimitsRatio`, `keepLimitRequestRatio` | limit | the limit the strategy set; for a kept limit the container's own, absent when it has none | `ratio` |
 | a limit-side signal's name | limit | what it contributed, before rounding up to a whole millicore or MiB, whether or not that raised the limit | its own |
 | `limitRange` | limit | the limit within the namespace's LimitRanges | the bounds that moved it: `min`, `max`, `ratio`, `default` (the default limit a missing limit was set from), `lowestDefault` (the lowest of the namespace's differing default limits, which a kept limit was set to) |
@@ -324,7 +334,7 @@ One stage is not `Compute`'s. When a pass has no data for a resource, no signal 
 
 The stages before it are those of that last computation, the limit's included. See [A resource without data](workload-recommendations.md#a-resource-without-data) for when a value is kept.
 
-**Pod-level stages ignore retained values.** The [node fit](#node-fit) and its floor, and the capacity the rounding to [integer CPU](#integer-cpu) stays within, sum what the pass computed. A resource the pass had no data for is counted like one the Policy does not recommend, at what its container declares, even when the `WorkloadRecommendation` retains another value for it.
+**Pod-level stages ignore retained values.** The [node fit](#node-fit) and its floor, and the capacity the rounding to [integer CPU](#integer-cpu) stays within, sum what the pass computed. A resource the pass had no data for is counted like one the Policy does not recommend, at the request its container runs with (the one it declares, or its limit when it declares no request), even when the `WorkloadRecommendation` retains another value for it.
 
 A [Simulation](../guides/dashboard.md#policy-simulator) computes a trace of its own, which the Simulator shows with its values, and never has a `retained` stage: a resource without data has no value there. The workload detail page shows only the stored trace, since what explains the applied values is what the controller stored.
 

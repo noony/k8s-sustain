@@ -47,7 +47,8 @@ small nodes is fitted to that pool, not to the largest node of the cluster. A
 node offers its `allocatable` less the requests of its DaemonSet pods and
 static pods, less a margin of 1%. Nodes an autoscaler could add are not
 counted, and a pool scaled to zero leaves its pods unfitted rather than fitted
-to nothing. The second is each node's size, its CPU cores and its memory to the nearest
+to nothing. So does a pod that already uses more than any of its nodes holds:
+a pod is only ever fitted to a node that holds what it uses. The second is each node's size, its CPU cores and its memory to the nearest
 GiB: a DaemonSet's pod stays on one node for life, so a DaemonSet gets one
 recommendation per node size, computed from its pods on nodes of that size and
 fitted to them, and each of its pods runs the one of its own node's size (see
