@@ -37,10 +37,17 @@ the tools below.
 
 ## What k8s-sustain reads of the nodes
 
-k8s-sustain reads Nodes for two things. The first is the capacity of the
-largest `Ready`, schedulable node, so that a recommendation never asks for more
-than any node can hold (see [Node fit](recommendation-pipeline.md#node-fit)).
-The second is each node's size, its CPU cores and its memory to the nearest
+k8s-sustain reads Nodes for two things. The first is what each node has left
+for a pod, so that a recommendation never asks for more than the largest node
+its pod can land on holds (see [Node fit](recommendation-pipeline.md#node-fit)).
+The nodes a pod can land on are those its pod template's node selector,
+required node affinity and tolerations admit, among the nodes that have been
+`Ready` for 10 minutes and are not cordoned: a workload pinned to a pool of
+small nodes is fitted to that pool, not to the largest node of the cluster. A
+node offers its `allocatable` less the requests of its DaemonSet pods and
+static pods, less a margin of 1%. Nodes an autoscaler could add are not
+counted, and a pool scaled to zero leaves its pods unfitted rather than fitted
+to nothing. The second is each node's size, its CPU cores and its memory to the nearest
 GiB: a DaemonSet's pod stays on one node for life, so a DaemonSet gets one
 recommendation per node size, computed from its pods on nodes of that size and
 fitted to them, and each of its pods runs the one of its own node's size (see

@@ -47,7 +47,7 @@ A signal's stage sits on the request side (base or adjuster) or on the limit sid
 
 Every stage of a signal works from the same context: the resource's Policy settings, the container as the identity declares it (the union of its members' containers, with the requests and limits they declare, not a live pod's), completed with the defaults of its namespace's [LimitRanges](#limitranges), the instant the computation runs as of, and, on the limit side, the final request.
 
-Every resource goes through the same fixed chain. Request side: base signals, adjusters, headroom, the min/max clamp, autoscaler coordination, the fit to the largest node, the namespace's LimitRanges, then, for CPU under a Policy that asks for it, the rounding to integer CPU. Limit side: the Policy's limit strategy applied to the final request, limit adjusters, the namespace's LimitRanges, then the guard. The order is not configurable.
+Every resource goes through the same fixed chain. Request side: base signals, adjusters, headroom, the min/max clamp, autoscaler coordination, the fit to the largest node the pod can land on, the namespace's LimitRanges, then, for CPU under a Policy that asks for it, the rounding to integer CPU. Limit side: the Policy's limit strategy applied to the final request, limit adjusters, the namespace's LimitRanges, then the guard. The order is not configurable.
 
 The chain runs in passes over the identity's containers: the request side of every container up to coordination, the node fit, which judges the pod as a whole, the LimitRange bound on every request, the rounding to integer CPU, which judges the pod again, then every container's limit side, so each limit derives from the final request.
 
@@ -73,7 +73,7 @@ The recommender runs each container through the following stages, in order:
     - **Overhead.** Multiply by `(100 / hpa_target_pct) × 1.10`, or by 1 for a resource the autoscaler has no `averageUtilization` target on.
     - **Replica-budget correction (CPU only).** When `autoscalerCoordination.replicaBudgetAnchor` is set, multiply the CPU request by `clamp(current_replicas / target_replicas, 0.5, 2.0)`, where `target_replicas = round(min + anchor × (max - min))` — see [Autoscaler Coordination](autoscaler-coordination.md#replica-budget-correction-opt-in).
     - **Clamp again.** The clamps from step 6 are re-applied so explicit policy caps survive coordination.
-8. **Node fit.** Unless the Policy sets `nodeFit: Disabled`, the pod's requests are kept within what the largest node can hold — see [Node fit](#node-fit). A DaemonSet is never fitted to the largest node: each of its [variants](#variants) is fitted to the nodes of its own size.
+8. **Node fit.** Unless the Policy sets `nodeFit: Disabled`, the pod's requests are kept within what the largest node the pod can land on holds — see [Node fit](#node-fit). A DaemonSet is never fitted this way: each of its [variants](#variants) is fitted to the nodes of its own size.
 9. **LimitRange, on the request.** The request is raised to the `min` and capped at the `max` of the namespace's LimitRanges, and raised to meet a kept limit their ratio applies to — see [LimitRanges](#limitranges). This bound wins over every stage before it.
 10. **Integer CPU (CPU only).** Under a Policy that sets `keepIntegerCPU: true`, the CPU request of a container declaring integer CPU is rounded to an integer CPU, within every bound above — see [Integer CPU](#integer-cpu).
 11. **Limit strategy.** Apply the `limits` strategy to the final request: `equalsToRequest`, `requestsLimitsRatio` (request × ratio) and `keepLimitRequestRatio` (request × the container's current limit-to-request ratio) derive a limit; `noLimit` removes it; `keepLimit`, the default, keeps the container's own limit. `keepLimitRequestRatio` keeps the container's limit when it has no request or no limit to take a ratio from.
@@ -85,9 +85,27 @@ Every stage that runs is recorded in the identity's `WorkloadRecommendation` as 
 
 ## Node fit
 
-A request larger than any node leaves every new pod of the identity Pending. Headroom on a container that already uses most of a node, the coordination factors, or the sum of a pod's containers can each produce one. The node fit runs after coordination and judges the pod as a whole.
+A request larger than any node its pod can land on leaves every new pod of the identity Pending. Headroom on a container that already uses most of a node, the coordination factors, or the sum of a pod's containers can each produce one. The node fit runs after coordination and judges the pod as a whole.
 
-**The capacity.** For CPU and for memory, the capacity is the most a pod can request on any node now: over the nodes that are `Ready` and not cordoned, the highest `allocatable` less the requests of the DaemonSet-owned pods running on that node. The two resources are taken independently, so they may come from different nodes: the capacity is an upper bound, not a node. The controller and the dashboard each read it from the cluster's Nodes and Pods at most once a minute. When the read fails, the pass computes without the stage and logs it once; a failed read is not kept. With no schedulable node, or none with room left, no capacity is known and nothing is fitted.
+**The candidate nodes.** A pod is fitted to the nodes it can land on. A node is a candidate when all of these hold:
+
+- it is `Ready`, and has been for 10 minutes, and it is not cordoned;
+- its labels satisfy the pod template's `nodeSelector` and its `requiredDuringSchedulingIgnoredDuringExecution` node affinity, `matchExpressions` and `matchFields` alike, where one matching term is enough, as for the scheduler;
+- the pod template tolerates every `NoSchedule` and `NoExecute` taint the node carries. A `PreferNoSchedule` taint keeps no pod away and is ignored.
+
+A bare pod is matched with its own spec. An identity with no member left has no template, and every node `Ready` for 10 minutes and not cordoned is a candidate.
+
+The 10 minutes are read from the node's `Ready` condition (`lastTransitionTime`), so a node that lives a few minutes never raises a Recommendation, and nothing is remembered between passes: a node that stops being `Ready` or is cordoned stops counting at once, and one that becomes `Ready` again waits 10 minutes again.
+
+**What a node offers.** A candidate offers its `allocatable` less the requests of the pods that run nowhere else, its DaemonSet pods and the mirror pods of its static pods, less a margin of 1% of what is left, for CPU and for memory. A node with nothing left of either holds no pod and is no candidate.
+
+**The capacity.** The capacity is one node's offer, for both resources: the pod is fitted to the candidate on which it keeps the most, the one with the highest `min(1, free CPU / wanted CPU, free memory / wanted memory)`, where wanted is the pod request before the fit. Ties go to the higher sum of the two ratios, then to the larger CPU. A node that holds the pod as it is therefore always wins, and nothing is trimmed; a pod no candidate holds whole gives up some of one resource on the node that leaves it most of both, and is never fitted to the CPU of one node and the memory of another.
+
+**Several members.** The pod of an identity with several members must fit each of them. Each member has its own candidates and its own node, picked as above, and the capacity is, for CPU and for memory, the tightest of those nodes. A member with no candidate bounds nothing.
+
+**No candidate.** With no candidate node, no capacity is known and nothing is fitted: a node pool scaled to zero, a selector no node satisfies yet, or nodes that all became `Ready` less than 10 minutes ago are not a capacity of zero. Nodes an autoscaler could add are not counted either.
+
+The controller and the dashboard each read the cluster's Nodes and Pods at most once a minute. When the read fails, the pass computes without the stage and logs it once; a failed read is not kept.
 
 **The pod request.** The pod request of a resource is the sum of the final requests of the identity's regular and sidecar containers. A container the Policy does not recommend — its request is kept, it has no usage to recommend from, or it is an excluded sidecar — counts with the request it declares. A classic init container runs before the others and is fitted on its own.
 
@@ -97,7 +115,9 @@ A request larger than any node leaves every new pod of the identity Pending. Hea
 
 A request the fit lowered was set by no signal: the `determined` fact of an `oomFloor` stage is `false` then, as after a clamp.
 
-What the fit does not model: node selectors, taints, tolerations and affinity. A pod restricted to a node pool smaller than the cluster's largest node can still get a request that pool cannot hold. A DaemonSet's pods must fit every node the DaemonSet targets rather than the largest one, so a DaemonSet's value over all nodes is left as computed; each of its [variants](#variants) is fitted to the nodes of its own size instead.
+**What the fit does not model.** Pod affinity and anti-affinity, topology spread constraints, the node affinity of a volume, host ports, extended resources (GPUs, for instance) and the overhead of a runtime class. A pod held to a node by one of these can still get a request that node cannot hold.
+
+A DaemonSet's pods must fit every node the DaemonSet targets rather than the largest one, so a DaemonSet's value over all nodes is left as computed; each of its [variants](#variants) is fitted to the nodes of its own size instead.
 
 ## LimitRanges
 
@@ -145,7 +165,7 @@ Under the kubelet's static CPU manager policy, a container gets exclusive cores 
 **Bounds.** The request is rounded down instead when rounding up would pass one of:
 
 - the Policy's `maxAllowed`: with `maxAllowed: 2500m`, `2100m` becomes `2`;
-- what the largest node can hold beside the pod's other containers, where the [node fit](#node-fit) applies. The capacity bounds the pod, so qualifying containers are rounded in the order the pod lists them, each within what the others leave at that point. A classic init container, which runs alone, has the whole capacity;
+- what the node the [node fit](#node-fit) settled on holds beside the pod's other containers, where the node fit applies. The capacity bounds the pod, so qualifying containers are rounded in the order the pod lists them, each within what the others leave at that point. A classic init container, which runs alone, has the whole capacity;
 - the `max` of the namespace's LimitRanges.
 
 It is never rounded down below 1 CPU, below `minAllowed`, or below the `min` of the namespace's LimitRanges. When no whole number of CPUs fits between those and the bound above, the request stays as the earlier stages left it, and the container will not get exclusive cores.
@@ -169,7 +189,7 @@ The per-size inputs come from the [per-size recording rules](../reference/record
 
 **Trust.** A size is dated from when the DaemonSet first had data for it, stored as the variant's `since`. The variant holds no values until the size has been seen for 4 hours, or for the Policy's window when that is shorter: the longer of its CPU and memory windows, and never less than the 10 minutes of the [workload-age gate](#stages). So a Policy with the default 168h windows trusts a size after 4 hours, one whose longest window is `1h` after 1 hour, and one with `5m` windows after 10 minutes. A size waits longer than a new workload because the value over all nodes is there meanwhile, computed on the whole window, while the per-size recording rules start with no history: trusted after 10 minutes, a variant would first lower the DaemonSet's requests on 10 minutes of samples. An OOM kill on a node of that size excuses its age, as one excuses a Too young workload.
 
-**Fit.** Each variant is [fitted](#node-fit) to its own size: to the lowest, over that size's `Ready`, uncordoned nodes, of `allocatable` less the requests of the pods the other DaemonSets run there, with the same floor. The value over all nodes is never fitted. Under `nodeFit: Disabled` no variant is fitted either.
+**Fit.** Each variant is [fitted](#node-fit) to its own size: to the lowest, over that size's `Ready`, uncordoned nodes, of `allocatable` less the requests of the pods the other DaemonSets run there and of the node's mirror pods, less the same margin of 1%, with the same floor. Each resource is bounded on its own, and a node of the size counts as soon as it is `Ready`: the DaemonSet's pod is already on it. The value over all nodes is never fitted. Under `nodeFit: Disabled` no variant is fitted either.
 
 **A size with no node left** keeps its variant for `--recommendation-retention` (default 168h) after the cluster last had a node of that size, recomputed while its window still holds samples. Then it is dropped, and not created again until a node of that size is back.
 
@@ -275,7 +295,7 @@ The trace is the record of how a Recommendation was derived. `recommender.Comput
 | `headroom` | request | after headroom, rounded up | — |
 | `clamp` | request | after `minAllowed`/`maxAllowed` | — |
 | `coordination` | request | after the factors and the second clamp | `overheadFactor`, `replicaFactor` (CPU with a `replicaBudgetAnchor`), `scaled` (what the factors produced, when the clamp replaced it) |
-| `nodeFit` | request | the request fitted to the largest node | `capacity` (what the largest node can hold), `podRequest` (the requests judged against it, before the fit: the pod's, or a classic init container's own), `floor` (set when the floor held this container above its share) |
+| `nodeFit` | request | the request fitted to the largest node the pod can land on | `capacity` (what the node the pod was fitted to has left of the resource), `candidates` (how many nodes the pod can land on: those of the member the capacity comes from, for an identity with several; absent for a DaemonSet's variant), `podRequest` (the requests judged against it, before the fit: the pod's, or a classic init container's own), `floor` (set when the floor held this container above its share) |
 | `limitRange` | request | the request within the namespace's LimitRanges | the bounds that moved it: `min`, `max`, `ratio` (it was raised to meet a kept limit) |
 | `integerCPU` | request (CPU) | the request rounded to an integer CPU, or the request as it was when no integer CPU fits its bounds | `from` (the request before rounding), `bounded` (what stopped it rounding up, when it rounded down or could not round: `maxAllowed`, `capacity` or `limitRange`) |
 | `keepLimit`, `noLimit`, `equalsToRequest`, `requestsLimitsRatio`, `keepLimitRequestRatio` | limit | the limit the strategy set; for a kept limit the container's own, absent when it has none | `ratio` |
@@ -301,7 +321,7 @@ A [Simulation](../guides/dashboard.md#policy-simulator) computes a trace of its 
 
 ## History
 
-A Simulation's history is the recommendation it would have computed at each past instant of a chart range. A point at an instant is the full chain — request side and limit side, every stage above — run on what every signal read as of that instant: the usage percentile over the window ending then, and the OOM floor as it stood then, so a kill raises the history from its instant on and no earlier. The instant is also what the stages compute as of. Four things are today's rather than the instant's, because none has a history: the autoscaler a coordinated identity is scaled against, the capacity of the largest node every instant is [fitted](#node-fit) to, the [LimitRanges](#limitranges) of the namespace, which bound every instant and whose defaults complete the containers, and the containers' own requests and limits, which `keepLimit` and `keepLimitRequestRatio` derive the limit from, which a container the Policy does not recommend counts with in the node fit, and which say whether a container declares [integer CPU](#integer-cpu). Over a range back from now, the history's last instant is the instant the Simulation computes as of, so its last point is the Simulation's own value; over an absolute range (`fromTs`/`toTs`), its last instant is the range's end.
+A Simulation's history is the recommendation it would have computed at each past instant of a chart range. A point at an instant is the full chain — request side and limit side, every stage above — run on what every signal read as of that instant: the usage percentile over the window ending then, and the OOM floor as it stood then, so a kill raises the history from its instant on and no earlier. The instant is also what the stages compute as of. Four things are today's rather than the instant's, because none has a history: the autoscaler a coordinated identity is scaled against, the nodes every instant is [fitted](#node-fit) to, each instant to the one on which its pod keeps the most, the [LimitRanges](#limitranges) of the namespace, which bound every instant and whose defaults complete the containers, and the containers' own requests and limits, which `keepLimit` and `keepLimitRequestRatio` derive the limit from, which a container the Policy does not recommend counts with in the node fit, and which say whether a container declares [integer CPU](#integer-cpu). Over a range back from now, the history's last instant is the instant the Simulation computes as of, so its last point is the Simulation's own value; over an absolute range (`fromTs`/`toTs`), its last instant is the range's end.
 
 The history is read in one range read per signal: each signal's own shard query, the one the batch above runs, evaluated by Prometheus as a range query over the chart range, under the same sharding, retries and fallback. A shard costs the signal's samples per container at every instant of the range, against the same budget. The OOM signal's range read also carries the kills the chart marks, read from the [`k8s_sustain:container_oom_kills`](../reference/recording-rules.md#k8s_sustaincontainer_oom_kills) rule. The step between instants is derived from the range so a history holds at most about 300 instants; the step the dashboard asks for is only the finest it gets. Running the chain at each instant reads nothing more: no stage of it queries Prometheus.
 

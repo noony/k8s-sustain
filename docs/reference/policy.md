@@ -174,7 +174,7 @@ formulas and detection rules.
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `nodeFit` | `Largest` \| `Disabled` | `Largest` | `Largest` keeps the requests of a pod within what the largest `Ready`, schedulable node can hold once its DaemonSet pods are served, never lowering a request below what its signals read nor below `minAllowed`. `Disabled` leaves requests as computed. A DaemonSet is never fitted to the largest node: each of its [variants](#specrightsizingdaemonsetsizing) is fitted to the nodes of its own size, and its value over all nodes is left as computed. |
+| `nodeFit` | `Largest` \| `Disabled` | `Largest` | `Largest` keeps the requests of a pod within what the largest node the pod can land on holds, never lowering a request below what its signals read nor below `minAllowed`. The nodes a pod can land on are those `Ready` for 10 minutes and not cordoned that satisfy its `nodeSelector` and required node affinity and whose `NoSchedule` and `NoExecute` taints it tolerates; one node bounds both CPU and memory, with what it has left once its DaemonSet and static pods are served, less 1%. With no such node, nothing is fitted. `Disabled` leaves requests as computed. A DaemonSet is never fitted this way: each of its [variants](#specrightsizingdaemonsetsizing) is fitted to the nodes of its own size, and its value over all nodes is left as computed. |
 
 See [Node fit](../concepts/recommendation-pipeline.md#node-fit) for how the
 capacity is read and what the fit leaves alone.
@@ -195,7 +195,7 @@ without them a DaemonSet has none under either value.
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `keepIntegerCPU` | bool | `false` | When `true`, the CPU request of every container that declares a whole number of CPUs, at least 1, as both its CPU request and its CPU limit is rounded up to the next integer CPU. It is rounded down instead where rounding up would pass `maxAllowed`, what the largest node can hold for the pod, or the `max` of a LimitRange in the namespace, never below 1 CPU, `minAllowed` or a LimitRange's `min`. Requires `cpu.limits.equalsToRequest` or `cpu.limits.keepLimitRequestRatio` (enforced by CRD validation), so the CPU limit equals the rounded request. |
+| `keepIntegerCPU` | bool | `false` | When `true`, the CPU request of every container that declares a whole number of CPUs, at least 1, as both its CPU request and its CPU limit is rounded up to the next integer CPU. It is rounded down instead where rounding up would pass `maxAllowed`, what the node the pod is [fitted](#specrightsizingnodefit) to holds, or the `max` of a LimitRange in the namespace, never below 1 CPU, `minAllowed` or a LimitRange's `min`. Requires `cpu.limits.equalsToRequest` or `cpu.limits.keepLimitRequestRatio` (enforced by CRD validation), so the CPU limit equals the rounded request. |
 
 For nodes whose kubelet runs the static CPU manager policy, which gives a container exclusive cores only in a Guaranteed pod and only for an integer CPU request equal to its limit. Two things the CRD cannot check are left to the Policy's author:
 
