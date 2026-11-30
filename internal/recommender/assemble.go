@@ -47,9 +47,13 @@ const autoscalerReadConcurrency = 4
 // batch under spec's resources, defaults made explicit (WithDefaults), while
 // it reads the autoscaler of every member whose containers make the identity's
 // (a departed identity has none), and leaves init containers out when spec
-// excludes them. Alongside too, it reads from nodes, once, what the largest
-// node can hold, for the identities spec fits to it (never a DaemonSet's); a
-// failed read leaves them all unfitted. A DaemonSet spec sizes per node size
+// excludes them. Alongside too, it reads from nodes, for each identity spec
+// fits (never a DaemonSet's), what the nodes its pod can land on offer, as of
+// the same instant: for each member, the nodes its pod template is admitted
+// on, or every node for an identity without a member. An identity none of
+// whose members has such a node is not fitted, and a failed read leaves them
+// all unfitted. A DaemonSet spec
+// sizes per node size
 // gets, beside its Request over all nodes, one Request per node size its
 // inputs hold (Variants): the nodes' sizes are read first, as the fetch
 // counts them, and each variant is fitted to its own. And from bounds, once
@@ -88,10 +92,10 @@ func Assemble(ctx context.Context, inputs InputsFetcher, autoscalers Autoscalers
 		}
 	}
 	read := readAutoscalers(ctx, autoscalers, ids)
-	readNodes := readCapacity(ctx, nodes, spec, ids)
+	readNodes := readCandidates(ctx, nodes, at, spec, ids)
 	readRanges := readBounds(ctx, bounds, ids)
 	fetched := inputs.FetchInputs(ctx, at, resources, reqs)
-	groups, largest, ranges := read(), readNodes(), readRanges()
+	groups, candidates, ranges := read(), readNodes(), readRanges()
 	for i, id := range ids {
 		group := groups[i]
 		f := fetched[id.Key]
@@ -105,7 +109,7 @@ func Assemble(ctx context.Context, inputs InputsFetcher, autoscalers Autoscalers
 		req.bounds = ranges[id.Key.Namespace]
 		req.containers, req.limitsUndefined = defaulted(req.bounds, sizedContainers(spec, id, f.Inputs))
 		req.fetch = InputsRequest{Identity: id.Key, Containers: len(req.containers)}
-		req.fit = podFitOf(spec, id, largest, req.bounds)
+		req.fit = podFitOf(spec, id, candidates[i], req.bounds)
 		if sizedPerNode(spec, id) {
 			out[i].Variants = variantsOf(spec, id, *req, f.BySize, sizes)
 		}

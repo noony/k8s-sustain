@@ -3,6 +3,7 @@ package recommender_test
 import (
 	"context"
 	"errors"
+	"maps"
 	"slices"
 	"testing"
 	"time"
@@ -346,9 +347,10 @@ func TestVariants_OnlyADaemonSetSizedPerNodeSize(t *testing.T) {
 }
 
 // A variant is fitted to the nodes of its own size: to the tightest of them
-// once the other DaemonSets' pods there are served, the DaemonSet's own pods
-// taking nothing from it. The Request over all nodes stays unfitted, and so
-// does every variant under nodeFit: Disabled.
+// once the other DaemonSets' pods there are served, less the margin, the
+// DaemonSet's own pods taking nothing from it; it has no candidate nodes to
+// record. The Request over all nodes stays unfitted, and so does every
+// variant under nodeFit: Disabled.
 func TestVariants_EachIsFittedToItsOwnSize(t *testing.T) {
 	nodes := recommendertest.StaticCapacity{
 		Nodes: []corev1.Node{sizedNode("small-a", "8", "32Gi"), sizedNode("small-b", "8", "32Gi"), sizedNode("large", "64", "256Gi")},
@@ -370,10 +372,10 @@ func TestVariants_EachIsFittedToItsOwnSize(t *testing.T) {
 	a := assembleAgent(t, nodes, inputs(), headroom(50), agent(trusted))
 
 	small := recommender.Compute(variantOf(t, a, smallSize).Request)
-	wantQuantity(t, "small cpu request", small.Recs["app"].CPURequest, "5")
+	wantQuantity(t, "small cpu request", small.Recs["app"].CPURequest, "4950m")
 	fit := small.Traces["app"].CPU.Request[len(small.Traces["app"].CPU.Request)-1]
-	if fit.Stage != "nodeFit" || fit.Facts["capacity"] != "5" || fit.Facts["podRequest"] != "6" {
-		t.Errorf("small's last cpu stage = %+v, want a node fit to the 5 cores small-b leaves beside the logs DaemonSet", fit)
+	if want := map[string]string{"capacity": "4950m", "podRequest": "6"}; fit.Stage != "nodeFit" || !maps.Equal(fit.Facts, want) {
+		t.Errorf("small's last cpu stage = %+v, want a node fit with %v: the 5 cores small-b leaves beside the logs DaemonSet, less 1%%", fit, want)
 	}
 	large := recommender.Compute(variantOf(t, a, largeSize).Request)
 	wantQuantity(t, "large cpu request", large.Recs["app"].CPURequest, "60")

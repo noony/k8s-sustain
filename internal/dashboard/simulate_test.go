@@ -23,7 +23,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	sustainv1alpha1 "github.com/noony/k8s-sustain/api/v1alpha1"
-	"github.com/noony/k8s-sustain/internal/capacity"
 	"github.com/noony/k8s-sustain/internal/config"
 	"github.com/noony/k8s-sustain/internal/governance"
 	promclient "github.com/noony/k8s-sustain/internal/prometheus"
@@ -124,7 +123,7 @@ func TestRunSimulation_StartsFromTheChosenPolicy(t *testing.T) {
 // disabled.
 func TestRunSimulation_FitsTheLargestNodeUnlessTheOverrideDisablesIt(t *testing.T) {
 	srv := newCoordinatedSimulateServer(t)
-	srv.Capacity = recommendertest.StaticCapacity{Capacity: capacity.Largest{corev1.ResourceCPU: resource.MustParse("2")}}
+	srv.Capacity = recommendertest.StaticCapacity{Capacity: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("2")}}
 	web := simulateRequest{Namespace: "default", OwnerKind: "Deployment", OwnerName: "web"}
 
 	fitted, err := srv.runSimulation(context.Background(), web)

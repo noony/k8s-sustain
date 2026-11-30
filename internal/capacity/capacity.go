@@ -1,4 +1,5 @@
-// Package capacity reads how much a pod can request on the cluster's nodes.
+// Package capacity reads how much a pod can request on the cluster's nodes,
+// and which of them a pod can land on.
 // It only reads Nodes and Pods: k8s-sustain never creates, cordons or drains a
 // node.
 package capacity
@@ -6,6 +7,8 @@ package capacity
 import (
 	"context"
 	"fmt"
+	"math/big"
+	"slices"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -31,11 +34,28 @@ func (r Room) Of(name corev1.ResourceName) (resource.Quantity, bool) {
 	return q, ok
 }
 
-// Largest is the most a pod can request on any node: over the nodes that are
-// Ready and not cordoned, the highest allocatable less the requests of the
-// DaemonSet-owned pods running there. It lacks every resource when no node is
-// schedulable.
-type Largest = Room
+// Offer is what one node has left for a pod, both resources at once: its
+// allocatable less the requests of its DaemonSet pods and mirror pods, less
+// the margin. Both are above zero.
+type Offer struct {
+	CPU, Memory resource.Quantity
+}
+
+// Room is the offer as a Room of both resources.
+func (o Offer) Room() Room {
+	return Room{corev1.ResourceCPU: o.CPU, corev1.ResourceMemory: o.Memory}
+}
+
+// Candidates is the nodes a pod can land on (docs/adr/0018), as what they
+// offer. The zero value is no candidate: no capacity is known, which is not
+// a capacity of zero.
+type Candidates struct {
+	// Offers are the distinct offers of the candidates, without those another
+	// offer equals or exceeds on both resources, the most CPU first.
+	Offers []Offer
+	// Nodes is how many nodes are candidates.
+	Nodes int
+}
 
 const (
 	// ttl is how long a read is served: node capacity moves with node
@@ -43,20 +63,30 @@ const (
 	ttl = time.Minute
 	// readDeadline bounds one read, which Lists every Node and every Pod.
 	readDeadline = 30 * time.Second
+	// ReadyFor is how long a node must have been Ready before a pod is fitted
+	// to it: a node that lives a few minutes would raise Recommendations that
+	// drop when it leaves (docs/adr/0018).
+	ReadyFor = 10 * time.Minute
+	// marginPercent is the part of what a node has left that no pod is fitted
+	// into: what the kubelet reports as allocatable moves a little from one
+	// node of a kind to the next.
+	marginPercent = 1
+
+	mebibyte = 1 << 20
 )
 
-// Reader reads the cluster's nodes and the DaemonSet pods on them, and serves
-// what it read for a minute. A process keeps one, so every pass and every
-// Simulation within the minute share one read, and concurrent callers one
-// fetch. A failed read is not kept: the next caller reads again.
+// Reader reads the cluster's nodes and the DaemonSet and mirror pods on them,
+// and serves what it read for a minute. A process keeps one, so every pass
+// and every Simulation within the minute share one read, and concurrent
+// callers one fetch. A failed read is not kept: the next caller reads again.
 type Reader struct {
 	nodes *cache.ReadThrough[struct{}, snapshot]
 }
 
 // snapshot is one read of the cluster.
 type snapshot struct {
-	largest Largest
-	sizes   Sizes
+	nodes Nodes
+	sizes Sizes
 }
 
 // NewReader returns a Reader over r, whose reads age on clk; a nil clk is the
@@ -70,14 +100,18 @@ func NewReader(r client.Reader, clk clock.PassiveClock) *Reader {
 	)}
 }
 
-// Largest is the cluster's Largest as last read, read again once it is older
-// than a minute.
-func (r *Reader) Largest(ctx context.Context) (Largest, error) {
+// Candidates is the nodes, as last read, a pod of every one of pods can land
+// on at at: Nodes.Candidates on a read made again once it is older than a
+// minute.
+func (r *Reader) Candidates(ctx context.Context, at time.Time, pods []Placement) (Candidates, error) {
 	snap, err := r.nodes.Get(ctx, struct{}{})
-	return snap.largest, err
+	if err != nil {
+		return Candidates{}, err
+	}
+	return snap.nodes.Candidates(at, pods...), nil
 }
 
-// Sizes is the cluster's Sizes, from the read Largest is served from.
+// Sizes is the cluster's Sizes, from the read Candidates is served from.
 func (r *Reader) Sizes(ctx context.Context) (Sizes, error) {
 	snap, err := r.nodes.Get(ctx, struct{}{})
 	return snap.sizes, err
@@ -93,52 +127,62 @@ func read(ctx context.Context, r client.Reader) (snapshot, error) {
 		return snapshot{}, fmt.Errorf("listing pods: %w", err)
 	}
 	reserved := reservedOn(pods.Items)
-	return snapshot{largest: largestOf(nodes.Items, reserved), sizes: sizesOf(nodes.Items, reserved)}, nil
+	return snapshot{nodes: nodesOf(nodes.Items, reserved), sizes: sizesOf(nodes.Items, reserved)}, nil
 }
 
-// reservedOn is what each node's DaemonSet pods request, by node name, then
-// by the DaemonSet controlling them.
-func reservedOn(pods []corev1.Pod) map[string]map[types.UID]corev1.ResourceList {
-	out := map[string]map[types.UID]corev1.ResourceList{}
+// reservation is what a node holds for pods that run nowhere else.
+type reservation struct {
+	// daemonSets is what the node's DaemonSet pods request, by the DaemonSet
+	// controlling them.
+	daemonSets map[types.UID]corev1.ResourceList
+	// mirrors is what the node's mirror pods request: a static pod holds its
+	// requests on its node for the node's life.
+	mirrors corev1.ResourceList
+}
+
+// except is what the node holds once the DaemonSets own are left out.
+func (r reservation) except(own ...types.UID) corev1.ResourceList {
+	out := r.mirrors
+	for owner, requests := range r.daemonSets {
+		if !slices.Contains(own, owner) {
+			out = sum(out, requests)
+		}
+	}
+	return out
+}
+
+// reservedOn is each node's reservation, by node name.
+func reservedOn(pods []corev1.Pod) map[string]reservation {
+	out := map[string]reservation{}
 	for i := range pods {
 		p := &pods[i]
+		if p.Spec.NodeName == "" || !live(p) {
+			continue
+		}
+		_, mirror := p.Annotations[corev1.MirrorPodAnnotationKey]
 		owner := metav1.GetControllerOf(p)
-		if p.Spec.NodeName == "" || !live(p) || owner == nil || owner.Kind != "DaemonSet" {
+		daemonSet := owner != nil && owner.Kind == "DaemonSet"
+		if !mirror && !daemonSet {
 			continue
 		}
-		byOwner := out[p.Spec.NodeName]
-		if byOwner == nil {
-			byOwner = map[types.UID]corev1.ResourceList{}
-			out[p.Spec.NodeName] = byOwner
-		}
-		byOwner[owner.UID] = sum(byOwner[owner.UID], podRequests(p))
-	}
-	return out
-}
-
-func largestOf(nodes []corev1.Node, reserved map[string]map[types.UID]corev1.ResourceList) Largest {
-	out := Largest{}
-	for i := range nodes {
-		n := &nodes[i]
-		if !schedulable(n) {
-			continue
-		}
-		var daemonSets corev1.ResourceList
-		for _, requests := range reserved[n.Name] {
-			daemonSets = sum(daemonSets, requests)
-		}
-		for name, free := range freeOf(n.Status.Allocatable, daemonSets) {
-			if best, ok := out[name]; !ok || free.Cmp(best) > 0 {
-				out[name] = free
+		held := out[p.Spec.NodeName]
+		if mirror {
+			held.mirrors = sum(held.mirrors, podRequests(p))
+		} else {
+			if held.daemonSets == nil {
+				held.daemonSets = map[types.UID]corev1.ResourceList{}
 			}
+			held.daemonSets[owner.UID] = sum(held.daemonSets[owner.UID], podRequests(p))
 		}
+		out[p.Spec.NodeName] = held
 	}
 	return out
 }
 
-// freeOf is the CPU and memory of allocatable left once reserved is served. A
-// resource with nothing left is left out: a node that holds no pod is no
-// capacity, not a capacity of zero every request would be fitted to.
+// freeOf is the CPU and memory of allocatable left once reserved is served,
+// less the margin. A resource with nothing left is left out: a node that
+// holds no pod is no capacity, not a capacity of zero every request would be
+// fitted to.
 func freeOf(allocatable, reserved corev1.ResourceList) corev1.ResourceList {
 	out := corev1.ResourceList{}
 	for _, name := range []corev1.ResourceName{corev1.ResourceCPU, corev1.ResourceMemory} {
@@ -149,11 +193,27 @@ func freeOf(allocatable, reserved corev1.ResourceList) corev1.ResourceList {
 		// A copy: the Node may be the informer cache's own.
 		free := q.DeepCopy()
 		free.Sub(reserved[name])
-		if free.Sign() > 0 {
+		if free = lessMargin(name, free); free.Sign() > 0 {
 			out[name] = free
 		}
 	}
 	return out
+}
+
+// lessMargin is free less the margin, rounded down to what a request is
+// written in: a whole millicore or MiB.
+func lessMargin(name corev1.ResourceName, free resource.Quantity) resource.Quantity {
+	const kept = 100 - marginPercent
+	if name == corev1.ResourceCPU {
+		return *resource.NewMilliQuantity(scale(free.MilliValue(), kept), resource.DecimalSI)
+	}
+	bytes := scale(free.Value(), kept)
+	return *resource.NewQuantity(bytes-bytes%mebibyte, resource.BinarySI)
+}
+
+func scale(units, percent int64) int64 {
+	n := new(big.Int).Mul(big.NewInt(units), big.NewInt(percent))
+	return n.Div(n, big.NewInt(100)).Int64()
 }
 
 func schedulable(n *corev1.Node) bool {
@@ -161,12 +221,18 @@ func schedulable(n *corev1.Node) bool {
 }
 
 func ready(n *corev1.Node) bool {
+	_, ok := readySince(n)
+	return ok
+}
+
+// readySince is when n last became Ready, false when it is not.
+func readySince(n *corev1.Node) (time.Time, bool) {
 	for _, c := range n.Status.Conditions {
 		if c.Type == corev1.NodeReady {
-			return c.Status == corev1.ConditionTrue
+			return c.LastTransitionTime.Time, c.Status == corev1.ConditionTrue
 		}
 	}
-	return false
+	return time.Time{}, false
 }
 
 // live is false for a pod that ran to completion, which holds nothing on its

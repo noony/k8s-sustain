@@ -94,7 +94,7 @@ tests:
             resources: [namespaces]
             verbs: [get, list, watch]
 
-  - it: lets the controller read nodes, and nothing more, to fit requests to the largest one
+  - it: lets the controller read nodes, and nothing more, to fit requests to the ones a pod can land on
     documentIndex: 0
     asserts:
       - contains:

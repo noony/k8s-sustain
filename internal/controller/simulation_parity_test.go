@@ -31,7 +31,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	sustainv1alpha1 "github.com/noony/k8s-sustain/api/v1alpha1"
-	"github.com/noony/k8s-sustain/internal/capacity"
 	"github.com/noony/k8s-sustain/internal/config"
 	"github.com/noony/k8s-sustain/internal/controller"
 	"github.com/noony/k8s-sustain/internal/dashboard"
@@ -79,7 +78,7 @@ func parityDeployment(name, ownerName string, created time.Time) *appsv1.Deploym
 // owner-name identity Deployment/web of members web-blue and web-green, an
 // hour old; and Deployment/fresh, half the minimum age old, Too young. Only
 // web-green runs the init container migrate, and an HPA at 50% CPU targets
-// web-green, never web.
+// web-green, never web. Both of web's members select the node pool small.
 func parityCluster(t *testing.T, excludeInit bool) client.Client {
 	t.Helper()
 	ongoing := sustainv1alpha1.UpdateModeOngoing
@@ -93,11 +92,14 @@ func parityCluster(t *testing.T, excludeInit bool) client.Client {
 	resources.Memory.Requests.Headroom = ptr.To[int32](20)
 	resources.Memory.Limits.RequestsLimitsRatio = ptr.To(1.5)
 
+	blue := parityDeployment("web-blue", "web", parityInstant.Add(-time.Hour))
+	blue.Spec.Template.Spec.NodeSelector = map[string]string{"pool": "small"}
 	green := parityDeployment("web-green", "web", parityInstant.Add(-time.Hour))
+	green.Spec.Template.Spec.NodeSelector = map[string]string{"pool": "small"}
 	green.Spec.Template.Spec.InitContainers = []corev1.Container{{Name: "migrate"}}
 	objs := []client.Object{
 		policy,
-		parityDeployment("web-blue", "web", parityInstant.Add(-time.Hour)),
+		blue,
 		green,
 		parityDeployment("fresh", "", parityInstant.Add(-recommender.MinWorkloadAge/2)),
 	}
@@ -248,8 +250,9 @@ func simulate(t *testing.T, srv *dashboard.Server, name string) simulation {
 // simulate recommend what the controller's pass stores in the identity's
 // WorkloadRecommendation, from the same objects and inputs at the same
 // instant: with init containers excluded or not, for an owner-name group
-// coordinated against the HPA of one of its members, fitted to a largest
-// node smaller than its memory request and bound by its namespace's
+// coordinated against the HPA of one of its members, fitted to the one node
+// its members' node selector admits, smaller than its memory request and
+// than another node of the cluster, and bound by its namespace's
 // LimitRange, and for an identity Too young at that instant. Every fetch
 // either side makes is as of that instant,
 // under the settings and for the containers the controller's is, and the last
@@ -274,9 +277,9 @@ func TestSimulationRecommendsWhatTheControllerStores(t *testing.T) {
 					recommender.WithCPUUsage(promclient.ContainerValues{"main": 1}),
 					recommender.WithMemoryUsage(promclient.ContainerValues{"main": 64 << 20}))
 
-			nodes := recommendertest.StaticCapacity{Capacity: capacity.Largest{
-				corev1.ResourceCPU: resource.MustParse("64"), corev1.ResourceMemory: resource.MustParse("70Mi"),
-			}}
+			small, large := parityNode("small", "64", "71Mi"), parityNode("large", "64", "64Gi")
+			small.Labels, large.Labels = map[string]string{"pool": "small"}, map[string]string{"pool": "large"}
+			nodes := recommendertest.StaticCapacity{Nodes: []corev1.Node{small, large}}
 
 			ranges := recommendertest.StaticBounds{ByNamespace: map[string]limitrange.Bounds{"default": limitrange.Of([]corev1.LimitRange{{
 				Spec: corev1.LimitRangeSpec{Limits: []corev1.LimitRangeItem{{
@@ -324,7 +327,7 @@ func TestSimulationRecommendsWhatTheControllerStores(t *testing.T) {
 					names, want["main"])
 			}
 			if want["main"].MemoryRequest != "72Mi" || want["main"].MemoryLimit != "100Mi" {
-				t.Errorf("stored main %+v; want its 77Mi fitted to the 70Mi the largest node holds then raised to the LimitRange's 72Mi, and its limit, 1.5 times that, capped at the LimitRange's 100Mi",
+				t.Errorf("stored main %+v; want its 77Mi fitted to the 70Mi the node its selector admits holds then raised to the LimitRange's 72Mi, and its limit, 1.5 times that, capped at the LimitRange's 100Mi",
 					want["main"])
 			}
 			if memory := stored.Trace["main"].Memory; memory == nil || !slices.Equal(stageNamesOf(memory.Request), []string{"percentile", "headroom", "clamp", "coordination", "nodeFit", "limitRange"}) ||

@@ -51,7 +51,7 @@ type Server struct {
 	// and the detail page charts what its signals read, the OOM kills
 	// included.
 	Inputs recommender.InputsFetcher
-	// Capacity reads what the largest node can hold through the port the
+	// Capacity reads what the nodes a pod can land on hold through the port the
 	// controller uses, so a Simulation is fitted as the controller fits a
 	// Recommendation. Required, and checked by NewHTTPServer: one
 	// capacity.Reader for the process.

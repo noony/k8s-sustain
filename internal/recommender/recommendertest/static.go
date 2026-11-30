@@ -11,6 +11,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 
 	sustainv1alpha1 "github.com/noony/k8s-sustain/api/v1alpha1"
 	"github.com/noony/k8s-sustain/internal/capacity"
@@ -223,12 +224,16 @@ func (s *StaticInputs) Requested(id promclient.WorkloadIdentity) bool {
 	return false
 }
 
-// StaticCapacity serves Capacity as the largest node and, as the cluster's
-// sizes, those of Nodes with Pods running on them, to every read, or fails
-// every read with Err. The zero value knows no capacity and no node, so no
-// identity is fitted to a node and the cluster has no node size.
+// StaticCapacity serves every pod, whatever it asks of a node, Offers as the
+// nodes it can land on, or one node offering Capacity when that is set (a
+// resource Capacity lacks is offered without bound). With neither, the
+// candidates are those of Nodes with Pods running on them, as the cluster
+// would answer; they are always the cluster's sizes. Err fails every read.
+// The zero value knows no node, so no identity is fitted to one and the
+// cluster has no node size.
 type StaticCapacity struct {
-	Capacity capacity.Largest
+	Capacity corev1.ResourceList
+	Offers   []capacity.Offer
 	Nodes    []corev1.Node
 	Pods     []corev1.Pod
 	Err      error
@@ -236,8 +241,23 @@ type StaticCapacity struct {
 
 var _ recommender.Capacity = StaticCapacity{}
 
-func (c StaticCapacity) Largest(context.Context) (capacity.Largest, error) {
-	return c.Capacity, c.Err
+func (c StaticCapacity) Candidates(_ context.Context, at time.Time, pods []capacity.Placement) (capacity.Candidates, error) {
+	switch {
+	case c.Err != nil:
+		return capacity.Candidates{}, c.Err
+	case len(c.Offers) > 0:
+		return capacity.Candidates{Offers: c.Offers, Nodes: len(c.Offers)}, nil
+	case len(c.Capacity) > 0:
+		offer := capacity.Offer{CPU: resource.MustParse("1M"), Memory: resource.MustParse("1Ei")}
+		if q, ok := c.Capacity[corev1.ResourceCPU]; ok {
+			offer.CPU = q
+		}
+		if q, ok := c.Capacity[corev1.ResourceMemory]; ok {
+			offer.Memory = q
+		}
+		return capacity.Candidates{Offers: []capacity.Offer{offer}, Nodes: 1}, nil
+	}
+	return capacity.NodesOf(c.Nodes, c.Pods).Candidates(at, pods...), nil
 }
 
 func (c StaticCapacity) Sizes(context.Context) (capacity.Sizes, error) {

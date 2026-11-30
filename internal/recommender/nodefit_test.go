@@ -8,8 +8,10 @@ import (
 	"testing"
 	"time"
 
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
 
 	sustainv1alpha1 "github.com/noony/k8s-sustain/api/v1alpha1"
@@ -34,11 +36,43 @@ func (unscaled) ForIdentity(context.Context, string, string, []string) (autoscal
 	return autoscaler.Group{Info: autoscaler.Info{Kind: autoscaler.KindNone}}, nil
 }
 
-// largest is a cluster whose largest node holds cpu and memory.
+// largest is a cluster whose one node offers a pod cpu and memory.
 func largest(cpu, memory string) recommendertest.StaticCapacity {
-	return recommendertest.StaticCapacity{Capacity: capacity.Largest{
-		corev1.ResourceCPU: resource.MustParse(cpu), corev1.ResourceMemory: resource.MustParse(memory),
-	}}
+	return offering(offer(cpu, memory))
+}
+
+// offering is a cluster in which every pod can land on one node per offer.
+func offering(offers ...capacity.Offer) recommendertest.StaticCapacity {
+	return recommendertest.StaticCapacity{Offers: offers}
+}
+
+func offer(cpu, memory string) capacity.Offer {
+	return capacity.Offer{CPU: resource.MustParse(cpu), Memory: resource.MustParse(memory)}
+}
+
+// pool is a node of the node pool named name, Ready for a day at fitInstant,
+// with cpu and memory allocatable.
+func pool(name, cpu, memory string) corev1.Node {
+	return corev1.Node{
+		ObjectMeta: metav1.ObjectMeta{Name: name, Labels: map[string]string{"pool": name}},
+		Status: corev1.NodeStatus{
+			Allocatable: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse(cpu), corev1.ResourceMemory: resource.MustParse(memory)},
+			Conditions: []corev1.NodeCondition{{
+				Type: corev1.NodeReady, Status: corev1.ConditionTrue, LastTransitionTime: metav1.NewTime(fitInstant.Add(-24 * time.Hour)),
+			}},
+		},
+	}
+}
+
+// pinned is a member named name whose pod template selects the node pools
+// named pools.
+func pinned(name string, pools ...string) inventory.Member {
+	return inventory.Member{
+		Object: &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: name}},
+		Placement: capacity.Placement{Required: &corev1.NodeSelector{NodeSelectorTerms: []corev1.NodeSelectorTerm{{
+			MatchExpressions: []corev1.NodeSelectorRequirement{{Key: "pool", Operator: corev1.NodeSelectorOpIn, Values: pools}},
+		}}}},
+	}
 }
 
 func named(names ...string) []corev1.Container {
@@ -111,9 +145,9 @@ func wantNoFit(t *testing.T, res recommender.Result) {
 	}
 }
 
-// A request above what the largest node holds is lowered to it, the limit
+// A request above what the pod's node holds is lowered to it, the limit
 // derives from the fitted request, and the stage closes the request side with
-// the capacity and what the pod asked for.
+// the capacity, what the pod asked for and how many nodes it can land on.
 func TestNodeFit_LowersARequestAboveTheLargestNode(t *testing.T) {
 	id := &inventory.Identity{Key: fitKey, Containers: named("app")}
 
@@ -131,10 +165,10 @@ func TestNodeFit_LowersARequestAboveTheLargestNode(t *testing.T) {
 	}
 	fit := tr.CPU.Request[3]
 	wantQuantity(t, "node fit stage", fit.Value, "4")
-	if want := map[string]string{"capacity": "4", "podRequest": "4500m"}; !maps.Equal(fit.Facts, want) {
+	if want := map[string]string{"capacity": "4", "podRequest": "4500m", "candidates": "1"}; !maps.Equal(fit.Facts, want) {
 		t.Errorf("node fit facts = %v, want %v", fit.Facts, want)
 	}
-	if want := map[string]string{"capacity": "8Gi", "podRequest": "9Gi"}; !maps.Equal(tr.Memory.Request[3].Facts, want) {
+	if want := map[string]string{"capacity": "8Gi", "podRequest": "9Gi", "candidates": "1"}; !maps.Equal(tr.Memory.Request[3].Facts, want) {
 		t.Errorf("memory node fit facts = %v, want %v", tr.Memory.Request[3].Facts, want)
 	}
 }
@@ -177,7 +211,7 @@ func TestNodeFit_NeverBelowWhatTheSignalsRead(t *testing.T) {
 	rec, tr := res.Recs["app"], res.Traces["app"]
 	wantQuantity(t, "cpu request", rec.CPURequest, "6")
 	fit := tr.CPU.Request[len(tr.CPU.Request)-1]
-	if want := map[string]string{"capacity": "4", "podRequest": "7200m", "floor": "6"}; fit.Stage != "nodeFit" || !maps.Equal(fit.Facts, want) {
+	if want := map[string]string{"capacity": "4", "podRequest": "7200m", "floor": "6", "candidates": "1"}; fit.Stage != "nodeFit" || !maps.Equal(fit.Facts, want) {
 		t.Errorf("cpu last stage = %+v, want the node fit held at its floor: %v", fit, want)
 	}
 	wantQuantity(t, "memory request", rec.MemoryRequest, "12Gi")
@@ -266,32 +300,150 @@ func TestNodeFit_SidecarsRunAlongsideAndInitContainersAlone(t *testing.T) {
 
 // The stage does not run for a Policy that disables it, for a DaemonSet,
 // whose pods must fit every node it targets, when the capacity cannot be
-// read, or when no node offers any.
+// read, or when the pod has no node to land on: a pool scaled to zero is no
+// capacity of zero.
 func TestNodeFit_DoesNotRun(t *testing.T) {
 	disabled := headroom(50)
 	disabled.NodeFit = sustainv1alpha1.NodeFitDisabled
 	daemonSet := fitKey
 	daemonSet.OwnerKind = "DaemonSet"
 	cases := []struct {
-		name  string
-		nodes recommender.Capacity
-		spec  sustainv1alpha1.RightSizingSpec
-		key   promclient.WorkloadIdentity
+		name    string
+		nodes   recommender.Capacity
+		spec    sustainv1alpha1.RightSizingSpec
+		key     promclient.WorkloadIdentity
+		members []inventory.Member
 	}{
-		{"nodeFit: Disabled", largest("4", "8Gi"), disabled, fitKey},
-		{"a DaemonSet", largest("4", "8Gi"), headroom(50), daemonSet},
-		{"a failed capacity read", recommendertest.StaticCapacity{Err: errors.New("nodes is forbidden")}, headroom(50), fitKey},
-		{"no schedulable node", recommendertest.StaticCapacity{}, headroom(50), fitKey},
+		{"nodeFit: Disabled", largest("4", "8Gi"), disabled, fitKey, nil},
+		{"a DaemonSet", largest("4", "8Gi"), headroom(50), daemonSet, nil},
+		{"a failed capacity read", recommendertest.StaticCapacity{Err: errors.New("nodes is forbidden")}, headroom(50), fitKey, nil},
+		{"no schedulable node", recommendertest.StaticCapacity{}, headroom(50), fitKey, nil},
+		{
+			"no node the pod can land on",
+			recommendertest.StaticCapacity{Nodes: []corev1.Node{pool("small", "2", "4Gi")}},
+			headroom(50), fitKey,
+			[]inventory.Member{pinned("api", "large")},
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			res := computeOn(t, tc.nodes, tc.spec, &inventory.Identity{Key: tc.key, Containers: named("app")},
+			res := computeOn(t, tc.nodes, tc.spec, &inventory.Identity{Key: tc.key, Members: tc.members, Containers: named("app")},
 				recommender.WithCPUUsage(promclient.ContainerValues{"app": 3}),
 				recommender.WithMemoryUsage(promclient.ContainerValues{"app": 6144 * mi}))
 
 			wantQuantity(t, "cpu request", res.Recs["app"].CPURequest, "4500m")
 			wantQuantity(t, "memory request", res.Recs["app"].MemoryRequest, "9Gi")
 			wantNoFit(t, res)
+		})
+	}
+}
+
+// Among the nodes a pod can land on it is fitted to the one on which it keeps
+// the most, one node for both resources: a pod no node holds whole gives up
+// CPU on the memory-rich node rather than more of its memory on the CPU-rich
+// one, and is never fitted to the CPU of one and the memory of the other.
+func TestNodeFit_PicksTheNodeOnWhichThePodKeepsTheMost(t *testing.T) {
+	id := &inventory.Identity{Key: fitKey, Containers: named("app")}
+	nodes := offering(offer("16", "8Gi"), offer("6", "64Gi"))
+
+	res := computeOn(t, nodes, headroom(0), id,
+		recommender.WithCPUUsage(promclient.ContainerValues{"app": 8}),
+		recommender.WithMemoryUsage(promclient.ContainerValues{"app": 32768 * mi}))
+
+	wantQuantity(t, "cpu request", res.Recs["app"].CPURequest, "8")
+	wantQuantity(t, "memory request", res.Recs["app"].MemoryRequest, "32Gi")
+	wantNoFit(t, res)
+
+	spec := headroom(100)
+	res = computeOn(t, nodes, spec, id,
+		recommender.WithCPUUsage(promclient.ContainerValues{"app": 4}),
+		recommender.WithMemoryUsage(promclient.ContainerValues{"app": 16384 * mi}))
+
+	rec, tr := res.Recs["app"], res.Traces["app"]
+	wantQuantity(t, "cpu request", rec.CPURequest, "6")
+	wantQuantity(t, "memory request", rec.MemoryRequest, "32Gi")
+	fit := tr.CPU.Request[len(tr.CPU.Request)-1]
+	if want := map[string]string{"capacity": "6", "podRequest": "8", "candidates": "2"}; fit.Stage != "nodeFit" || !maps.Equal(fit.Facts, want) {
+		t.Errorf("cpu last stage = %+v, want the node fit with %v: the memory-rich node keeps 3/4 of the pod, the CPU-rich one 1/4", fit, want)
+	}
+	if got := stageNames(tr.Memory.Request); slices.Contains(got, "nodeFit") {
+		t.Errorf("memory stages = %v, want no node fit: the node picked holds the memory", got)
+	}
+}
+
+// A node that holds the pod as it is wins over every larger offer of one
+// resource, so nothing is trimmed.
+func TestNodeFit_ANodeThatHoldsThePodWins(t *testing.T) {
+	id := &inventory.Identity{Key: fitKey, Containers: named("app")}
+	usage := []recommender.InputsOption{
+		recommender.WithCPUUsage(promclient.ContainerValues{"app": 4}),
+		recommender.WithMemoryUsage(promclient.ContainerValues{"app": 8192 * mi}),
+	}
+
+	res := computeOn(t, offering(offer("64", "4Gi"), offer("5", "9Gi"), offer("2", "512Gi")), headroom(0), id, usage...)
+
+	wantQuantity(t, "cpu request", res.Recs["app"].CPURequest, "4")
+	wantQuantity(t, "memory request", res.Recs["app"].MemoryRequest, "8Gi")
+	wantNoFit(t, res)
+}
+
+// An identity's pod must fit each of its members: each member's pod is fitted
+// to the node it keeps the most on among those its own pod template is
+// admitted on, and the capacity is the tightest of those. A member with no
+// node to land on bounds nothing, and an identity without a member asks
+// nothing of a node.
+func TestNodeFit_SeveralMembersFitTheTightestOfTheirNodes(t *testing.T) {
+	nodes := recommendertest.StaticCapacity{Nodes: []corev1.Node{
+		pool("small", "2", "64Gi"), pool("medium", "4", "64Gi"), pool("large", "16", "64Gi"),
+	}}
+	usage := recommender.WithCPUUsage(promclient.ContainerValues{"app": 6})
+	cases := []struct {
+		name    string
+		members []inventory.Member
+		want    map[string]string
+	}{
+		{"one member on the large pool", []inventory.Member{pinned("api", "large")}, nil},
+		{
+			"one member on the small and medium pools",
+			[]inventory.Member{pinned("api", "small", "medium")},
+			map[string]string{"capacity": "3960m", "candidates": "2"},
+		},
+		{
+			"members on different pools",
+			[]inventory.Member{pinned("api", "large"), pinned("api-canary", "small")},
+			map[string]string{"capacity": "1980m", "candidates": "1"},
+		},
+		{
+			"members on overlapping pools",
+			[]inventory.Member{pinned("api", "medium", "large"), pinned("api-canary", "small", "medium")},
+			map[string]string{"capacity": "3960m", "candidates": "2"},
+		},
+		{
+			"a member with no node to land on beside one on the medium pool",
+			[]inventory.Member{pinned("api", "arm"), pinned("api-canary", "medium")},
+			map[string]string{"capacity": "3960m", "candidates": "1"},
+		},
+		{"members none of which has a node to land on", []inventory.Member{pinned("api", "arm"), pinned("api-canary", "gpu")}, nil},
+		{"no member", nil, nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			id := &inventory.Identity{Key: fitKey, Members: tc.members, Containers: named("app")}
+
+			res := computeOn(t, nodes, headroom(50), id, usage)
+
+			if tc.want == nil {
+				wantQuantity(t, "cpu request", res.Recs["app"].CPURequest, "9")
+				wantNoFit(t, res)
+				return
+			}
+			wantQuantity(t, "cpu request", res.Recs["app"].CPURequest, "6")
+			stages := res.Traces["app"].CPU.Request
+			last := stages[len(stages)-1]
+			tc.want["podRequest"], tc.want["floor"] = "9", "6"
+			if last.Stage != "nodeFit" || !maps.Equal(last.Facts, tc.want) {
+				t.Errorf("cpu last stage = %+v, want the node fit with %v", last, tc.want)
+			}
 		})
 	}
 }

@@ -114,8 +114,10 @@ func (f *memberAutoscalers) ForIdentity(_ context.Context, namespace, _ string, 
 // node, and the cluster has no node size.
 type nodeCapacity struct{}
 
-func (nodeCapacity) Largest(context.Context) (capacity.Largest, error) { return nil, nil }
-func (nodeCapacity) Sizes(context.Context) (capacity.Sizes, error)     { return capacity.Sizes{}, nil }
+func (nodeCapacity) Candidates(context.Context, time.Time, []capacity.Placement) (capacity.Candidates, error) {
+	return capacity.Candidates{}, nil
+}
+func (nodeCapacity) Sizes(context.Context) (capacity.Sizes, error) { return capacity.Sizes{}, nil }
 
 // noBounds is a cluster without a LimitRange.
 type noBounds struct{}

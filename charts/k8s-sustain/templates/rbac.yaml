@@ -70,9 +70,10 @@ rules:
   - apiGroups: [""]
     resources: [pods/eviction]
     verbs: [create]
-  # Nodes (read-only): a Recommendation is fitted to what the largest Ready,
-  # schedulable node can hold, and a DaemonSet gets one variant per node
-  # size. Nodes are never created, cordoned or drained.
+  # Nodes (read-only): a Recommendation is fitted to what the largest node
+  # its pod can land on holds (labels, taints and the Ready condition are
+  # read for that), and a DaemonSet gets one variant per node size. Nodes are
+  # never created, cordoned or drained.
   - apiGroups: [""]
     resources: [nodes]
     verbs: [get, list, watch]
@@ -145,8 +146,8 @@ rules:
   - apiGroups: [""]
     resources: [namespaces, pods]
     verbs: [get, list, watch]
-  # A Simulation is fitted to the largest node as the controller fits a
-  # Recommendation.
+  # A Simulation is fitted to the largest node its pod can land on as the
+  # controller fits a Recommendation.
   - apiGroups: [""]
     resources: [nodes]
     verbs: [get, list, watch]

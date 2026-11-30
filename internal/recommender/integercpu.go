@@ -39,13 +39,13 @@ func declaresIntegerCPU(c corev1.Container) bool {
 // keepIntegerCPU is the pod-level stage that closes the CPU request side, for
 // a Request whose Policy asks for it: the request of each container declaring
 // integer CPU is rounded up to the next integer CPU. Where that would pass the
-// Policy's maxAllowed, the namespace's max or what the largest node holds
-// beside the containers it runs with, the request is rounded down, and left
+// Policy's maxAllowed, the namespace's max or what the node fit settled on
+// holds beside the containers it runs with, the request is rounded down, and left
 // as the chain bounded it when no integer CPU fits: below one CPU, the Policy's
 // minAllowed or the namespace's min. Containers are rounded in order, each
 // judged against the others as they stand, so one rounded up leaves the next
 // less room.
-func keepIntegerCPU(req Request, pod []containerSizing) {
+func keepIntegerCPU(req Request, fit *podFit, pod []containerSizing) {
 	if !req.integerCPU {
 		return
 	}
@@ -63,7 +63,7 @@ func keepIntegerCPU(req Request, pod []containerSizing) {
 		if q := s.sc.config.Requests.MaxAllowed; q != nil {
 			lower(cpuResource.units(cpuResource.atMost(*q)), boundedByMaxAllowed)
 		}
-		if room, ok := req.fit.room(cpuResource, pod, i); ok {
+		if room, ok := fit.room(cpuResource, pod, i); ok {
 			lower(room, boundedByCapacity)
 		}
 		if q := s.sc.bound.Max; q != nil {

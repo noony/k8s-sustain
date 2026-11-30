@@ -210,7 +210,7 @@ type RightSizingSpec struct {
 	// RecommendOnly puts every workload governed by this policy in dry-run; it is ORed with the global --recommend-only flag.
 	// +optional
 	RecommendOnly bool `json:"recommendOnly,omitempty"`
-	// NodeFit keeps a pod's requests within what the largest node can hold, never below what its signals read; Disabled leaves them as computed. A DaemonSet is never fitted to the largest node: each of its variants is fitted to the nodes of its own size, and its all-nodes value is left as computed.
+	// NodeFit keeps a pod's requests within what the largest node the pod can land on holds, never below what its signals read; Disabled leaves them as computed. The nodes a pod can land on are those Ready for 10 minutes, not cordoned, that satisfy its node selector and required node affinity and whose NoSchedule and NoExecute taints it tolerates; with none, nothing is fitted. A DaemonSet is never fitted this way: each of its variants is fitted to the nodes of its own size, and its all-nodes value is left as computed.
 	// +optional
 	// +kubebuilder:default=Largest
 	NodeFit NodeFit `json:"nodeFit,omitempty"`
@@ -223,7 +223,8 @@ type RightSizingSpec struct {
 	KeepIntegerCPU bool `json:"keepIntegerCPU,omitempty"`
 }
 
-// NodeFit says which node a Recommendation's requests are fitted to.
+// NodeFit says which node a Recommendation's requests are fitted to: Largest
+// is the largest node the pod can land on (docs/adr/0018).
 // +kubebuilder:validation:Enum=Largest;Disabled
 type NodeFit string
 
