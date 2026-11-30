@@ -1,6 +1,7 @@
 package recommender
 
 import (
+	"maps"
 	"slices"
 	"testing"
 	"time"
@@ -121,6 +122,54 @@ func TestCompute_NoDataWhenNothingToRecommendFrom(t *testing.T) {
 	}
 	if len(res.Recs) != 0 {
 		t.Errorf("recs = %v, want none", res.Recs)
+	}
+}
+
+// A resource no signal justified a request for is reported without data, for
+// a container left out of the Recommendation too; one whose request the Policy
+// keeps is not, with or without samples.
+func TestCompute_ReportsTheResourcesWithoutData(t *testing.T) {
+	keep := sustainv1alpha1.ResourceConfig{Requests: sustainv1alpha1.ResourceRequestsConfig{KeepRequest: true}}
+	cases := []struct {
+		name      string
+		resources sustainv1alpha1.ResourcesConfigs
+		want      map[string][]corev1.ResourceName
+	}{
+		{
+			name: "memory only for app, nothing for silent",
+			want: map[string][]corev1.ResourceName{
+				"app":    {corev1.ResourceCPU},
+				"silent": {corev1.ResourceCPU, corev1.ResourceMemory},
+			},
+		},
+		{
+			name:      "CPU request kept",
+			resources: sustainv1alpha1.ResourcesConfigs{CPU: keep},
+			want:      map[string][]corev1.ResourceName{"silent": {corev1.ResourceMemory}},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			res := Compute(Request{
+				containers: containers("app", "silent", "both"),
+				resources:  tc.resources,
+				inputs: NewInputs(
+					WithCPUUsage(promclient.ContainerValues{"both": 1}),
+					WithMemoryUsage(promclient.ContainerValues{"app": 64 * mib, "both": 64 * mib}),
+				),
+				now: now,
+			})
+
+			if !maps.EqualFunc(res.WithoutData, tc.want, slices.Equal[[]corev1.ResourceName]) {
+				t.Errorf("WithoutData = %v, want %v", res.WithoutData, tc.want)
+			}
+			if _, ok := res.Recs["silent"]; ok {
+				t.Errorf("silent is in Recs: %+v", res.Recs["silent"])
+			}
+			if res.Outcome != Recommended {
+				t.Errorf("outcome = %v, want Recommended", res.Outcome)
+			}
+		})
 	}
 }
 

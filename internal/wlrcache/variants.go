@@ -4,6 +4,7 @@ import (
 	"slices"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	sustainv1alpha1 "github.com/noony/k8s-sustain/api/v1alpha1"
@@ -36,6 +37,9 @@ type Variant struct {
 	// from: the variant keeps the values it holds, none for a new one.
 	Recs   map[string]workload.ContainerRecommendation
 	Traces map[string]sustainv1alpha1.ContainerTrace
+	// WithoutData is Decision.WithoutData for the variant: each resource
+	// keeps what the stored variant holds for it.
+	WithoutData map[string][]corev1.ResourceName
 }
 
 // recordVariants is the variants known holds once d is recorded at now.
@@ -45,7 +49,8 @@ type Variant struct {
 // variant is kept and each computed one updated: its values only by a
 // Computed decision, which is what attributes them to the Policy the object
 // names (ADR 0003), so a variant the adopting Policy did not compute loses
-// the values the previous Policy left.
+// the values the previous Policy left. A resource a variant had no data for
+// keeps what that variant holds, as the value over all nodes does (merged).
 //
 // A variant is created only for a size the cluster has a node of, and one
 // whose size has had no node for the retention window is dropped, whether or
@@ -87,7 +92,12 @@ func recordVariants(known *sustainv1alpha1.WorkloadRecommendation, d Decision, n
 			entry = sustainv1alpha1.RecommendationVariant{Since: metav1.NewTime(v.Since).Rfc3339Copy(), LastSeen: stamp}
 		}
 		if computed && v.Recs != nil {
-			entry.Containers, entry.Trace = containersOf(v.Recs), v.Traces
+			heldContainers, heldTrace := entry.Containers, entry.Trace
+			if !retains(known, now) {
+				heldContainers, heldTrace = nil, nil
+			}
+			entry.Containers, entry.Trace = merged(heldContainers, heldTrace,
+				computation{recs: v.Recs, traces: v.Traces, withoutData: v.WithoutData}, now)
 		}
 		out[size] = entry
 	}

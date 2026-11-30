@@ -7,6 +7,7 @@ import (
 	"maps"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -219,6 +220,10 @@ type Decision struct {
 	// Recs is the Recommendation and Traces how it was derived, for Computed.
 	Recs   map[string]workload.ContainerRecommendation
 	Traces map[string]sustainv1alpha1.ContainerTrace
+	// WithoutData names, per container the identity declares, the resources
+	// a Computed pass had no data for: each keeps what the object holds for
+	// it (docs/adr/0017).
+	WithoutData map[string][]corev1.ResourceName
 	// Departed says the identity has no live member left.
 	Departed bool
 	// Variants is what the pass decided for the identity's variants. Nil
@@ -233,7 +238,10 @@ type Decision struct {
 // marks an identity departed.
 //
 // A Computed decision is attributed to the Policy the object names
-// (status.computedBy). Every other outcome keeps the last Recommendation, its
+// (status.computedBy), and replaces the Recommendation and its trace, except
+// that a resource the pass had no data for keeps the request, limit and trace
+// the object holds, when those are that Policy's and still servable (merged,
+// docs/adr/0017). Every other outcome keeps the last Recommendation, its
 // trace, observedAt and computedBy: a departed identity is recomputed until its
 // samples age out of the query window, and clearing the Recommendation then
 // would strip exactly what retention exists to preserve. A DaemonSet's
@@ -265,14 +273,20 @@ func Record(ctx context.Context, c client.Client, known *sustainv1alpha1.Workloa
 		// Only the governing Policy records, and Ensure or the departed rule
 		// made it the one the object names.
 		desired.ComputedBy = known.Spec.Policy
-		desired.Trace = d.Traces
-		desired.Containers = containersOf(d.Recs)
-		if !statusEquivalent(known.Status, desired) || now.Sub(known.Status.ObservedAt.Time) >= RefreshInterval {
-			desired.ObservedAt = metav1.NewTime(now)
+		var held map[string]sustainv1alpha1.ContainerRecommendation
+		var heldTrace map[string]sustainv1alpha1.ContainerTrace
+		if retains(known, now) {
+			held, heldTrace = desired.Containers, desired.Trace
 		}
+		desired.Containers, desired.Trace = merged(held, heldTrace,
+			computation{recs: d.Recs, traces: d.Traces, withoutData: d.WithoutData}, now)
+	}
+	changed := !statusEquivalent(known.Status, desired) || !retainedAlike(known.Status, desired)
+	if d.Outcome == sustainv1alpha1.OutcomeComputed && (changed || now.Sub(known.Status.ObservedAt.Time) >= RefreshInterval) {
+		desired.ObservedAt = metav1.NewTime(now)
 	}
 	desired.ServableUntil = l.stamp(known, desired, d.Outcome == sustainv1alpha1.OutcomeComputed)
-	if statusEquivalent(known.Status, desired) &&
+	if !changed &&
 		desired.ObservedAt.Equal(&known.Status.ObservedAt) &&
 		desired.ServableUntil.Equal(&known.Status.ServableUntil) &&
 		variantsSeenAlike(known.Status.Variants, desired.Variants) {

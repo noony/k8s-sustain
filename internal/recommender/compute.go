@@ -150,6 +150,11 @@ type Result struct {
 	// Recommended result is a Recommendation.
 	Recs   map[string]workload.ContainerRecommendation
 	Traces map[string]sustainv1alpha1.ContainerTrace
+	// WithoutData names, per container the identity declares, the resources
+	// no signal justified a request for, whether or not the container is in
+	// Recs. A resource whose request the Policy keeps is never one: its
+	// absence from Recs is the Policy's choice, not missing data.
+	WithoutData map[string][]corev1.ResourceName
 }
 
 // Compute is the recommendation algorithm: the age gate, then each
@@ -162,6 +167,12 @@ func Compute(req Request) Result {
 		Traces: make(map[string]sustainv1alpha1.ContainerTrace, len(req.containers)),
 	}
 	for _, cs := range sizeContainers(req) {
+		if len(cs.withoutData) > 0 {
+			if res.WithoutData == nil {
+				res.WithoutData = make(map[string][]corev1.ResourceName, len(req.containers))
+			}
+			res.WithoutData[cs.container.Name] = cs.withoutData
+		}
 		rec, tr, ok := cs.recommendation()
 		if !ok {
 			continue
@@ -189,6 +200,9 @@ type containerSizing struct {
 	resources map[resourceKind]*sizing
 	// justified says a signal justified a request for one resource at least.
 	justified bool
+	// withoutData lists the resources no signal justified a request for,
+	// those whose request the Policy keeps left out.
+	withoutData []corev1.ResourceName
 }
 
 // sizeContainers runs req's containers through their chain, in steps over the
@@ -204,6 +218,9 @@ func sizeContainers(req Request) []containerSizing {
 		for _, res := range resourceKinds {
 			s, justified := requestSide(res, i, req)
 			out[i].justified = out[i].justified || justified
+			if !justified && !res.config(req.resources).Requests.KeepRequest {
+				out[i].withoutData = append(out[i].withoutData, corev1.ResourceName(res))
+			}
 			if s != nil {
 				out[i].resources[res] = s
 			}

@@ -73,11 +73,11 @@ type WorkloadRecommendationStatus struct {
 	// +optional
 	ServableUntil metav1.Time `json:"servableUntil,omitempty"`
 
-	// Containers maps container name to recommended resources.
+	// Containers maps container name to recommended resources. A resource a Computed pass had no data for keeps the request and limit it held, when the same Policy computed them and they are still servable.
 	// +optional
 	Containers map[string]ContainerRecommendation `json:"containers,omitempty"`
 
-	// Trace maps container name to how its recommended resources were derived, stage by stage, request then limit. Written with containers; a trace-only change does not cause a write.
+	// Trace maps container name to how its recommended resources were derived, stage by stage, request then limit. Written with containers; a trace-only change does not cause a write, except a resource starting or ceasing to be retained.
 	// +optional
 	Trace map[string]ContainerTrace `json:"trace,omitempty"`
 
@@ -135,7 +135,7 @@ type ContainerRecommendation struct {
 
 // ContainerTrace is the record of how one container's recommendation was
 // derived. A resource whose request is kept, or that had nothing to recommend
-// from, has none.
+// from and no stored value to retain, has none.
 type ContainerTrace struct {
 	// +optional
 	CPU *ResourceTrace `json:"cpu,omitempty"`
@@ -146,7 +146,7 @@ type ContainerTrace struct {
 // ResourceTrace is one resource's computation, stage by stage, in the order
 // the stages ran: the request's, then the limit's.
 type ResourceTrace struct {
-	// Request lists the stages that shaped the request: each signal's contribution, then headroom, the min/max clamp and autoscaler coordination. The last stage holds the request.
+	// Request lists the stages that shaped the request: each signal's contribution, then headroom, the min/max clamp and autoscaler coordination. The last stage holds the request. A resource retained for lack of data keeps the stages of its last computation, followed by a retained stage whose since fact is when it was first retained.
 	// +optional
 	Request []TraceStage `json:"request,omitempty"`
 
@@ -158,7 +158,7 @@ type ResourceTrace struct {
 // TraceStage is one stage of a resource's computation. A stage that did not
 // run is absent.
 type TraceStage struct {
-	// Stage names the stage: percentile, oomFloor, headroom, clamp, coordination, the limit strategy (keepLimit, noLimit, equalsToRequest, requestsLimitsRatio, keepLimitRequestRatio), guard, or another signal's name.
+	// Stage names the stage: percentile, oomFloor, headroom, clamp, coordination, the limit strategy (keepLimit, noLimit, equalsToRequest, requestsLimitsRatio, keepLimitRequestRatio), guard, retained, or another signal's name.
 	Stage string `json:"stage"`
 
 	// Value is what a signal contributed, before headroom or rounding; for any other stage, the request or the limit after it. Unset on a limit stage that leaves the container without a limit.

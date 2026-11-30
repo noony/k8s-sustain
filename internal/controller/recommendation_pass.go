@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"golang.org/x/sync/errgroup"
+	corev1 "k8s.io/api/core/v1"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	sustainv1alpha1 "github.com/noony/k8s-sustain/api/v1alpha1"
@@ -24,6 +25,9 @@ type recommendation struct {
 	// both set only for a Computed outcome.
 	recs   map[string]workload.ContainerRecommendation
 	traces map[string]sustainv1alpha1.ContainerTrace
+	// withoutData is the resources the computation had no data for, which
+	// keep what the WorkloadRecommendation holds; set with recs.
+	withoutData map[string][]corev1.ResourceName
 	// inputs is what the identity was computed from, nil unless fetched.
 	inputs *recommender.WorkloadInputs
 	// autoscalers is what targets each of the identity's members, read for
@@ -60,7 +64,11 @@ type oomFloor struct {
 // decision is what the verdict records in the identity's
 // WorkloadRecommendation.
 func (rec recommendation) decision(departed bool) wlrcache.Decision {
-	return wlrcache.Decision{Departed: departed, Outcome: rec.outcome, Recs: rec.recs, Traces: rec.traces, Variants: rec.variants}
+	return wlrcache.Decision{
+		Departed: departed, Outcome: rec.outcome,
+		Recs: rec.recs, Traces: rec.traces, WithoutData: rec.withoutData,
+		Variants: rec.variants,
+	}
 }
 
 // recommend is the recommendation pass: one verdict per identity on the
@@ -136,7 +144,7 @@ func computeVariants(a recommender.Assembled) *wlrcache.Variants {
 	for _, v := range a.Variants.BySize {
 		variant := wlrcache.Variant{Since: v.Since}
 		if res := recommender.Compute(v.Request); res.Outcome == recommender.Recommended {
-			variant.Recs, variant.Traces = res.Recs, res.Traces
+			variant.Recs, variant.Traces, variant.WithoutData = res.Recs, res.Traces, res.WithoutData
 		}
 		out.BySize[v.NodeSize] = variant
 	}
@@ -172,6 +180,7 @@ func computeIdentity(ctx context.Context, id *inventory.Identity, a recommender.
 	case recommender.Recommended:
 		res.recs = out.Recs
 		res.traces = out.Traces
+		res.withoutData = out.WithoutData
 		res.oomFloors = oomFloorsOf(out.Traces, a.Request.Now())
 	}
 	return res
