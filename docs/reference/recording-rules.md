@@ -21,6 +21,7 @@ Computing percentiles over multi-day windows from raw `container_cpu_usage_secon
 | `cluster_*_headroom_breakdown` | Used/idle/free split (dashboard) |
 | `container_oom_kills` | OOM kills, each recorded once when first seen: the one definition every OOM rule derives from, and the dashboard's chart markers |
 | `container_oom_kill_limit:bytes` | The memory limit each OOM kill happened at, recorded once per kill |
+| `pod_container_peak_memory_24h:bytes` | 24h memory peak of each container of each live pod (foundational for the two peak anchors) |
 | `container_peak_memory_24h:bytes`, `container_oom_limit_24h:bytes` | OOM floor anchors (recommender) |
 | `workload_oom_24h`, `workload_drifted` | Risk signals: the OOM count feeds the recommender's OOM floor and the dashboard's At risk state; `workload_drifted` is for your own alerts and dashboards |
 | `workload_*_usage:*` | Per-workload usage totals (dashboard trend) |
@@ -450,10 +451,10 @@ The rule follows `pod_workload` in the `k8s_sustain.workload_mapping` group: rul
 - Two restarts between consecutive evaluations both count when the later one's termination is `OOMKilled`, and neither counts otherwise.
 - When `kube_pod_container_status_terminated_reason` first reaches Prometheus, a `Never` pod whose status still holds an old OOM kill counts it once, as though it had just happened. A `Never` pod recreated under the same name within 24h of a kill is not counted again.
 
-### `k8s_sustain:container_peak_memory_24h:bytes`
+### `k8s_sustain:pod_container_peak_memory_24h:bytes`
 
 ```promql
-max by (namespace, owner_kind, owner_name, container) (
+max by (namespace, pod, owner_kind, owner_name, container) (
   (
     label_replace(
       max by (namespace, pod, container) (max_over_time(container_memory_max_usage_bytes{container!="", container!="POD", image!="", node!=""}[24h])),
@@ -475,7 +476,19 @@ max by (namespace, owner_kind, owner_name, container) (
 )
 ```
 
-True 24h memory peak per (workload, container): the kernel high-water mark (cgroup v1 `max_usage_bytes`, cgroup v2 `peak_working_set_bytes`) or the working-set max, whichever is higher. It catches sub-scrape spikes that working set alone misses. The recommender uses it as the peak anchor of the OOM floor. The cgroup limit is deliberately excluded — see [`container_oom_limit_24h:bytes`](#k8s_sustaincontainer_oom_limit_24hbytes).
+True 24h memory peak of each container of each live pod: the kernel high-water mark (cgroup v1 `max_usage_bytes`, cgroup v2 `peak_working_set_bytes`) or the working-set max, whichever is higher. It catches sub-scrape spikes that working set alone misses. The cgroup limit is deliberately excluded — see [`container_oom_limit_24h:bytes`](#k8s_sustaincontainer_oom_limit_24hbytes).
+
+This is the only rule that scans the 24h of cAdvisor memory samples. The two peak rules the OOM floor reads, per workload and per node size, are aggregations of it, read at the evaluation that recorded it: they come after it in the same group. A pod that is gone has no series here, though its samples are still in the 24h window: the join to `pod_workload` keeps live pods only.
+
+### `k8s_sustain:container_peak_memory_24h:bytes`
+
+```promql
+max by (namespace, owner_kind, owner_name, container) (
+  k8s_sustain:pod_container_peak_memory_24h:bytes
+)
+```
+
+True 24h memory peak per (workload, container): the highest [pod peak](#k8s_sustainpod_container_peak_memory_24hbytes) among the workload's live pods. The recommender uses it as the peak anchor of the OOM floor.
 
 ### `k8s_sustain:container_oom_kill_limit:bytes`
 
@@ -686,15 +699,13 @@ max by (namespace, owner_kind, owner_name, container, node_size) (
 
 ```promql
 max by (namespace, owner_kind, owner_name, container, node_size) (
-  ( … the three sources of k8s_sustain:container_peak_memory_24h:bytes … )
-  * on(namespace, pod) group_left(owner_kind, owner_name)
-  k8s_sustain:pod_workload
+  k8s_sustain:pod_container_peak_memory_24h:bytes
   * on(namespace, pod) group_left(node_size)
   k8s_sustain:pod_node_size
 )
 ```
 
-[`container_peak_memory_24h:bytes`](#k8s_sustaincontainer_peak_memory_24hbytes) per node size: the same three sources, over a DaemonSet's live pods on nodes of one size. It scans the same 24h of cAdvisor samples a second time.
+[`container_peak_memory_24h:bytes`](#k8s_sustaincontainer_peak_memory_24hbytes) per node size: the highest [pod peak](#k8s_sustainpod_container_peak_memory_24hbytes) among a DaemonSet's live pods on nodes of one size. It reads the pod peaks already recorded, and scans no cAdvisor sample itself.
 
 ## Customising
 

@@ -35,15 +35,15 @@ tests:
     set:
       prometheusRule.enabled: true
     asserts:
-      # spec.groups[6] is k8s_sustain.workload_signals; rules[2] is the OOM
+      # spec.groups[6] is k8s_sustain.workload_signals; rules[3] is the OOM
       # rule. The per-container grouping is load-bearing: the recommender
       # floors only containers that actually OOMed, so dropping `container`
       # from the sum would silently re-inflate innocent sidecars.
       - equal:
-          path: spec.groups[6].rules[2].record
+          path: spec.groups[6].rules[3].record
           value: k8s_sustain:workload_oom_24h
       - matchRegex:
-          path: spec.groups[6].rules[2].expr
+          path: spec.groups[6].rules[3].expr
           pattern: 'sum by \(namespace, owner_kind, owner_name, container\)'
 
   - it: adds the owner-name override rule to workload_mapping with the four base rules unless-guarded

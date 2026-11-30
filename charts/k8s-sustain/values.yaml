@@ -1110,9 +1110,12 @@ prometheusRule:
         # peak follows, and the recommender keeps multiplying by (1+headroom)
         # forever. Kernel high-water + working-set max are bounded by actual
         # memory pressure and converge once the workload fits.
-        - record: k8s_sustain:container_peak_memory_24h:bytes
+        # The join to k8s_sustain:pod_workload keeps live pods only: the 24h
+        # scans still return a pod deleted hours ago, which would otherwise
+        # be recorded every minute until its samples leave the window.
+        - record: k8s_sustain:pod_container_peak_memory_24h:bytes
           expr: |
-            max by (namespace, owner_kind, owner_name, container) (
+            max by (namespace, pod, owner_kind, owner_name, container) (
               (
                 label_replace(
                   max by (namespace, pod, container) (max_over_time(container_memory_max_usage_bytes{container!="", container!="POD", image!="", node!=""}[24h])),
@@ -1131,6 +1134,16 @@ prometheusRule:
               )
               * on(namespace, pod) group_left(owner_kind, owner_name)
               k8s_sustain:pod_workload
+            )
+
+        # The pod peaks above per workload: the highest among an identity's
+        # pods. This rule and its per-size form read the peaks the rule above
+        # recorded at this same evaluation, so the 24h of cAdvisor samples are
+        # scanned once: both must stay after it in this group.
+        - record: k8s_sustain:container_peak_memory_24h:bytes
+          expr: |
+            max by (namespace, owner_kind, owner_name, container) (
+              k8s_sustain:pod_container_peak_memory_24h:bytes
             )
 
         # The highest killed-at limit of the container's kills in the last
@@ -1172,29 +1185,12 @@ prometheusRule:
         # nodes of one size, with `node_size` added to its labels. They feed a
         # DaemonSet's variants; the rules above stay the all-nodes value.
         #
-        # The peak is the one above joined to k8s_sustain:pod_node_size, so
-        # only a DaemonSet's live pods on a node whose size is known count.
+        # The peak is the pod peaks joined to k8s_sustain:pod_node_size, so only
+        # a DaemonSet's live pods on a node whose size is known count.
         - record: k8s_sustain:container_peak_memory_by_node_size_24h:bytes
           expr: |
             max by (namespace, owner_kind, owner_name, container, node_size) (
-              (
-                label_replace(
-                  max by (namespace, pod, container) (max_over_time(container_memory_max_usage_bytes{container!="", container!="POD", image!="", node!=""}[24h])),
-                  "_src", "max_usage", "", ""
-                )
-                or
-                label_replace(
-                  max by (namespace, pod, container) (max_over_time(container_memory_peak_working_set_bytes{container!="", container!="POD", image!="", node!=""}[24h])),
-                  "_src", "peak_ws", "", ""
-                )
-                or
-                label_replace(
-                  max by (namespace, pod, container) (max_over_time(container_memory_working_set_bytes{container!="", container!="POD", image!="", node!=""}[24h:1m])),
-                  "_src", "working_set", "", ""
-                )
-              )
-              * on(namespace, pod) group_left(owner_kind, owner_name)
-              k8s_sustain:pod_workload
+              k8s_sustain:pod_container_peak_memory_24h:bytes
               * on(namespace, pod) group_left(node_size)
               k8s_sustain:pod_node_size
             )
