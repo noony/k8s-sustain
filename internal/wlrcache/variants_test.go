@@ -179,6 +179,122 @@ func TestRecordRetainsAVariantWhoseSizeHasNoNodeLeft(t *testing.T) {
 	}
 }
 
+// A pass that computed the identity and has no data for a size the cluster
+// still has nodes of takes that variant's values away: its pods get the
+// Recommendation over all nodes, and the size stays listed, without values
+// and without a first-seen time. A pass that could not compute the identity
+// changes nothing.
+func TestRecordDropsTheValuesOfAVariantWithoutDataWhoseSizeHasNodes(t *testing.T) {
+	now := time.Now().Truncate(time.Second)
+	c := newCluster(t, agentRecommendation(now))
+	recordAgent(t, c, sized([]string{small, large}, map[string]wlrcache.Variant{
+		small: variantAt(now, "100m"), large: variantAt(now, "2"),
+	}), now)
+
+	for _, d := range []wlrcache.Decision{
+		{Outcome: sustainv1alpha1.OutcomeFetchFailed},
+		{Outcome: sustainv1alpha1.OutcomeNoData, Variants: &wlrcache.Variants{PerNodeSize: true, Present: []string{small, large}}},
+	} {
+		got := recordAgent(t, c, d, now.Add(time.Minute))
+		if cpu := variantCPU(t, got, small); cpu != "100m" {
+			t.Errorf("small cpu = %s after a %s pass, want the 100m kept", cpu, d.Outcome)
+		}
+		if since := got.Status.Variants[small].Since; !since.Time.Equal(now) {
+			t.Errorf("small since = %v after a %s pass, want %v kept", since, d.Outcome, now)
+		}
+	}
+
+	later := now.Add(2 * time.Minute)
+	got := recordAgent(t, c, sized([]string{small, large}, map[string]wlrcache.Variant{large: variantAt(now, "2")}), later)
+
+	s, listed := got.Status.Variants[small]
+	if !listed || len(s.Containers) != 0 || len(s.Trace) != 0 || !s.Since.IsZero() {
+		t.Errorf("small = %+v (listed %v), want it listed without values, trace or first-seen time", s, listed)
+	}
+	if cpu := variantCPU(t, got, large); cpu != "2" {
+		t.Errorf("large cpu = %s, want its 2 kept", cpu)
+	}
+	served := wlrcache.Read(got, "p", later).Recommendation
+	if cpu := servedCPU(served, small); cpu != "250m" {
+		t.Errorf("a pod on a small node is served %q, want the 250m over all nodes", cpu)
+	}
+	if cpu := servedCPU(served, large); cpu != "2" {
+		t.Errorf("a pod on a large node is served %q, want its variant's 2", cpu)
+	}
+}
+
+// A size whose data returns after a pass that had none for it is first seen
+// again then: the stored time is the returning pass's, not the one the size
+// held before the gap, so the size waits to be trusted as a new one does. A
+// size with no node left keeps its values through the gap, and those are what
+// it holds until its returning data is trusted.
+func TestRecordDatesAVariantFromWhenItsDataReturned(t *testing.T) {
+	start := time.Now().Truncate(time.Second)
+	c := newCluster(t, agentRecommendation(start))
+	recordAgent(t, c, sized([]string{small, large}, map[string]wlrcache.Variant{
+		small: variantAt(start, "100m"), large: variantAt(start, "2"),
+	}), start)
+
+	gap := start.Add(time.Hour)
+	got := recordAgent(t, c, sized([]string{small}, nil), gap)
+	if l := got.Status.Variants[large]; !l.Since.IsZero() || variantCPU(t, got, large) != "2" {
+		t.Errorf("large = %+v, want its 2 kept while its size has no node, without a first-seen time", l)
+	}
+
+	back := start.Add(2 * time.Hour)
+	got = recordAgent(t, c, sized([]string{small, large}, map[string]wlrcache.Variant{
+		small: {Since: back}, large: {Since: back},
+	}), back)
+	for _, size := range []string{small, large} {
+		if since := got.Status.Variants[size].Since; !since.Time.Equal(back) {
+			t.Errorf("%s since = %v, want %v, when its data returned", size, since, back)
+		}
+	}
+	if s := got.Status.Variants[small]; len(s.Containers) != 0 {
+		t.Errorf("small = %+v, want no values until its returning data is trusted", s)
+	}
+	if cpu := variantCPU(t, got, large); cpu != "2" {
+		t.Errorf("large cpu = %s, want the 2 it held kept until its returning data is trusted", cpu)
+	}
+
+	trusted := back.Add(4 * time.Hour)
+	got = recordAgent(t, c, sized([]string{small, large}, map[string]wlrcache.Variant{
+		small: variantAt(back, "150m"), large: variantAt(back, "3"),
+	}), trusted)
+	if onSmall, onLarge := variantCPU(t, got, small), variantCPU(t, got, large); onSmall != "150m" || onLarge != "3" {
+		t.Errorf("variants = %s and %s once trusted again, want 150m and 3", onSmall, onLarge)
+	}
+	if since := got.Status.Variants[small].Since; !since.Time.Equal(back) {
+		t.Errorf("small since = %v, want %v kept", since, back)
+	}
+}
+
+// A variant holding memory alone, as one a live OOM kill creates on a size
+// without usage yet, is served with the CPU of the Recommendation over all
+// nodes, and its own memory.
+func TestReadCompletesAVariantPerResource(t *testing.T) {
+	now := time.Now().Truncate(time.Second)
+	known := agentRecommendation(now)
+	known.Status.Containers["app"] = sustainv1alpha1.ContainerRecommendation{
+		CPURequest: qty("200m"), CPULimit: qty("400m"), MemoryRequest: qty("128Mi"),
+	}
+	seen := metav1.NewTime(now)
+	known.Status.Variants = map[string]sustainv1alpha1.RecommendationVariant{
+		small: {Since: seen, LastSeen: seen, Containers: map[string]sustainv1alpha1.ContainerRecommendation{
+			"app": {MemoryRequest: qty("240Mi"), MemoryLimit: qty("240Mi")},
+		}},
+	}
+
+	app := wlrcache.Read(known, "p", now).Recommendation.ForNodeSize(small)["app"]
+
+	if app.CPURequest == nil || app.CPURequest.String() != "200m" || app.CPULimit == nil || app.CPULimit.String() != "400m" {
+		t.Errorf("cpu = %v/%v, want the 200m/400m over all nodes", app.CPURequest, app.CPULimit)
+	}
+	if app.MemoryRequest == nil || app.MemoryRequest.String() != "240Mi" || app.MemoryLimit == nil || app.MemoryLimit.String() != "240Mi" {
+		t.Errorf("memory = %v/%v, want the variant's 240Mi/240Mi", app.MemoryRequest, app.MemoryLimit)
+	}
+}
+
 // A stable DaemonSet costs no write of its own for its variants: lastSeen
 // moves only once it is RefreshInterval old, and a trace moving alone is not
 // written.
@@ -263,7 +379,9 @@ func TestRecordAttributesVariantsToThePolicyThatComputedThem(t *testing.T) {
 	if err := c.store.Update(context.Background(), adopted); err != nil {
 		t.Fatalf("adopt: %v", err)
 	}
-	got = recordAgent(t, c, sized([]string{small, large}, map[string]wlrcache.Variant{small: variantAt(now, "300m")}), now.Add(2*time.Minute))
+	got = recordAgent(t, c, sized([]string{small, large}, map[string]wlrcache.Variant{
+		small: variantAt(now, "300m"), large: {Since: now},
+	}), now.Add(2*time.Minute))
 	if got.Status.ComputedBy != "q" {
 		t.Fatalf("computedBy = %q, want q", got.Status.ComputedBy)
 	}
@@ -436,6 +554,7 @@ func TestRecordReturnsWhatItStored(t *testing.T) {
 
 	same, err := wlrcache.Record(context.Background(), c, stored, sized([]string{small, large}, map[string]wlrcache.Variant{
 		small: variantAt(now.Add(-time.Hour), "150m"),
+		large: {Since: now.Add(-time.Hour)},
 	}), later, lifetimes)
 	if err != nil || same != stored {
 		t.Errorf("unchanged Record = %p, %v; want the object it was given, %p", same, err, stored)

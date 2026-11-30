@@ -28,15 +28,16 @@ type Variants struct {
 
 // Variant is a DaemonSet identity's Request for one node size: the Request
 // over all nodes on the inputs of the pods on nodes of that size alone, dated
-// by when the identity first had them, and fitted to that size's nodes.
+// by when the identity began to have them, and fitted to that size's nodes.
 type Variant struct {
 	NodeSize string
-	// Since is when the identity first had inputs for the size: what its
+	// Since is when the identity began to have inputs for the size: what its
 	// WorkloadRecommendation stores for the variant, or the instant the
-	// Request computes as of for a size it stores none of yet. The age gate
-	// measures it against the age the Request asks (variantMinAge), so a
-	// size is Too young for that long after its first inputs unless a signal
-	// excuses it.
+	// Request computes as of for a size it stores no such time for, a new
+	// size or one whose data had stopped. The age gate measures it against
+	// the age the Request asks (variantMinAge), so a size is Too young for
+	// that long after its inputs begin, or return, unless a signal excuses
+	// it.
 	Since   time.Time
 	Request Request
 }
@@ -117,8 +118,12 @@ func variantsOf(spec sustainv1alpha1.RightSizingSpec, id *inventory.Identity, al
 	return out
 }
 
-// firstSeen is when id first had inputs for size: the time its stored variant
-// of that size records, or now for a size it stores none of.
+// firstSeen is when id began to have inputs for size: the time its stored
+// variant of that size records, or now for a size it stores no time for. A
+// stored variant without one had no data on the last pass that computed id,
+// so a size whose data returns after a gap is dated from its return: its
+// samples from before the gap may have left the window, and the variant
+// would be computed on those since.
 func firstSeen(id *inventory.Identity, size string, now time.Time) time.Time {
 	if id.Recommendation != nil {
 		if v, ok := id.Recommendation.Status.Variants[size]; ok && !v.Since.IsZero() {
