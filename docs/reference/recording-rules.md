@@ -112,19 +112,17 @@ max by (namespace, pod, container) (
       - timestamp(container_cpu_usage_seconds_total{container!="", container!="POD", image!="", node!=""} offset 1m)
     )
     >= 0
+    unless
+    resets(container_cpu_usage_seconds_total{container!="", container!="POD", image!="", node!=""}[2m]) > 0
   )
-  unless
-  resets(container_cpu_usage_seconds_total{container!="", container!="POD", image!="", node!=""}[2m]) > 0
-)
-or
-max by (namespace, pod, container) (
+  or
   rate(container_cpu_usage_seconds_total{container!="", container!="POD", image!="", node!=""}[1m])
-)
-or
-max by (namespace, pod, container) (
-  rate(container_cpu_usage_seconds_total{container!="", container!="POD", image!="", node!=""}[5m])
-  and
-  count_over_time(container_cpu_usage_seconds_total{container!="", container!="POD", image!="", node!=""}[1m])
+  or
+  (
+    rate(container_cpu_usage_seconds_total{container!="", container!="POD", image!="", node!=""}[5m])
+    and
+    count_over_time(container_cpu_usage_seconds_total{container!="", container!="POD", image!="", node!=""}[1m])
+  )
 )
 ```
 
@@ -157,7 +155,32 @@ Consecutive evaluations share a sample: the one an evaluation measures from
 is the one the previous evaluation measured up to. Every increase of the
 counter is counted exactly once, so a sum or an average over the rule is the
 container's usage, as a high percentile over it is the container's rate.
-This holds only while the `offset` equals the group's `interval`.
+This holds on two conditions:
+
+- The `offset` equals the group's `interval`.
+- Every sample stamped before the instant an evaluation reads is in
+  Prometheus when it runs. A cAdvisor sample is not: it carries the time
+  cAdvisor collected it, and reaches Prometheus when the next scrape ends,
+  up to 20s later at the bundled scrape. An evaluation that runs in between
+  takes the sample before it as the last one. The next evaluation measures
+  from the late sample, and the increase between the two is in no recorded
+  value. How often that happens depends on where the group's evaluations
+  fall between a node's scrapes, which is fixed for an installation: from
+  never to almost every evaluation, which leaves out over a quarter of that
+  node's usage, and any burst inside it.
+
+The group therefore sets `query_offset: 30s`: each evaluation reads the
+series as they were 30s earlier, when every sample up to that instant has
+arrived, and stamps what it records with that instant. Both CPU rules are
+recorded 30s late; the rules of other groups read their latest sample as
+before.
+
+`query_offset` on a rule group needs Prometheus 2.53 or later, and in a
+`PrometheusRule` prometheus-operator 0.78 or later: the CRD of an older
+operator has no such field, and the group is evaluated without delay. If
+your samples reach Prometheus more than 30s after their own timestamp (a
+cAdvisor scrape that takes longer, a remote-write hop in front of the
+ruler), raise the offset to cover it.
 
 A value is recorded only at an evaluation with a sample newer than the
 previous one. The first operand that has a value gives it:
@@ -168,18 +191,42 @@ previous one. The first operand that has a value gives it:
 | has no new sample (it ended, or a scrape was missed) | Nothing: both samples are the same one, the division is `0/0`, and `>= 0` drops the `NaN`. After a missed scrape, the next evaluation's rate covers the whole gap. A container that ended has no series from the minute after its last sample. |
 | restarted in between | `rate()` over the last minute (second operand), which counts restarts. A restart zeroes the counter, so the difference is not a rate: `>= 0` drops it when it is negative, and `unless resets(…[2m]) > 0` when the new instance's counter has already passed the old one's. The 2m reach back to the sample the `offset` reads, so the second operand decides for two minutes after a restart. |
 | has no sample a minute earlier: its first minute, or its whole life when it is gone within a minute, as a short Job's pod is | `rate()` over the last minute (second operand). It is never above the counter's rate between the samples it holds, and reads lower the less of the minute those samples cover: a container seen through two samples 15s to 30s apart reads a third to two thirds of its rate. |
-| has a single sample in the last minute and no difference to take | The 5m rate (third operand), which averages over 5m. At the bundled scrape interval this is rare. |
+| has a single sample in the last minute and no difference to take | The 5m rate (third operand), which averages over 5m. At the bundled scrape this is rare. |
 
 The 5m rate is recorded only for a container with a sample in the last
 minute (`and count_over_time(…[1m])`). Without that, it would go on recording
 a decaying rate for four minutes after a container's last sample, usage the
 first operand has already counted.
 
+The three operands are chosen series by series, inside the one `max by`.
+Where a scrape keeps a label that tells a container's instances apart on the
+CPU counter (cAdvisor's `id` or `name`, which the bundled scrape drops), a
+restarted container has one series per instance: the new instance's first
+minute is read by `rate()` over the last minute on its own series, and the
+minute of the restart records the higher of that and the ended instance's
+last rate.
+
+**A scrape that writes staleness markers.** The bundled scrape keeps
+cAdvisor's own timestamps, so a container's series stays readable for five
+minutes after its last sample and its final stretch is read by the first
+operand, as the difference from the sample before. A scrape with
+`honor_timestamps: false` or `track_timestamps_staleness: true` instead ends
+the series one scrape after the container's last sample. The evaluation
+after it finds no current sample, so the first operand has no value, and
+the samples since the previous evaluation are read by the other two:
+
+| The final stretch holds | Recorded |
+|---|---|
+| two samples or more | `rate()` over the last minute: the usage of the stretch, averaged over the minute. |
+| a single sample | The 5m rate, the container's average over its last five minutes, for a minute in which it ran only part of the time: a container at 0.5 cores whose last sample falls 20s into the stretch records about 0.43 where the minute's average is 0.17. |
+| no sample | Nothing. |
+
 At a container's two ends the sum over the rule runs slightly high. Its
 first value extrapolates to the evaluation, past the sample the next value
 measures from, and its last value is the rate over a final stretch shorter
-than the minute it is recorded for. Over a container's whole life that adds
-about 20 seconds of its usage on average, a minute at most.
+than the minute it is recorded for, or with staleness markers the 5m rate
+for such a stretch. Over a container's whole life that adds about 20 seconds
+of its usage on average, a minute at most.
 
 If you bring your own Prometheus, scrape cAdvisor at an interval under one
 minute, so that every evaluation has a new sample. At a longer interval the

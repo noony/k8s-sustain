@@ -22,6 +22,8 @@ k8s-sustain queries Prometheus for historical usage data. The chart bundles a [P
 
 If you bring your own Prometheus, make sure **kube-state-metrics** and **cAdvisor** metrics are scraped. The bundled Prometheus subchart restricts both jobs to an allowlist via `metric_relabel_configs` to keep TSDB cardinality low; bring-your-own deployments can do the same. [Signal contracts](../reference/recording-rules.md#signal-contracts) lists the series each recommendation signal computes from; the others below feed the dashboard.
 
+It must be Prometheus **2.53 or later**, and with the Prometheus Operator, prometheus-operator **0.78 or later**: the CPU rate's rule group sets a `query_offset`, without which part of each container's CPU usage is in no recorded value. See the [CPU rate rule](../reference/recording-rules.md#k8s_sustaincontainer_cpu_usagerate1m).
+
 From **kube-state-metrics**:
 
 - `kube_pod_owner` — maps pods to their workload owner
