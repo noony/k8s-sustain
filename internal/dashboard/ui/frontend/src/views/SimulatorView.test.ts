@@ -163,7 +163,7 @@ describe('SimulatorView', () => {
     ])
   })
 
-  it("notes that a fitted Simulation's history is fitted to today's largest node", async () => {
+  it("notes that a fitted Simulation's history is fitted to today's nodes", async () => {
     const fitted = withHistory()
     fitted.effective.autoscalerCoordination.enabled = false
     fitted.effective.nodeFit = 'Largest'
@@ -174,11 +174,11 @@ describe('SimulatorView', () => {
     const notes = (chart.createTimeSeriesChart as any).mock.calls[0][2].notes
     expect(notes).toEqual([
       'Recommended as of each instant, the OOM floor as it stood then included.',
-      "Fitted to today's largest node at every instant: node capacity has no history.",
+      "Fitted to today's nodes at every instant: node capacity has no history.",
     ])
   })
 
-  it('shows whether the Policy fits the largest node, and sends the fit disabled', async () => {
+  it('shows whether the Policy fits a node the pod can land on, and sends the fit disabled', async () => {
     vi.useFakeTimers()
     const bodies = serveSimulator(async () => ({
       ...simulation(),
