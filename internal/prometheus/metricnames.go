@@ -45,7 +45,6 @@ const (
 	// The node-size rules and the per-size forms of the rules above, which
 	// add LabelNodeSize to their labels (docs/adr/0016).
 	MetricNodeSize                              = "k8s_sustain:node_size"
-	MetricPodNodeSize                           = "k8s_sustain:pod_node_size"
 	MetricWorkloadMaxPodCPUByNodeSizeCores      = "k8s_sustain:workload_max_pod_cpu_by_node_size:cores"
 	MetricWorkloadMaxPodMemoryByNodeSizeBytes   = "k8s_sustain:workload_max_pod_memory_by_node_size:bytes"
 	MetricWorkloadOOMByNodeSize24h              = "k8s_sustain:workload_oom_by_node_size_24h"
