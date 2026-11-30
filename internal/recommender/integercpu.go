@@ -40,9 +40,12 @@ func declaresIntegerCPU(c corev1.Container) bool {
 // a Request whose Policy asks for it: the request of each container declaring
 // integer CPU is rounded up to the next integer CPU. Where that would pass the
 // Policy's maxAllowed, the namespace's max or what the node fit settled on
-// holds beside the containers it runs with, the request is rounded down, and left
-// as the chain bounded it when no integer CPU fits: below one CPU, the Policy's
-// minAllowed or the namespace's min. Containers are rounded in order, each
+// holds beside the containers it runs with, the request is rounded down, and
+// left as the chain bounded it when no integer CPU fits: below its floor, what
+// the signals read (docs/adr/0014), one CPU, the Policy's minAllowed or the
+// namespace's min. The node is the one on picked knowing what the stage would
+// round up to, so it is never held to a node with less room for it than
+// another that holds the pod as well. Containers are rounded in order, each
 // judged against the others as they stand, so one rounded up leaves the next
 // less room.
 func keepIntegerCPU(req Request, fit *podFit, pod []containerSizing) {
@@ -54,22 +57,11 @@ func keepIntegerCPU(req Request, fit *podFit, pod []containerSizing) {
 		if s == nil || !declaresIntegerCPU(pod[i].container) {
 			continue
 		}
-		most, by := int64(math.MaxInt64), ""
-		lower := func(units int64, name string) {
-			if units < most {
-				most, by = units, name
-			}
+		most, by := s.cpuCeiling()
+		if room, ok := fit.room(cpuResource, pod, i); ok && room < most {
+			most, by = room, boundedByCapacity
 		}
-		if q := s.sc.config.Requests.MaxAllowed; q != nil {
-			lower(cpuResource.units(cpuResource.atMost(*q)), boundedByMaxAllowed)
-		}
-		if room, ok := fit.room(cpuResource, pod, i); ok {
-			lower(room, boundedByCapacity)
-		}
-		if q := s.sc.bound.Max; q != nil {
-			lower(cpuResource.units(cpuResource.atMost(*q)), boundedByLimitRange)
-		}
-		least := int64(milliCPU)
+		least := max(int64(milliCPU), s.floor.MilliValue())
 		for _, q := range []*resource.Quantity{s.sc.config.Requests.MinAllowed, s.sc.bound.Min} {
 			// A min the request is already below lost to a stronger bound.
 			if q != nil && q.Cmp(s.request) <= 0 {
@@ -78,6 +70,38 @@ func keepIntegerCPU(req Request, fit *podFit, pod []containerSizing) {
 		}
 		s.roundToIntegerCPU(least, most, by)
 	}
+}
+
+// cpuCeiling is the most millicores the container's own bounds let its CPU
+// request be rounded up to, on whatever node: the lower of the Policy's
+// maxAllowed and the namespace's max, named by.
+func (s *sizing) cpuCeiling() (most int64, by string) {
+	most = math.MaxInt64
+	if q := s.sc.config.Requests.MaxAllowed; q != nil {
+		most, by = cpuResource.units(cpuResource.atMost(*q)), boundedByMaxAllowed
+	}
+	if q := s.sc.bound.Max; q != nil {
+		if units := cpuResource.units(cpuResource.atMost(*q)); units < most {
+			most, by = units, boundedByLimitRange
+		}
+	}
+	return most, by
+}
+
+// roundedUp is the CPU request, in millicores, c asks a node for once
+// keepIntegerCPU ran on one with room for it: the next integer CPU for a
+// container the stage rounds whose own bounds admit it, the request as it is
+// for any other.
+func (req Request) roundedUp(_ resourceKind, c containerSizing, s *sizing) int64 {
+	request := s.request.MilliValue()
+	if !req.integerCPU || !declaresIntegerCPU(c.container) {
+		return request
+	}
+	up := (request + milliCPU - 1) / milliCPU * milliCPU
+	if most, _ := s.cpuCeiling(); up > most {
+		return request
+	}
+	return up
 }
 
 // roundToIntegerCPU rounds the request up to an integer CPU, or down when that

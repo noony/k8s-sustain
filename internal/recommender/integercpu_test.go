@@ -49,14 +49,21 @@ func integerCPUStage(tr sustainv1alpha1.ContainerTrace) (sustainv1alpha1.TraceSt
 }
 
 // A Policy keeping integer CPU rounds the CPU request of a container
-// declaring integer CPU up to the next one, down where a bound stops it, and
-// leaves it as bounded where no integer CPU fits. The limit is the rounded
+// declaring integer CPU up to the next one, down where a bound stops it and
+// the integer below still covers what the container uses, and leaves it as
+// bounded where no integer CPU fits. The limit is the rounded
 // request under both strategies the Policy may use, the stage closes the
 // request side only when it had something to round, and a container of any
 // other shape, or any container of a Policy that does not ask, is untouched.
 func TestIntegerCPU_RoundsTheRequestOfAContainerDeclaringIntegerCPU(t *testing.T) {
 	maxAllowed := func(q string) sustainv1alpha1.ResourceRequestsConfig {
 		return sustainv1alpha1.ResourceRequestsConfig{MaxAllowed: ptr.To(resource.MustParse(q))}
+	}
+	// roomy adds 20% of headroom, which the stage may round away: the floor
+	// stays at the usage.
+	roomy := func(requests sustainv1alpha1.ResourceRequestsConfig) sustainv1alpha1.ResourceRequestsConfig {
+		requests.Headroom = ptr.To[int32](20)
+		return requests
 	}
 	cases := []struct {
 		name     string
@@ -91,8 +98,12 @@ func TestIntegerCPU_RoundsTheRequestOfAContainerDeclaringIntegerCPU(t *testing.T
 			wantRequest: "2",
 		},
 		{
-			name: "rounded down under maxAllowed", declared: cores("app", "2", "2"), requests: maxAllowed("2500m"), usage: 2.1,
-			wantRequest: "2", wantFacts: map[string]string{"from": "2100m", "bounded": "maxAllowed"},
+			name: "rounded down under maxAllowed, into its headroom", declared: cores("app", "2", "2"), requests: roomy(maxAllowed("2500m")), usage: 1.9,
+			wantRequest: "2", wantFacts: map[string]string{"from": "2280m", "bounded": "maxAllowed"},
+		},
+		{
+			name: "never rounded down below its usage under maxAllowed", declared: cores("app", "2", "2"), requests: maxAllowed("2500m"), usage: 2.1,
+			wantRequest: "2100m", wantFacts: map[string]string{"from": "2100m", "bounded": "maxAllowed"},
 		},
 		{
 			name: "maxAllowed below one CPU: the request stands", declared: cores("app", "1", "1"), requests: maxAllowed("500m"), usage: 0.3,
@@ -107,23 +118,43 @@ func TestIntegerCPU_RoundsTheRequestOfAContainerDeclaringIntegerCPU(t *testing.T
 			wantRequest: "1700m", wantFacts: map[string]string{"from": "1700m", "bounded": "maxAllowed"},
 		},
 		{
-			name: "rounded down to fit the largest node", declared: cores("app", "2", "2"), nodes: largest("2500m", "8Gi"), usage: 2.1,
-			wantRequest: "2", wantFacts: map[string]string{"from": "2100m", "bounded": "capacity"},
+			name: "rounded down to fit the node, into its headroom", declared: cores("app", "2", "2"), requests: roomy(sustainv1alpha1.ResourceRequestsConfig{}),
+			nodes: largest("2500m", "8Gi"), usage: 1.9,
+			wantRequest: "2", wantFacts: map[string]string{"from": "2280m", "bounded": "capacity"},
+		},
+		{
+			name: "never rounded down below its usage to fit the node", declared: cores("app", "2", "2"), nodes: largest("2500m", "8Gi"), usage: 2.1,
+			wantRequest: "2100m", wantFacts: map[string]string{"from": "2100m", "bounded": "capacity"},
+		},
+		{
+			name: "no node holds its usage: not fitted, rounded up", declared: cores("app", "4", "4"), nodes: largest("2200m", "8Gi"), usage: 3.3,
+			wantRequest: "4", wantFacts: map[string]string{"from": "3300m"},
 		},
 		{
 			name: "rounded up on a node that holds it", declared: cores("app", "2", "2"), nodes: largest("3", "8Gi"), usage: 2.1,
 			wantRequest: "3", wantFacts: map[string]string{"from": "2100m"},
 		},
 		{
-			name:     "rounded down under a LimitRange max",
+			name:     "rounded down under a LimitRange max, into its headroom",
+			declared: cores("app", "2", "2"), requests: roomy(sustainv1alpha1.ResourceRequestsConfig{}),
+			ranges: []corev1.LimitRange{stored(ranged(corev1.ResourceCPU, "", "2500m", "", "", ""))}, usage: 1.9,
+			wantRequest: "2", wantFacts: map[string]string{"from": "2280m", "bounded": "limitRange"},
+		},
+		{
+			name:     "never rounded down below its usage under a LimitRange max",
 			declared: cores("app", "2", "2"), ranges: []corev1.LimitRange{stored(ranged(corev1.ResourceCPU, "", "2500m", "", "", ""))}, usage: 2.1,
-			wantRequest: "2", wantFacts: map[string]string{"from": "2100m", "bounded": "limitRange"},
+			wantRequest: "2100m", wantFacts: map[string]string{"from": "2100m", "bounded": "limitRange"},
+		},
+		{
+			name:     "a LimitRange max below its usage: the capped request stands",
+			declared: cores("app", "4", "4"), ranges: []corev1.LimitRange{stored(ranged(corev1.ResourceCPU, "", "3500m", "", "", ""))}, usage: 3.7,
+			wantRequest: "3500m", wantFacts: map[string]string{"from": "3500m", "bounded": "limitRange"},
 		},
 		{
 			name:     "the lowest bound is the one named",
-			declared: cores("app", "2", "2"), requests: maxAllowed("3500m"), nodes: largest("2800m", "8Gi"),
-			ranges: []corev1.LimitRange{stored(ranged(corev1.ResourceCPU, "", "2900m", "", "", ""))}, usage: 2.1,
-			wantRequest: "2", wantFacts: map[string]string{"from": "2100m", "bounded": "capacity"},
+			declared: cores("app", "2", "2"), requests: roomy(maxAllowed("3500m")), nodes: largest("2800m", "8Gi"),
+			ranges: []corev1.LimitRange{stored(ranged(corev1.ResourceCPU, "", "2900m", "", "", ""))}, usage: 1.9,
+			wantRequest: "2", wantFacts: map[string]string{"from": "2280m", "bounded": "capacity"},
 		},
 		{
 			name:     "no integer CPU between a LimitRange's min and max: the request stands",
@@ -222,10 +253,12 @@ func TestIntegerCPU_LeavesMemoryAlone(t *testing.T) {
 	}
 }
 
-// The largest node bounds the pod, not the container: containers running
-// together are rounded in order, each within what the others leave of the
-// node, and a classic init container, which runs alone, within the node
-// itself. The stage follows the node fit and the LimitRange.
+// The node bounds the pod, not the container: containers running together are
+// rounded in order, each within what the others leave of the node, and a
+// classic init container, which runs alone, within the node itself. A
+// container the node has no room to round up, and whose usage the integer
+// below does not cover, keeps its request. The stage follows the node fit and
+// the LimitRange.
 func TestIntegerCPU_RoundsWithinWhatThePodsOtherContainersLeave(t *testing.T) {
 	id := &inventory.Identity{
 		Key:            fitKey,
@@ -242,13 +275,13 @@ func TestIntegerCPU_RoundsWithinWhatThePodsOtherContainersLeave(t *testing.T) {
 	wantQuantity(t, "agent, which declares no integer CPU", res.Recs["agent"].CPURequest, "500m")
 	wantQuantity(t, "migrate, alone on the node", res.Recs["migrate"].CPURequest, "4")
 
-	res = computeOn(t, largest("4500m", "64Gi"), spec, id, usage)
+	res = computeOn(t, largest("5", "64Gi"), spec, id, usage)
 
-	wantQuantity(t, "app, in the 2800m worker and agent leave", res.Recs["app"].CPURequest, "2")
-	if st, ok := integerCPUStage(res.Traces["app"]); !ok || !maps.Equal(st.Facts, map[string]string{"from": "2100m", "bounded": "capacity"}) {
-		t.Errorf("app integerCPU stage = %+v (%v), want it bounded by the capacity", st, ok)
+	wantQuantity(t, "app, in the 3300m worker and agent leave", res.Recs["app"].CPURequest, "3")
+	wantQuantity(t, "worker, in the 1500m app and agent now leave", res.Recs["worker"].CPURequest, "1200m")
+	if st, ok := integerCPUStage(res.Traces["worker"]); !ok || !maps.Equal(st.Facts, map[string]string{"from": "1200m", "bounded": "capacity"}) {
+		t.Errorf("worker integerCPU stage = %+v (%v), want it bounded by the capacity", st, ok)
 	}
-	wantQuantity(t, "worker, in the 2 cores app and agent now leave", res.Recs["worker"].CPURequest, "2")
 	wantQuantity(t, "migrate, alone on the smaller node", res.Recs["migrate"].CPURequest, "4")
 
 	alone := &inventory.Identity{Key: fitKey, InitContainers: id.InitContainers}
@@ -262,12 +295,61 @@ func TestIntegerCPU_RoundsWithinWhatThePodsOtherContainersLeave(t *testing.T) {
 		t.Errorf("request stages = %v, want %v", got, want)
 	}
 
-	req, _ = assembleIn(t, largest("8", "64Gi"), bounds, spec, alone, recommender.WithCPUUsage(promclient.ContainerValues{"migrate": 3.7}))
+	spec.ResourcesConfigs.CPU.Requests.Headroom = ptr.To[int32](20)
+	req, _ = assembleIn(t, largest("8", "64Gi"), bounds, spec, alone, recommender.WithCPUUsage(promclient.ContainerValues{"migrate": 3}))
 	res = recommender.Compute(req)
 
 	wantQuantity(t, "migrate, capped then rounded", res.Recs["migrate"].CPURequest, "3")
 	if got, want := stageNames(res.Traces["migrate"].CPU.Request), []string{"percentile", "headroom", "clamp", "limitRange", "integerCPU"}; !slices.Equal(got, want) {
 		t.Errorf("request stages = %v, want %v", got, want)
+	}
+}
+
+// Two containers a node cannot hold both rounded up: the first keeps the
+// request its usage reads rather than an integer below it, and the second
+// rounds up in the room that leaves.
+func TestIntegerCPU_NeverRoundsBelowWhatTheContainerUses(t *testing.T) {
+	id := &inventory.Identity{Key: fitKey, Containers: []corev1.Container{cores("app", "2", "2"), cores("worker", "2", "2")}}
+	spec := keepingIntegerCPU(sustainv1alpha1.ResourceRequestsConfig{}, sustainv1alpha1.ResourceLimitsConfig{EqualsToRequest: true})
+
+	res := computeOn(t, largest("3500m", "64Gi"), spec, id, recommender.WithCPUUsage(promclient.ContainerValues{"app": 1.1, "worker": 1.6}))
+
+	wantQuantity(t, "app", res.Recs["app"].CPURequest, "1100m")
+	wantQuantity(t, "app limit", res.Recs["app"].CPULimit, "1100m")
+	if st, ok := integerCPUStage(res.Traces["app"]); !ok || !maps.Equal(st.Facts, map[string]string{"from": "1100m", "bounded": "capacity"}) {
+		t.Errorf("app integerCPU stage = %+v (%v), want it left as it was, bounded by the capacity", st, ok)
+	}
+	wantQuantity(t, "worker", res.Recs["worker"].CPURequest, "2")
+}
+
+// Of the nodes that hold the pod, the one with room for the rounding is the
+// one it is fitted to: a node short of CPU and rich in memory does not keep a
+// container from its integer CPU while another node holds it rounded.
+func TestIntegerCPU_TheNodeIsPickedForTheRoundedRequest(t *testing.T) {
+	declared := cores("app", "2", "2")
+	declared.Resources.Requests[corev1.ResourceMemory] = resource.MustParse("1Gi")
+	declared.Resources.Limits[corev1.ResourceMemory] = resource.MustParse("1Gi")
+	id := &inventory.Identity{Key: fitKey, Containers: []corev1.Container{declared}}
+	spec := keepingIntegerCPU(sustainv1alpha1.ResourceRequestsConfig{}, sustainv1alpha1.ResourceLimitsConfig{EqualsToRequest: true})
+	usage := []recommender.InputsOption{
+		recommender.WithCPUUsage(promclient.ContainerValues{"app": 1.2}),
+		recommender.WithMemoryUsage(promclient.ContainerValues{"app": 1024 * mi}),
+	}
+
+	res := computeOn(t, offering(offer("4", "2Gi"), offer("1500m", "64Gi")), spec, id, usage...)
+
+	wantQuantity(t, "cpu request", res.Recs["app"].CPURequest, "2")
+	wantQuantity(t, "memory request", res.Recs["app"].MemoryRequest, "1Gi")
+	if st, ok := integerCPUStage(res.Traces["app"]); !ok || !maps.Equal(st.Facts, map[string]string{"from": "1200m"}) {
+		t.Errorf("integerCPU stage = %+v (%v), want it rounded up, unbounded", st, ok)
+	}
+	wantNoFit(t, res)
+
+	res = computeOn(t, offering(offer("1800m", "2Gi"), offer("1500m", "64Gi")), spec, id, usage...)
+
+	wantQuantity(t, "cpu request no node holds rounded", res.Recs["app"].CPURequest, "1200m")
+	if st, ok := integerCPUStage(res.Traces["app"]); !ok || !maps.Equal(st.Facts, map[string]string{"from": "1200m", "bounded": "capacity"}) {
+		t.Errorf("integerCPU stage = %+v (%v), want it left as it was, bounded by the capacity", st, ok)
 	}
 }
 

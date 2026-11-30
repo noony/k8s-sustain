@@ -207,11 +207,13 @@ type containerSizing struct {
 }
 
 // sizeContainers runs req's containers through their chain, in steps over the
-// whole pod: the request side of every container (requestSide), the node fit,
-// which judges the requests together, the namespace's bounds on every request
-// (boundRequest), the rounding to integer CPU, which judges them together
-// again (keepIntegerCPU), then every container's limit side (limitChain), so
-// each limit derives from the final request.
+// whole pod: the request side of every container (requestSide), the choice of
+// the node the pod is fitted to (on), which already counts what the rounding
+// to integer CPU would ask of it, the node fit, which judges the requests
+// together, the namespace's bounds on every request (boundRequest), the
+// rounding to integer CPU, which judges them together again on that same node
+// (keepIntegerCPU), then every container's limit side (limitChain), so each
+// limit derives from the final request.
 func sizeContainers(req Request) []containerSizing {
 	out := make([]containerSizing, len(req.containers))
 	for i, c := range req.containers {
@@ -227,7 +229,7 @@ func sizeContainers(req Request) []containerSizing {
 			}
 		}
 	}
-	fit := req.fit.on(out)
+	fit := req.fit.on(req, out)
 	for _, res := range resourceKinds {
 		fitNodes(res, fit, out)
 	}
@@ -286,9 +288,10 @@ type sizing struct {
 	winner int
 	// stages are the request side's stages after the signals', in order.
 	stages []sustainv1alpha1.TraceStage
-	// floor is what the node fit never lowers the request below: what the
-	// signals contributed, before headroom, or minAllowed if higher, and
-	// never more than the request itself (docs/adr/0014).
+	// floor is what neither the node fit nor the rounding to integer CPU
+	// lowers the request below: what the signals contributed, before
+	// headroom, or minAllowed if higher, and never more than the request
+	// itself (docs/adr/0014).
 	floor resource.Quantity
 }
 

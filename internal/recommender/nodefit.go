@@ -58,11 +58,12 @@ type Capacity interface {
 type podFit struct {
 	// members holds, for each member of the identity that has any, the nodes
 	// its pod can land on; one entry of every node for an identity without a
-	// member. The pod is fitted to the node of each on which it keeps the
-	// most (on). None for a DaemonSet's variant.
+	// member. The pod is fitted to the node of each that holds its floors on
+	// which it keeps the most (on). None for a DaemonSet's variant.
 	members []capacity.Candidates
 	// capacity is what the pod is fitted to: for a DaemonSet's variant the
-	// nodes of its size, otherwise what on settled, unset before.
+	// nodes of its size, otherwise what on settled: unset before, and empty
+	// when no node holds the pod's floors.
 	capacity capacity.Room
 	// candidates is, per resource of capacity, how many nodes the member it
 	// comes from can land on. Unset for a DaemonSet's variant.
@@ -72,7 +73,7 @@ type podFit struct {
 	alone map[string]struct{}
 	// unsized are the pod's long-running containers the Request does not
 	// size: sidecars the Policy excludes. They count with the requests they
-	// declare, or the namespace defaults for them.
+	// run with (declared), the namespace defaults included.
 	unsized []corev1.Container
 }
 
@@ -188,26 +189,44 @@ func fitOf(spec sustainv1alpha1.RightSizingSpec, id *inventory.Identity, bounds 
 }
 
 // on is fit with its capacity settled for pod, whose request sides ran
-// (docs/adr/0018). For each member it is the candidate node on which pod
-// keeps the most of what it wants: the highest min(1, free CPU / wanted CPU,
-// free memory / wanted memory), then the higher sum of the two ratios, then
-// the larger CPU. One node bounds both resources, so the bound is a node the
-// pod can run on, and a node that holds the pod as it is always wins: nothing
-// is trimmed then. The pod must fit each member, so with several the
-// capacity is, per resource, the tightest of their nodes. fit itself is left
-// as it is: a Request's fit serves every instant of a history.
-func (fit *podFit) on(pod []containerSizing) *podFit {
+// (docs/adr/0018). Only a candidate node that holds the pod's floors counts:
+// the fit lowers no request below its floor, so the pod trimmed to any other
+// node still would not fit it. For each member it is, among those, the node
+// on which pod keeps the most of what it wants: the highest min(1, free CPU /
+// wanted CPU, free memory / wanted memory), then the same with the CPU
+// keepIntegerCPU would round the requests up to, so of the nodes that hold
+// the pod one with room for the rounding wins, then the higher sum of the two
+// ratios, then the larger CPU. One node bounds both resources, so the bound
+// is a node the pod can run on, and a node that holds the pod as it is always
+// wins: nothing is trimmed then. The pod must fit each member, so with
+// several the capacity is, per resource, the tightest of their nodes. A
+// member none of whose nodes holds the floors bounds nothing, and with no
+// member left the pod is not fitted. fit itself is left as it is: a Request's
+// fit serves every instant of a history.
+func (fit *podFit) on(req Request, pod []containerSizing) *podFit {
 	if fit == nil || len(fit.members) == 0 {
 		return fit
 	}
-	cpu, memory := fit.wanted(cpuResource, pod), fit.wanted(memoryResource, pod)
+	request := func(res resourceKind, _ containerSizing, s *sizing) int64 { return res.units(s.request) }
+	floor := func(res resourceKind, _ containerSizing, s *sizing) int64 { return res.units(s.floor) }
+	cpu, memory := fit.asks(cpuResource, pod, request), fit.asks(memoryResource, pod, request)
+	floorCPU, floorMemory := fit.asks(cpuResource, pod, floor), fit.asks(memoryResource, pod, floor)
+	rounded := fit.asks(cpuResource, pod, req.roundedUp)
 	out := *fit
 	out.capacity, out.candidates = capacity.Room{}, map[corev1.ResourceName]int{}
 	for _, member := range fit.members {
-		best := slices.MaxFunc(member.Offers, func(a, b capacity.Offer) int {
+		holding := slices.DeleteFunc(slices.Clone(member.Offers), func(o capacity.Offer) bool {
+			return cpuResource.units(o.CPU) < floorCPU || memoryResource.units(o.Memory) < floorMemory
+		})
+		if len(holding) == 0 {
+			continue
+		}
+		best := slices.MaxFunc(holding, func(a, b capacity.Offer) int {
 			aLeast, aSum := kept(a, cpu, memory)
 			bLeast, bSum := kept(b, cpu, memory)
-			return cmp.Or(cmp.Compare(aLeast, bLeast), cmp.Compare(aSum, bSum), a.CPU.Cmp(b.CPU))
+			aRounded, _ := kept(a, rounded, memory)
+			bRounded, _ := kept(b, rounded, memory)
+			return cmp.Or(cmp.Compare(aLeast, bLeast), cmp.Compare(aRounded, bRounded), cmp.Compare(aSum, bSum), a.CPU.Cmp(b.CPU))
 		})
 		for name, free := range best.Room() {
 			if tightest, ok := out.capacity[name]; !ok || free.Cmp(tightest) < 0 {
@@ -232,20 +251,21 @@ func kept(o capacity.Offer, cpu, memory int64) (least, sum float64) {
 	return min(1, c, m), c + m
 }
 
-// wanted is what pod asks a node for of res, as fitNodes counts it: the
-// requests of the containers that run together, or of the init container
-// asking the most on its own when that is more.
-func (fit *podFit) wanted(res resourceKind, pod []containerSizing) int64 {
+// asks is what pod asks a node for of res, as fitNodes counts it, each
+// container the Request sizes counting for what of reads of it: the
+// containers that run together, or the init container asking the most on its
+// own when that is more.
+func (fit *podFit) asks(res resourceKind, pod []containerSizing, of func(resourceKind, containerSizing, *sizing) int64) int64 {
 	var together, alone int64
 	for i := range pod {
 		s := pod[i].resources[res]
 		_, runsAlone := fit.alone[pod[i].container.Name]
 		switch {
 		case runsAlone && s != nil:
-			alone = max(alone, res.units(s.request))
+			alone = max(alone, of(res, pod[i], s))
 		case runsAlone:
 		case s != nil:
-			together += res.units(s.request)
+			together += of(res, pod[i], s)
 		default:
 			together += res.declared(pod[i].container)
 		}
@@ -264,8 +284,9 @@ func sidecar(c corev1.Container) bool {
 // the requests of the containers that run together exceed what the node fit
 // settled on can hold, those the Request sizes are lowered by one common factor
 // until they fit. No request goes below its floor, so a container its floor
-// holds leaves the others to give up more, and when the floors alone exceed
-// the capacity every request stays at its floor.
+// holds leaves the others to give up more. Only a DaemonSet's variant is
+// fitted to a capacity its floors alone may exceed (on fits no other pod to
+// one): every request stays at its floor then.
 func fitNodes(res resourceKind, fit *podFit, pod []containerSizing) {
 	if fit == nil {
 		return
@@ -411,12 +432,16 @@ func (r resourceKind) share(request resource.Quantity, free, shared int64) int64
 	return units
 }
 
-// declared is the request of res c declares, in units, zero when it declares
-// none.
+// declared is the request of res a container the Request does not size runs
+// with, in units: the one c declares, else the limit it declares, which the
+// apiserver gives it as its request, and zero when it declares neither.
 func (r resourceKind) declared(c corev1.Container) int64 {
-	q := r.of(c.Resources.Requests)
-	if q == nil {
-		return 0
+	name := corev1.ResourceName(r)
+	if q, ok := c.Resources.Requests[name]; ok {
+		return r.units(q)
 	}
-	return r.units(*q)
+	if q, ok := c.Resources.Limits[name]; ok {
+		return r.units(q)
+	}
+	return 0
 }
