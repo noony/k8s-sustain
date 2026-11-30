@@ -160,15 +160,16 @@ controller:
   reconcileInterval: 5m
   workloadConcurrencyLimit: 5
   policyConcurrencyLimit: 10
-  # When the controller falls back to eviction-based recycling (k8s < 1.33),
-  # it waits this long for the workload
-  # controller to bring a replacement pod back to Ready before evicting the
-  # next stale pod. Must cover the slowest realistic recovery — Karpenter /
-  # cluster-autoscaler node provisioning regularly takes several minutes on a
-  # cold start. Setting it too low produces false-positive aborts during
-  # normal scale-up. It is also how long a pod already running the
-  # recommendation may stay unschedulable before the controller reports the
-  # workload Blocked instead of only holding its evictions back.
+  # How long a replacement pod may take to arrive in the eviction path. After
+  # an eviction the controller waits this long for the workload to have its
+  # pods back and Ready before evicting the next stale pod. It is also how
+  # long a pass holds its evictions back while a pod already running the
+  # recommendation is not Ready, whatever keeps it from being Ready (it cannot
+  # be scheduled, it has not started, its readiness probe fails), before the
+  # controller reports the workload Blocked. Must cover the slowest realistic
+  # recovery — Karpenter / cluster-autoscaler node provisioning regularly
+  # takes several minutes on a cold start. Setting it too low produces
+  # false-positive aborts during normal scale-up.
   recycleReplacementTimeout: 5m
   # How long the kubelet may defer an in-place resize that raises a request
   # (the node has no room for it yet) before the controller evicts the pod, so
