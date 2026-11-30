@@ -150,10 +150,6 @@ func TestApply_WhatStandsInForTheLastReadyPod(t *testing.T) {
 			wantKept: []string{"a"}, wantPods: PodCounts{Total: 1, Stale: 1},
 		},
 		{
-			name: "a pod on the Recommendation that is not Ready", peer: notReady(cpuPod("b", "200m")),
-			wantKept: []string{"a"}, wantPods: PodCounts{Total: 2, Stale: 1},
-		},
-		{
 			// "b" is evicted first, and its replacement is Ready by the time
 			// the pass asks again for "a".
 			name: "a stale pod that is not Ready", peer: notReady(cpuPod("b", "50m")),
@@ -185,82 +181,70 @@ func TestApply_WhatStandsInForTheLastReadyPod(t *testing.T) {
 	}
 }
 
-// Three pods, one of them Ready: it is kept while the two others are evicted
-// in turn, and evicted in the same pass once their replacements are Ready.
-// "c" turns Ready while the replacement of "b" is awaited: that wait holds on
-// any pod of the member that is not Ready.
+// Three pods, one of them Ready, the two others not Ready for good: the
+// Ready one is kept while the two others are evicted in turn, each wait being
+// for the replacement of the pod evicted and not for the peer that was
+// already not Ready, and it is evicted in the same pass once their
+// replacements are Ready.
 func TestApply_LastReadyPodIsEvictedOnceTheOthersAreReplaced(t *testing.T) {
 	m, rs, pod := webDeployment(3)
 	var evicted []string
-	replacing := replacingEvictions(&evicted, applyRecs)
 	c := clusterOf(t, m).
 		WithObjects(rs, pod("a", "50m"), notReady(pod("b", "50m")), notReady(pod("c", "50m"))).
-		WithInterceptorFuncs(interceptor.Funcs{
-			SubResourceCreate: func(ctx context.Context, inner client.Client, sub string, obj, subObj client.Object, opts ...client.SubResourceCreateOption) error {
-				if sub == "eviction" && obj.GetName() == "b" {
-					var other corev1.Pod
-					if err := inner.Get(ctx, client.ObjectKey{Namespace: obj.GetNamespace(), Name: "c"}, &other); err != nil {
-						return err
-					}
-					other.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}
-					if err := inner.Status().Update(ctx, &other); err != nil {
-						return err
-					}
-				}
-				return replacing.SubResourceCreate(ctx, inner, sub, obj, subObj, opts...)
-			},
-		}).
+		WithInterceptorFuncs(replacingEvictions(&evicted, applyRecs)).
 		Build()
+	p := New(c, false, shortWaitOpts()...)
 
-	out := New(c, false, testEvictionOpts()...).Apply(context.Background(), m, Recommendation{AllNodes: applyRecs}, ApplySettings{})
+	for pass := 1; pass <= 2; pass++ {
+		out := p.Apply(context.Background(), m, Recommendation{AllNodes: applyRecs}, ApplySettings{})
 
-	if out.Kind != ResultDone {
-		t.Fatalf("result = kind %v err %v, want done", out.Kind, out.Err)
-	}
-	if want := []string{"b", "c", "a"}; !slices.Equal(evicted, want) || !slices.Equal(out.Evicted, want) {
-		t.Errorf("evicted %v (result %v), want %v", evicted, out.Evicted, want)
-	}
-	if len(out.KeptLastReady) != 0 {
-		t.Errorf("kept %v as the last Ready pod after its eviction", out.KeptLastReady)
-	}
-	if want := (PodCounts{Total: 3}); out.Pods != want {
-		t.Errorf("counts = %+v, want %+v", out.Pods, want)
+		if out.Kind != ResultDone {
+			t.Fatalf("pass %d = kind %v err %v, evicted %v; want done", pass, out.Kind, out.Err, evicted)
+		}
+		if want := []string{"b", "c", "a"}; !slices.Equal(evicted, want) {
+			t.Fatalf("after pass %d evicted %v, want %v", pass, evicted, want)
+		}
+		if len(out.KeptLastReady) != 0 {
+			t.Errorf("pass %d kept %v as the last Ready pod after its eviction", pass, out.KeptLastReady)
+		}
+		if want := (PodCounts{Total: 3}); out.Pods != want {
+			t.Errorf("pass %d counts = %+v, want %+v", pass, out.Pods, want)
+		}
 	}
 }
 
 // A replacement that never turns Ready stands in for nothing: the pod kept as
-// the last Ready one stays, and the pass fails on the replacement alone.
+// the last Ready one stays, the pass fails on the replacement alone, and the
+// next evicts neither it nor the other pod that is not Ready.
 func TestApply_LastReadyPodStaysWhileTheReplacementIsNotReady(t *testing.T) {
-	m, rs, pod := webDeployment(2)
+	m, rs, pod := webDeployment(3)
+	clk := leapingClock{clocktesting.NewFakeClock(time.Now())}
 	var evicted []string
 	c := clusterOf(t, m).
-		WithObjects(rs, pod("a", "50m"), notReady(pod("b", "50m"))).
-		WithInterceptorFuncs(interceptor.Funcs{
-			SubResourceCreate: func(ctx context.Context, inner client.Client, sub string, obj client.Object, _ client.Object, _ ...client.SubResourceCreateOption) error {
-				if sub != "eviction" {
-					return nil
-				}
-				evicted = append(evicted, obj.GetName())
-				if err := inner.Delete(ctx, obj); err != nil {
-					return err
-				}
-				replacement := pod(obj.GetName()+"-new", "200m")
-				replacement.Status = corev1.PodStatus{Phase: corev1.PodPending}
-				return inner.Create(ctx, replacement)
-			},
-		}).
+		WithObjects(rs, pod("a", "50m"), notReady(pod("b", "50m")), notReady(pod("c", "50m"))).
+		WithInterceptorFuncs(arriving(&evicted, applyRecs, clk, pending)).
 		Build()
+	p := New(c, false, WithClock(clk))
 
-	out := New(c, false, shortWaitOpts()...).Apply(context.Background(), m, Recommendation{AllNodes: applyRecs}, ApplySettings{})
+	out := p.Apply(context.Background(), m, Recommendation{AllNodes: applyRecs}, ApplySettings{})
 
 	if out.Kind != ResultFailed || !errors.Is(out.Err, errReplacementNotReady) {
-		t.Fatalf("result = kind %v err %v, want failed on a replacement not Ready", out.Kind, out.Err)
+		t.Fatalf("pass 1 = kind %v err %v, want failed on a replacement not Ready", out.Kind, out.Err)
 	}
 	if want := []string{"b"}; !slices.Equal(evicted, want) {
-		t.Errorf("evicted %v, want %v", evicted, want)
+		t.Errorf("pass 1 evicted %v, want %v", evicted, want)
 	}
 	if want := []string{"a"}; !slices.Equal(out.KeptLastReady, want) {
-		t.Errorf("kept as the last Ready pod = %v, want %v", out.KeptLastReady, want)
+		t.Errorf("pass 1 kept as the last Ready pod = %v, want %v", out.KeptLastReady, want)
+	}
+
+	out = p.Apply(context.Background(), m, Recommendation{AllNodes: applyRecs}, ApplySettings{})
+
+	if out.Kind != ResultFailed || !errors.Is(out.Err, errNotReady) {
+		t.Fatalf("pass 2 = kind %v err %v, evicted %v; want failed on a pod carrying the recommendation not Ready", out.Kind, out.Err, evicted)
+	}
+	if want := []string{"b"}; !slices.Equal(evicted, want) || out.Changed() != 0 {
+		t.Errorf("pass 2 evicted %v (changed %d), want nothing more than %v", evicted, out.Changed(), want)
 	}
 }
 

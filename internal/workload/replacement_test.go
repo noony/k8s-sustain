@@ -12,6 +12,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/utils/clock"
 	clocktesting "k8s.io/utils/clock/testing"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -58,6 +59,58 @@ func unschedulable(pod *corev1.Pod, d time.Duration) *corev1.Pod {
 		LastTransitionTime: metav1.NewTime(time.Now().Add(-d)),
 	}}
 	return pod
+}
+
+// notReadyFor is pod Running, its Ready condition False for d.
+func notReadyFor(pod *corev1.Pod, d time.Duration) *corev1.Pod {
+	pod.Status.Conditions = []corev1.PodCondition{{
+		Type: corev1.PodReady, Status: corev1.ConditionFalse, LastTransitionTime: metav1.NewTime(time.Now().Add(-d)),
+	}}
+	return pod
+}
+
+// createdAgo is pod created d ago.
+func createdAgo(pod *corev1.Pod, d time.Duration) *corev1.Pod {
+	pod.CreationTimestamp = metav1.NewTime(time.Now().Add(-d))
+	return pod
+}
+
+// arriving is evictionInterceptor for a member whose replacements arrive as
+// shape makes them: every evicted pod is replaced by "<name>-new", carrying
+// recs and created at the instant clk reads, then handed to shape.
+func arriving(evictedNames *[]string, recs map[string]ContainerRecommendation, clk clock.PassiveClock, shape func(*corev1.Pod)) interceptor.Funcs {
+	return interceptor.Funcs{
+		SubResourceCreate: func(ctx context.Context, inner client.Client, sub string, obj client.Object, _ client.Object, _ ...client.SubResourceCreateOption) error {
+			if sub != "eviction" {
+				return nil
+			}
+			*evictedNames = append(*evictedNames, obj.GetName())
+			return replaceEvicted(ctx, inner, obj, obj.GetName()+"-new", obj.GetUID()+"-new", recs, func(pod *corev1.Pod) {
+				pod.CreationTimestamp = metav1.NewTime(clk.Now())
+				shape(pod)
+			})
+		},
+	}
+}
+
+// pending is pod created and not started yet: pulling its image, or creating
+// its containers.
+func pending(pod *corev1.Pod) { pod.Status = corev1.PodStatus{Phase: corev1.PodPending} }
+
+// turnReady makes the pod under name Running and Ready.
+func turnReady(t *testing.T, c client.Client, name string) {
+	t.Helper()
+	var pod corev1.Pod
+	if err := c.Get(context.Background(), client.ObjectKey{Namespace: "default", Name: name}, &pod); err != nil {
+		t.Fatal(err)
+	}
+	pod.Status = corev1.PodStatus{
+		Phase:      corev1.PodRunning,
+		Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}},
+	}
+	if err := c.Status().Update(context.Background(), &pod); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // hourOpts lets a replacement an hour to arrive, for passes that wait for
@@ -216,34 +269,104 @@ func TestApply_ScaleDownDuringTheWaitDoesNotStallTheLoop(t *testing.T) {
 	}
 }
 
-// A replacement that is created but never turns Ready halts the pass too, and
-// the error tells it from one that was never created.
-func TestApply_ReplacementNotReadyHaltsTheLoop(t *testing.T) {
-	m := wanting(testMember(), 2)
+// A replacement that arrives and never turns Ready, whatever keeps it from
+// it, costs the workload one pod: the pass that evicted waits for it and
+// fails, and the passes after it evict nothing while it is not Ready, with
+// the last Ready pod kept or not. Once it is Ready the rest follows.
+func TestApply_ReplacementNeverReadyCostsOnePod(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		stuck func(*corev1.Pod)
+	}{
+		{"pulling its image", pending},
+		{"Running with no Ready condition", func(pod *corev1.Pod) { pod.Status.Conditions = nil }},
+		{"failing its readiness probe", func(pod *corev1.Pod) {
+			pod.Status.Conditions = []corev1.PodCondition{{
+				Type: corev1.PodReady, Status: corev1.ConditionFalse, LastTransitionTime: pod.CreationTimestamp,
+			}}
+		}},
+	} {
+		for _, evictLastReady := range []bool{false, true} {
+			name := tc.name + ", last Ready pod kept"
+			if evictLastReady {
+				name = tc.name + ", last Ready pod evicted"
+			}
+			t.Run(name, func(t *testing.T) {
+				m, rs, pod := webDeployment(3)
+				clk := leapingClock{clocktesting.NewFakeClock(time.Now())}
+				healthy := false
+				var evicted []string
+				c := clusterOf(t, m).
+					WithObjects(rs, pod("a", "50m"), pod("b", "50m"), pod("c", "50m")).
+					WithInterceptorFuncs(arriving(&evicted, applyRecs, clk, func(pod *corev1.Pod) {
+						if !healthy {
+							tc.stuck(pod)
+						}
+					})).
+					Build()
+				p := New(c, false, WithClock(clk))
+				apply := func() Result {
+					return p.Apply(context.Background(), m, Recommendation{AllNodes: applyRecs}, ApplySettings{EvictLastReady: evictLastReady})
+				}
+
+				out := apply()
+				if out.Kind != ResultFailed || out.Step != StepPatch || !errors.Is(out.Err, errReplacementNotReady) {
+					t.Fatalf("pass 1 = kind %v step %q err %v, want failed at %q on a replacement not Ready", out.Kind, out.Step, out.Err, StepPatch)
+				}
+				if want := []string{"a"}; !slices.Equal(evicted, want) || !slices.Equal(out.Evicted, want) {
+					t.Fatalf("pass 1 evicted %v (result %v), want exactly %v", evicted, out.Evicted, want)
+				}
+
+				for pass := 2; pass <= 3; pass++ {
+					out = apply()
+					if out.Kind != ResultFailed || out.Step != StepPatch || !errors.Is(out.Err, errNotReady) {
+						t.Fatalf("pass %d = kind %v step %q err %v, evicted %v; want failed at %q on a pod carrying the recommendation not Ready", pass, out.Kind, out.Step, out.Err, evicted, StepPatch)
+					}
+					if want := []string{"a"}; !slices.Equal(evicted, want) || out.Changed() != 0 {
+						t.Fatalf("pass %d evicted %v (changed %d), want nothing more than %v", pass, evicted, out.Changed(), want)
+					}
+				}
+
+				healthy = true
+				turnReady(t, c, "a-new")
+				out = apply()
+				if want := (PodCounts{Total: 3}); out.Kind != ResultDone || out.Pods != want {
+					t.Fatalf("pass 4 = kind %v err %v pods %+v, want done with %+v", out.Kind, out.Err, out.Pods, want)
+				}
+				if want := []string{"a", "b", "c"}; !slices.Equal(evicted, want) {
+					t.Errorf("evicted %v once the replacement is Ready, want %v", evicted, want)
+				}
+			})
+		}
+	}
+}
+
+// A StatefulSet's replacement takes the name of the pod it replaces and is
+// told from it by UID: one that is not Ready holds the wait, although a pod
+// under that name was already not Ready before the eviction.
+func TestApply_StatefulSetReplacementUnderTheSameNameMustTurnReady(t *testing.T) {
+	m := wanting(statefulSetMember(), 3)
+	stale := corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("50m")}
 	var evicted []string
 	c := clusterOf(t, m).
-		WithObjects(cpuPod("a", "50m"), cpuPod("b", "50m")).
+		WithObjects(statefulSetPod("web-0", stale), notReady(statefulSetPod("web-1", stale)), notReady(statefulSetPod("web-2", stale))).
 		WithInterceptorFuncs(interceptor.Funcs{
 			SubResourceCreate: func(ctx context.Context, inner client.Client, sub string, obj client.Object, _ client.Object, _ ...client.SubResourceCreateOption) error {
 				if sub != "eviction" {
 					return nil
 				}
 				evicted = append(evicted, obj.GetName())
-				if err := inner.Delete(ctx, obj); err != nil {
-					return err
-				}
-				replacement := cpuPod(obj.GetName()+"-new", "200m")
-				replacement.Status = corev1.PodStatus{Phase: corev1.PodPending}
-				return inner.Create(ctx, replacement)
+				return replaceEvicted(ctx, inner, obj, obj.GetName(), obj.GetUID()+"-new", applyRecs, pending)
 			},
 		}).
 		Build()
 
 	out := New(c, false, shortWaitOpts()...).Apply(context.Background(), m, Recommendation{AllNodes: applyRecs}, ApplySettings{})
-	if out.Kind != ResultFailed || out.Step != StepPatch || !errors.Is(out.Err, errReplacementNotReady) {
-		t.Fatalf("result = kind %v step %q err %v, want failed at %q on a replacement not Ready", out.Kind, out.Step, out.Err, StepPatch)
+
+	if out.Kind != ResultFailed || !errors.Is(out.Err, errReplacementNotReady) {
+		t.Fatalf("result = kind %v err %v, want failed on a replacement not Ready", out.Kind, out.Err)
 	}
-	if want := []string{"a"}; !slices.Equal(evicted, want) {
+	if want := []string{"web-2"}; !slices.Equal(evicted, want) {
 		t.Errorf("evicted %v, want %v", evicted, want)
 	}
 }
@@ -318,7 +441,8 @@ func TestApply_CrashLoopDuringTheWaitHaltsTheLoop(t *testing.T) {
 }
 
 // What the gate judges before a pass's loop, on a member wanting two pods
-// with one stale pod, "a", left to evict.
+// with one stale pod, "a", left to evict, under a Policy that lets the last
+// Ready pod go: the gate alone holds "a" back.
 func TestApply_EvictsNothingWhileReplacementsAreUnhealthy(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -354,6 +478,32 @@ func TestApply_EvictsNothingWhileReplacementsAreUnhealthy(t *testing.T) {
 			wantErr: errUnschedulable,
 		},
 		{
+			// It may only be starting.
+			name: "a pod on the recommendation not Ready for less than the timeout", peer: notReadyFor(cpuPod("b", "200m"), time.Minute),
+			wantPods: PodCounts{Total: 2, Stale: 1},
+		},
+		{
+			name: "a pod on the recommendation not Ready for longer than the timeout", peer: notReadyFor(cpuPod("b", "200m"), 2*time.Hour),
+			wantErr: errNotReady,
+		},
+		{
+			name: "an old pod on the recommendation that has just stopped being Ready", peer: createdAgo(notReadyFor(cpuPod("b", "200m"), time.Minute), 2*time.Hour),
+			wantPods: PodCounts{Total: 2, Stale: 1},
+		},
+		{
+			name: "a pod on the recommendation with no Ready condition, created less than the timeout ago", peer: createdAgo(notReady(cpuPod("b", "200m")), time.Minute),
+			wantPods: PodCounts{Total: 2, Stale: 1},
+		},
+		{
+			name: "a pod on the recommendation with no Ready condition, created longer ago than the timeout", peer: createdAgo(notReady(cpuPod("b", "200m")), 2*time.Hour),
+			wantErr: errNotReady,
+		},
+		{
+			// Nothing says for how long: it is taken for longer than the timeout.
+			name: "a pod on the recommendation that is not Ready and carries no date", peer: notReady(cpuPod("b", "200m")),
+			wantErr: errNotReady,
+		},
+		{
 			name:    "a member short of a pod, none terminating",
 			wantErr: errShortOfPods,
 		},
@@ -366,7 +516,7 @@ func TestApply_EvictsNothingWhileReplacementsAreUnhealthy(t *testing.T) {
 				b = b.WithObjects(tc.peer)
 			}
 
-			out := New(b.Build(), false, hourOpts()...).Apply(context.Background(), m, Recommendation{AllNodes: applyRecs}, ApplySettings{Tolerance: tc.tol})
+			out := New(b.Build(), false, hourOpts()...).Apply(context.Background(), m, Recommendation{AllNodes: applyRecs}, ApplySettings{Tolerance: tc.tol, EvictLastReady: true})
 
 			if !slices.Equal(evicted, tc.wantEvicted) {
 				t.Errorf("evicted %v, want %v", evicted, tc.wantEvicted)
@@ -433,30 +583,84 @@ func TestApply_ShortMemberWithATerminatingPod(t *testing.T) {
 }
 
 // Only a pod already carrying the recommendation is evidence against it. A
-// stale pod that crash-loops or cannot be scheduled is evicted like any
-// other: the new numbers may be its fix.
-func TestApply_StaleUnhealthyPodIsStillEvicted(t *testing.T) {
+// stale pod that cannot be scheduled is evicted like any other: the new
+// numbers may be its fix.
+func TestApply_StaleUnschedulablePodIsStillEvicted(t *testing.T) {
+	m := wanting(testMember(), 2)
+	var evicted []string
+	c := clusterOf(t, m).
+		WithObjects(unschedulable(cpuPod("a", "50m"), 2*time.Hour), cpuPod("b", "50m")).
+		WithInterceptorFuncs(replacingEvictions(&evicted, applyRecs)).
+		Build()
+
+	out := New(c, false, hourOpts()...).Apply(context.Background(), m, Recommendation{AllNodes: applyRecs}, ApplySettings{})
+	if out.Kind != ResultDone {
+		t.Fatalf("result = kind %v err %v, want done", out.Kind, out.Err)
+	}
+	if want := []string{"a", "b"}; !slices.Equal(evicted, want) {
+		t.Errorf("evicted %v, want %v", evicted, want)
+	}
+}
+
+// "z" was crash-looping on its stale resources before the pass: it says
+// nothing of the recommendation, so the wait for the replacement of another
+// pod neither aborts on it nor is held by it, and it is evicted in its turn.
+// What its own replacement and the others' become is judged as for any pod.
+func TestApply_CrashLoopingStalePodDoesNotAbortTheWait(t *testing.T) {
 	for _, tc := range []struct {
 		name string
-		pod  *corev1.Pod
+		// arrives makes a replacement anything but Ready.
+		arrives func(*corev1.Pod)
+		// wantErr is what each of two passes fails on, nil for done.
+		wantErr     [2]error
+		wantEvicted []string
 	}{
-		{"crash-looping", crashLooping(cpuPod("a", "50m"))},
-		{"unschedulable for longer than the timeout", unschedulable(cpuPod("a", "50m"), 2*time.Hour)},
+		{
+			name: "every replacement is Ready", arrives: func(*corev1.Pod) {},
+			wantEvicted: []string{"a", "b", "c", "z"},
+		},
+		{
+			// The second pass has no pod left to evict.
+			name: "its own replacement crash-loops too",
+			arrives: func(pod *corev1.Pod) {
+				if pod.Name == "z-new" {
+					crashLooping(notReady(pod))
+				}
+			},
+			wantErr:     [2]error{errCrashLoopBackOff, nil},
+			wantEvicted: []string{"a", "b", "c", "z"},
+		},
+		{
+			name: "the replacement of another pod never turns Ready", arrives: pending,
+			wantErr:     [2]error{errReplacementNotReady, errNotReady},
+			wantEvicted: []string{"a"},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			m := wanting(testMember(), 2)
+			m, rs, pod := webDeployment(4)
+			start := time.Now()
+			clk := leapingClock{clocktesting.NewFakeClock(start)}
 			var evicted []string
 			c := clusterOf(t, m).
-				WithObjects(tc.pod, cpuPod("b", "50m")).
-				WithInterceptorFuncs(replacingEvictions(&evicted, applyRecs)).
+				WithObjects(rs, pod("a", "50m"), pod("b", "50m"), pod("c", "50m"), crashLooping(notReady(pod("z", "50m")))).
+				WithInterceptorFuncs(arriving(&evicted, applyRecs, clk, tc.arrives)).
 				Build()
+			p := New(c, false, WithClock(clk), WithReadyTimeout(10*time.Minute), WithReadyPollInterval(time.Minute))
 
-			out := New(c, false, hourOpts()...).Apply(context.Background(), m, Recommendation{AllNodes: applyRecs}, ApplySettings{})
-			if out.Kind != ResultDone {
-				t.Fatalf("result = kind %v err %v, want done", out.Kind, out.Err)
+			for pass, wantErr := range tc.wantErr {
+				out := p.Apply(context.Background(), m, Recommendation{AllNodes: applyRecs}, ApplySettings{})
+				switch {
+				case wantErr == nil && out.Kind != ResultDone:
+					t.Fatalf("pass %d = kind %v err %v, want done", pass+1, out.Kind, out.Err)
+				case wantErr != nil && (out.Kind != ResultFailed || !errors.Is(out.Err, wantErr)):
+					t.Fatalf("pass %d = kind %v err %v, want failed on %q", pass+1, out.Kind, out.Err, wantErr)
+				}
+				if !slices.Equal(evicted, tc.wantEvicted) {
+					t.Fatalf("after pass %d evicted %v, want %v", pass+1, evicted, tc.wantEvicted)
+				}
 			}
-			if want := []string{"a", "b"}; !slices.Equal(evicted, want) {
-				t.Errorf("evicted %v, want %v", evicted, want)
+			if errors.Is(tc.wantErr[0], errReplacementNotReady) && clk.Since(start) <= 10*time.Minute {
+				t.Errorf("the wait lasted %s on the clock, want the whole 10m timeout", clk.Since(start))
 			}
 		})
 	}
@@ -471,6 +675,7 @@ func TestApply_UnhealthyReplacementsWithNothingToEvict(t *testing.T) {
 	}{
 		{"a crash-looping pod on the recommendation", []*corev1.Pod{crashLooping(cpuPod("a", "200m")), cpuPod("b", "200m")}},
 		{"a pod on the recommendation long unschedulable", []*corev1.Pod{unschedulable(cpuPod("a", "200m"), 2*time.Hour), cpuPod("b", "200m")}},
+		{"a pod on the recommendation long not Ready", []*corev1.Pod{notReadyFor(cpuPod("a", "200m"), 2*time.Hour), cpuPod("b", "200m")}},
 		{"a member short of a pod", []*corev1.Pod{cpuPod("a", "200m")}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
