@@ -46,7 +46,7 @@ The requests and limits an identity's pods should run, as held in its WorkloadRe
 _Avoid_: applied recommendation, current recommendation
 
 **Variant**:
-The Recommendation of a DaemonSet for one node size, computed like any Recommendation from the pods on nodes of that size. A pod gets the variant of its node's size, or the DaemonSet's all-nodes Recommendation while that size has none.
+The Recommendation of a DaemonSet for one node size, computed like any Recommendation from the pods on nodes of that size. A pod gets the variant of its node's size, or the DaemonSet's all-nodes Recommendation while that size has none, and for a resource the variant holds no value for. A variant whose size has nodes and no data loses its values.
 _Avoid_: per-node recommendation, size bucket
 
 **Signal**:
