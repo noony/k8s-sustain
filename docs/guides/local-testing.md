@@ -284,6 +284,26 @@ kubectl get pod -n scenario-job -l app=stress \
   -o jsonpath='{.items[0].spec.containers[0].resources}{"\n"}'
 ```
 
+**Once the run has left the window.** A finished run's CPU samples leave
+`WINDOW` before its memory samples do. A reconcile in between has data for
+memory alone: it recomputes memory and
+[keeps the stored CPU request](../concepts/workload-recommendations.md#a-resource-without-data),
+whose trace then ends with a `retained` stage. Once memory has left too, the
+outcome is `NoData` and the whole Recommendation is kept. Re-apply the Job at
+either point: the new run must be admitted with both the CPU and the memory
+Recommendation, never with the template's `500m` beside a recommended memory.
+
+```bash
+# Wait for the run's CPU samples to leave WINDOW: the CPU trace ends with
+# "retained" while memory is still computed, or the outcome is NoData.
+kubectl get wlrec -n scenario-job job-oneshot \
+  -o jsonpath='{.status.outcome}{" "}{.status.containers.stress}{"\n"}{.status.trace.stress.cpu.request[-1:]}{"\n"}'
+kubectl delete job oneshot -n scenario-job --ignore-not-found
+make test-scenario-job
+kubectl get pod -n scenario-job -l app=stress \
+  -o jsonpath='{.items[0].spec.containers[0].resources}{"\n"}'
+```
+
 ### `coldstart`
 
 A standalone Job with a fixed name (`etl`, `job: OnCreate`) that runs ~90s

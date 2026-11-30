@@ -20,3 +20,4 @@ Decisions that shape how the code is structured, recorded when they were made. A
 | [0014](0014-a-recommendation-fits-the-largest-node.md) | A Recommendation fits the largest node, never below what its signals read | Accepted, refined by 0016 |
 | [0015](0015-a-recommendation-satisfies-its-namespaces-limitranges.md) | A Recommendation satisfies its namespace's LimitRanges | Accepted |
 | [0016](0016-a-daemonsets-recommendation-has-one-variant-per-node-size.md) | A DaemonSet's Recommendation has one variant per node size | Accepted |
+| [0017](0017-a-resource-without-data-keeps-its-stored-recommendation.md) | A resource without data keeps its stored Recommendation | Accepted |
