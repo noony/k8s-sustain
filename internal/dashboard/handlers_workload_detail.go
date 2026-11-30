@@ -12,6 +12,7 @@ import (
 	sustainv1alpha1 "github.com/noony/k8s-sustain/api/v1alpha1"
 	"github.com/noony/k8s-sustain/internal/inventory"
 	promclient "github.com/noony/k8s-sustain/internal/prometheus"
+	"github.com/noony/k8s-sustain/internal/wlrcache"
 	"github.com/noony/k8s-sustain/internal/workload"
 )
 
@@ -51,6 +52,9 @@ type storedRecommendation struct {
 	Containers map[string]simulationContainerResult  `json:"containers,omitempty"`
 	// Trace is how each container's values were derived, stage by stage.
 	Trace map[string]sustainv1alpha1.ContainerTrace `json:"trace,omitempty"`
+	// Retained names, per container, the resources that kept their value
+	// because the last pass had no data for them.
+	Retained map[string]retainedResources `json:"retained,omitempty"`
 	// Variants is what a DaemonSet holds per node size beside Containers,
 	// its Recommendation over all nodes; absent for an identity that holds
 	// none.
@@ -106,6 +110,7 @@ func (s *Server) storedRecommendation(ctx context.Context, wlr *sustainv1alpha1.
 		Outcome:    wlr.Status.Outcome,
 		ObservedAt: rfc3339(wlr.Status.ObservedAt.Time),
 		Trace:      wlr.Status.Trace,
+		Retained:   retainedIn(wlr.Status.Trace),
 		Variants:   s.storedVariants(ctx, wlr),
 	}
 	if len(wlr.Status.Containers) > 0 {
@@ -113,6 +118,36 @@ func (s *Server) storedRecommendation(ctx context.Context, wlr *sustainv1alpha1.
 	}
 	for name, rec := range wlr.Status.Containers {
 		out.Containers[name] = renderedRecommendation(workload.ContainerRecommendation(rec))
+	}
+	return out
+}
+
+// retainedResources says since when each resource of a container has kept its
+// stored value for lack of data; a resource the last pass computed is absent.
+type retainedResources struct {
+	CPU    string `json:"cpu,omitempty"`
+	Memory string `json:"memory,omitempty"`
+}
+
+// retainedIn reads, from a stored trace, the containers holding a retained
+// resource; nil when none does.
+func retainedIn(trace map[string]sustainv1alpha1.ContainerTrace) map[string]retainedResources {
+	var out map[string]retainedResources
+	for name, tr := range trace {
+		var r retainedResources
+		if since, ok := wlrcache.RetainedSince(tr.CPU); ok {
+			r.CPU = rfc3339(since)
+		}
+		if since, ok := wlrcache.RetainedSince(tr.Memory); ok {
+			r.Memory = rfc3339(since)
+		}
+		if r == (retainedResources{}) {
+			continue
+		}
+		if out == nil {
+			out = make(map[string]retainedResources, len(trace))
+		}
+		out[name] = r
 	}
 	return out
 }

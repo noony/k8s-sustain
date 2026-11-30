@@ -31,6 +31,7 @@ import { rangeQueryParams, resolveRange, DEFAULT_RANGE, type TimeRange } from '.
 import TimeRangePicker from '../components/TimeRangePicker.vue'
 import ResourceDiff from '../components/ResourceDiff.vue'
 import RecommendationTrace from '../components/RecommendationTrace.vue'
+import RetainedMark from '../components/RetainedMark.vue'
 import NodeSizeVariants from '../components/NodeSizeVariants.vue'
 import KpiCard from '../components/KpiCard.vue'
 import RiskBadge from '../components/RiskBadge.vue'
@@ -373,7 +374,9 @@ function hasCoordinationFactors(cf?: CoordinationFactors): boolean {
             <span v-if="isInit" class="badge">init</span>
           </h4>
           <div class="resource-row">
-            <span class="label">CPU Request</span>
+            <span class="label"
+              >CPU Request <RetainedMark :since="stored.retained?.[cname]?.cpu"
+            /></span>
             <ResourceDiff
               :current="(metrics.resources || {})[cname]?.cpuRequest"
               :recommended="rec.cpuRequest"
@@ -391,7 +394,9 @@ function hasCoordinationFactors(cf?: CoordinationFactors): boolean {
             />
           </div>
           <div class="resource-row">
-            <span class="label">Memory Request</span>
+            <span class="label"
+              >Memory Request <RetainedMark :since="stored.retained?.[cname]?.memory"
+            /></span>
             <ResourceDiff
               :current="(metrics.resources || {})[cname]?.memoryRequest"
               :recommended="rec.memoryRequest"

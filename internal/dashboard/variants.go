@@ -26,6 +26,9 @@ type nodeSizeVariant struct {
 	Trusted    bool                                      `json:"trusted"`
 	Containers map[string]simulationContainerResult      `json:"containers,omitempty"`
 	Trace      map[string]sustainv1alpha1.ContainerTrace `json:"trace,omitempty"`
+	// Retained is storedRecommendation.Retained for a stored variant; a
+	// Simulation retains nothing.
+	Retained map[string]retainedResources `json:"retained,omitempty"`
 }
 
 // nodesOfSize reads how many nodes the cluster has of each size, through the
@@ -60,6 +63,7 @@ func (s *Server) storedVariants(ctx context.Context, wlr *sustainv1alpha1.Worklo
 				variant.Containers[name] = renderedRecommendation(workload.ContainerRecommendation(rec))
 			}
 			variant.Trace = v.Trace
+			variant.Retained = retainedIn(v.Trace)
 		}
 		out = append(out, variant)
 	}

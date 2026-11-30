@@ -2,6 +2,7 @@ package dashboard
 
 import (
 	"context"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -287,6 +288,48 @@ func TestWorkloadDetailShowsStoredRecommendation(t *testing.T) {
 	}
 	if tr := rec.Trace["web"]; !equality.Semantic.DeepEqual(tr, stored.Status.Trace["web"]) {
 		t.Errorf("web trace = %+v, want the stored one", tr)
+	}
+}
+
+// A resource the last pass had no data for is marked retained, with the
+// instant its retained stage records; a computed one is not marked.
+func TestWorkloadDetailMarksARetainedResource(t *testing.T) {
+	cpu, mem := resource.MustParse("250m"), resource.MustParse("128Mi")
+	stored := &sustainv1alpha1.WorkloadRecommendation{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "prod", Name: wlrcache.Name("Deployment", "web")},
+		Spec: sustainv1alpha1.WorkloadRecommendationSpec{
+			WorkloadRef: sustainv1alpha1.WorkloadReference{Kind: "Deployment", Namespace: "prod", Name: "web"},
+			Policy:      "p",
+		},
+		Status: sustainv1alpha1.WorkloadRecommendationStatus{
+			Outcome: sustainv1alpha1.OutcomeComputed,
+			Containers: map[string]sustainv1alpha1.ContainerRecommendation{
+				"web":   {CPURequest: &cpu, MemoryRequest: &mem},
+				"proxy": {CPURequest: &cpu},
+			},
+			Trace: map[string]sustainv1alpha1.ContainerTrace{
+				"web": {
+					CPU: &sustainv1alpha1.ResourceTrace{Request: []sustainv1alpha1.TraceStage{
+						{Stage: "percentile", Value: &cpu},
+						{Stage: "retained", Value: &cpu, Facts: map[string]string{"since": "2026-10-01T12:00:00Z"}},
+					}},
+					Memory: &sustainv1alpha1.ResourceTrace{Request: []sustainv1alpha1.TraceStage{{Stage: "percentile", Value: &mem}}},
+				},
+				"proxy": {CPU: &sustainv1alpha1.ResourceTrace{Request: []sustainv1alpha1.TraceStage{{Stage: "percentile", Value: &cpu}}}},
+			},
+		},
+	}
+	srv := identityServer(t, memHealthSignals{}, deploymentPolicy("p"), deploymentOptingInto("p", "prod", "web", "", time.Now()), stored)
+
+	var got workloadDetailResponse
+	detail(t, srv, "prod", "Deployment", "web", &got)
+
+	if got.Recommendation == nil {
+		t.Fatal("no stored recommendation in the detail")
+	}
+	want := map[string]retainedResources{"web": {CPU: "2026-10-01T12:00:00Z"}}
+	if !maps.Equal(got.Recommendation.Retained, want) {
+		t.Errorf("retained = %+v, want %+v", got.Recommendation.Retained, want)
 	}
 }
 
