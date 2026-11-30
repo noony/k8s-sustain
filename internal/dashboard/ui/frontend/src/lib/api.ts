@@ -332,7 +332,7 @@ export interface NodeSizeVariant {
   nodeSize: string
   /** How many nodes of the size the cluster has now; absent when the nodes could not be read. */
   nodes?: number
-  /** When the DaemonSet first had data for the size. */
+  /** Since when the DaemonSet has had data for the size; absent while it has none. */
   since?: string
   /** False while the size has no values of its own: its pods get the all-nodes Recommendation. */
   trusted: boolean
