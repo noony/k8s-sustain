@@ -204,7 +204,8 @@ subresource when the cluster supports it; otherwise they finish on their
 existing resources. New runs (every two minutes) spawn with updated
 requests injected by the webhook at admission. After
 `WINDOW + reconcile_interval` the CPU request drops to ~`220m` and
-memory to ~`128Mi`.
+memory to ~`120Mi`: a 90-second run's working set stays near `104Mi`, below
+the `111Mi` the same load settles at in a long-lived pod.
 
 ```bash
 # CronJob spec is unchanged across reconciles (no controller patches)
@@ -270,7 +271,7 @@ it into the next run's pod. Under `OnCreate` the running pod is never touched
 (no history yet); the webhook creates a cold-start stub
 `WorkloadRecommendation` (`job-oneshot`). Re-apply the Job after `WINDOW`
 elapses — once the controller has filled the stub, the new run's pod is
-injected with the percentile-based recommendation (~`55m / 35Mi`).
+injected with the percentile-based recommendation (~`55m / 39Mi`).
 
 The re-applied Job object is only seconds old, but the 10-minute
 workload-age gate keys on the earlier of the Job's creation time and its

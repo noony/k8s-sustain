@@ -7,7 +7,7 @@
 # k8s ≥ 1.35). RBAC is read-only on batch/cronjobs and batch/jobs.
 #
 # Initial requests: 500m / 256Mi. Per-run usage is ~200m / 100Mi for ~90s.
-# After WINDOW + reconcile, the next run's pod starts with cpu ~220m / mem ~128Mi
+# After WINDOW + reconcile, the next run's pod starts with cpu ~220m / mem ~120Mi
 # (webhook-injected). Most runs of this scenario are too short for the controller
 # to catch a live pod, so the mechanism observed here is the webhook; for the
 # in-place resize path see the `cronjob-long-running` scenario.
