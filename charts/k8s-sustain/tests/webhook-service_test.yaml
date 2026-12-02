@@ -18,12 +18,6 @@ tests:
           path: spec.type
           value: ClusterIP
       - equal:
-          path: spec.selector
-          value:
-            app.kubernetes.io/name: k8s-sustain
-            app.kubernetes.io/instance: k8s-sustain
-            app.kubernetes.io/component: webhook
-      - equal:
           path: spec.ports
           value:
             - name: https

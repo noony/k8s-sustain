@@ -33,7 +33,7 @@ Common labels.
 */}}
 {{- define "k8s-sustain.labels" -}}
 helm.sh/chart: {{ include "k8s-sustain.chart" . }}
-{{ include "k8s-sustain.selectorLabels" . }}
+{{ include "k8s-sustain.instanceLabels" . }}
 {{- if .Chart.AppVersion }}
 app.kubernetes.io/version: {{ .Chart.AppVersion | quote }}
 {{- end }}
@@ -41,11 +41,21 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{- end }}
 
 {{/*
-Selector labels.
+Labels every component of the release shares. Never a selector on their own:
+they match the controller, webhook and dashboard pods alike, so each
+component selects with its own *SelectorLabels.
 */}}
-{{- define "k8s-sustain.selectorLabels" -}}
+{{- define "k8s-sustain.instanceLabels" -}}
 app.kubernetes.io/name: {{ include "k8s-sustain.name" . }}
 app.kubernetes.io/instance: {{ .Release.Name }}
+{{- end }}
+
+{{/*
+Selector labels for the controller Deployment / Service.
+*/}}
+{{- define "k8s-sustain.controllerSelectorLabels" -}}
+{{ include "k8s-sustain.instanceLabels" . }}
+app.kubernetes.io/component: controller
 {{- end }}
 
 {{/*
@@ -78,8 +88,7 @@ Webhook server name (appends -webhook to the full name).
 Selector labels for the webhook Deployment / Service.
 */}}
 {{- define "k8s-sustain.webhookSelectorLabels" -}}
-app.kubernetes.io/name: {{ include "k8s-sustain.name" . }}
-app.kubernetes.io/instance: {{ .Release.Name }}
+{{ include "k8s-sustain.instanceLabels" . }}
 app.kubernetes.io/component: webhook
 {{- end }}
 
@@ -140,8 +149,7 @@ when prometheusAddress is empty and prometheus.enabled=true.
 Selector labels for the dashboard Deployment / Service.
 */}}
 {{- define "k8s-sustain.dashboardSelectorLabels" -}}
-app.kubernetes.io/name: {{ include "k8s-sustain.name" . }}
-app.kubernetes.io/instance: {{ .Release.Name }}
+{{ include "k8s-sustain.instanceLabels" . }}
 app.kubernetes.io/component: dashboard
 {{- end }}
 

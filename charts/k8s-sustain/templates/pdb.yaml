@@ -6,11 +6,12 @@ metadata:
   namespace: {{ .Release.Namespace }}
   labels:
     {{- include "k8s-sustain.labels" . | nindent 4 }}
+    app.kubernetes.io/component: controller
 spec:
   minAvailable: 1
   selector:
     matchLabels:
-      {{- include "k8s-sustain.selectorLabels" . | nindent 6 }}
+      {{- include "k8s-sustain.controllerSelectorLabels" . | nindent 6 }}
 {{- end }}
 ---
 {{- if and .Values.webhook.enabled (gt (int .Values.webhook.replicaCount) 1) }}
