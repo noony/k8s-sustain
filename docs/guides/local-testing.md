@@ -520,7 +520,7 @@ Burstable, which Kubernetes forbids through the `/resize` subresource.
   eviction blocked by the PDB (429) is skipped and retried on the next
   reconcile.
 - The replacement pods run `Burstable` with CPU request ~`220m` (no limit)
-  and memory request ~`128Mi` (limit ~`192Mi`).
+  and memory request ~`120Mi` (limit ~`180Mi`).
 
 ```bash
 # Guaranteed before the recycle, Burstable after
@@ -581,6 +581,11 @@ Raise the quota and the workload converges, one pod at a time:
 kubectl patch resourcequota -n scenario-quota-reject cpu-requests \
   --type merge -p '{"spec":{"hard":{"requests.cpu":"2"}}}'
 ```
+
+Allow several minutes: nothing tells the ReplicaSet controller that the quota
+changed, so the missing pod comes back at its next retry, and the controller
+evicts the next pod at its own next retry, both of which have backed off by
+then.
 
 ### `single-replica`
 
