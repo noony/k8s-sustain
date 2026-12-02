@@ -39,9 +39,12 @@ func sizedRec() Recommendation {
 func sizedNode(name, cpu, memory string) *corev1.Node {
 	return &corev1.Node{
 		ObjectMeta: metav1.ObjectMeta{Name: name},
-		Status: corev1.NodeStatus{Capacity: corev1.ResourceList{
-			corev1.ResourceCPU: resource.MustParse(cpu), corev1.ResourceMemory: resource.MustParse(memory),
-		}},
+		Status: corev1.NodeStatus{
+			Capacity: corev1.ResourceList{
+				corev1.ResourceCPU: resource.MustParse(cpu), corev1.ResourceMemory: resource.MustParse(memory),
+			},
+			Conditions: []corev1.NodeCondition{{Type: corev1.NodeReady, Status: corev1.ConditionTrue}},
+		},
 	}
 }
 
@@ -54,7 +57,7 @@ func sizedNodes() []client.Object {
 		sizedNode("small-b", "8", "32561Mi"),
 		sizedNode("large", "64", "256Gi"),
 		sizedNode("medium", "16", "64Gi"),
-		&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "unsized"}},
+		nodeReady("unsized", corev1.ConditionTrue),
 	}
 }
 

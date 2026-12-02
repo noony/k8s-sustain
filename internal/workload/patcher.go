@@ -741,6 +741,13 @@ func (p *Patcher) submitEviction(ctx context.Context, pod *corev1.Pod, why strin
 		logger.Info("eviction withheld for this reconcile", "reason", why, "withheld", gate.held)
 		return evictionNone, nil
 	}
+	// Its Eviction would be accepted and the pod would stay, terminating, with
+	// no kubelet to end it: the wait would time out on it, and a DaemonSet
+	// would then stay short of a pod for as long as the node is broken.
+	if p.onBrokenNode(ctx, pod) {
+		logger.Info("eviction withheld: the pod's node is not Ready", "reason", why, "node", pod.Spec.NodeName)
+		return evictionNone, nil
+	}
 	// Listed at each eviction: after an eviction and its wait, the Ready pods
 	// are no longer those the pass listed.
 	if gate.ownPods != nil {
@@ -827,8 +834,9 @@ var (
 // stale one that crash-loops, cannot be scheduled or is not Ready is evicted
 // like any other, since the new numbers may be its fix.
 //
-// One that is not Ready closes the gate whatever keeps it from being Ready.
-// Crash-looping, it fails the pass at once. Otherwise it may only be starting,
+// One that is not Ready closes the gate whatever keeps it from being Ready,
+// unless its node is broken (onBrokenNode): what the pod shows there is the
+// node's doing. Crash-looping, it fails the pass at once. Otherwise it may only be starting,
 // or waiting for a node an autoscaler is provisioning: the evictions are
 // withheld without failing for as long as a replacement may take to arrive,
 // and the pass fails past that.
@@ -845,12 +853,18 @@ func (p *Patcher) evictionGateFor(ctx context.Context, rule applyRule, m Member,
 		if !countable(pod) || planFor(pod, t.of(pod), s.Tolerance).stale() {
 			continue
 		}
-		if hasCrashLoopBackOff(pod) {
+		crashing := hasCrashLoopBackOff(pod)
+		if !crashing && isPodReady(pod) {
+			continue
+		}
+		if p.onBrokenNode(ctx, pod) {
+			log.FromContext(ctx).Info("pod already running the recommendation is on a node that is not Ready; it does not hold back evictions",
+				"pod", pod.Name, "node", pod.Spec.NodeName)
+			continue
+		}
+		if crashing {
 			gate.halted = fmt.Errorf("%w: %s already runs the recommendation", errCrashLoopBackOff, pod.Name)
 			return gate
-		}
-		if isPodReady(pod) {
-			continue
 		}
 		if t := notReadySince(pod); unready == nil || t.Before(since) {
 			unready, since = pod, t
@@ -889,6 +903,24 @@ func (p *Patcher) evictionGateFor(ctx context.Context, rule applyRule, m Member,
 		gate.held = fmt.Sprintf("%s already runs the recommendation and has been %s for %s", unready.Name, state, waited.Round(time.Second))
 	}
 	return gate
+}
+
+// onBrokenNode reports whether pod is bound to a node that is not Ready or no
+// longer exists. Nothing such a pod shows says anything of its Recommendation,
+// and no kubelet is there to end it. A cordoned node is not broken. A pod bound
+// to no node is on none, and neither is one whose node cannot be read: a failed
+// read must not open the gate.
+func (p *Patcher) onBrokenNode(ctx context.Context, pod *corev1.Pod) bool {
+	if pod.Spec.NodeName == "" {
+		return false
+	}
+	ready, err := capacity.ReadNodeReady(ctx, p.client, pod.Spec.NodeName)
+	if err != nil {
+		log.FromContext(ctx).V(1).Info("reading the node of a pod failed; the pod counts as on a Ready node",
+			"pod", pod.Name, "node", pod.Spec.NodeName, "err", err.Error())
+		return false
+	}
+	return !ready
 }
 
 // isUnschedulable reports whether the scheduler has found no node for pod.
@@ -950,6 +982,10 @@ func (p *Patcher) desiredPods(ctx context.Context, m Member) (int, error) {
 // the wait, and already not Ready in before, it does not hold it. Pods are
 // told apart by UID because a StatefulSet's replacement takes the evicted
 // pod's name.
+//
+// A pod on a broken node (onBrokenNode) neither aborts nor holds the wait, as
+// it does not close the gate: held by it, every pass the gate let through
+// would end on the wait's timeout.
 func (p *Patcher) waitForReplacement(ctx context.Context, rule applyRule, m Member, evicted *corev1.Pod, before []*corev1.Pod, stale func(*corev1.Pod) bool) ([]*corev1.Pod, error) {
 	logger := log.FromContext(ctx).WithValues("namespace", evicted.Namespace, "evictedName", evicted.Name, "evictedUID", evicted.UID)
 
@@ -984,15 +1020,20 @@ func (p *Patcher) waitForReplacement(ctx context.Context, rule applyRule, m Memb
 				continue
 			}
 			isStale := stale(pod)
-			if !isStale && hasCrashLoopBackOff(pod) {
+			crashing := !isStale && hasCrashLoopBackOff(pod)
+			alreadyUnwell := isStale && notReadyBefore[pod.UID]
+			awaited := isProgressing(pod) && !alreadyUnwell
+			if (crashing || awaited) && p.onBrokenNode(ctx, pod) {
+				crashing, awaited = false, false
+			}
+			if crashing {
 				logger.Info("crashloop detected during replacement wait", "pod", pod.Name)
 				return nil, fmt.Errorf("%w: %s", errCrashLoopBackOff, pod.Name)
 			}
 			if countable(pod) {
 				live++
 			}
-			alreadyUnwell := isStale && notReadyBefore[pod.UID]
-			if isProgressing(pod) && !alreadyUnwell {
+			if awaited {
 				pending++
 			}
 		}

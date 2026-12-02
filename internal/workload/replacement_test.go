@@ -75,6 +75,31 @@ func createdAgo(pod *corev1.Pod, d time.Duration) *corev1.Pod {
 	return pod
 }
 
+// nodeReady is the node named name whose Ready condition is status.
+func nodeReady(name string, status corev1.ConditionStatus) *corev1.Node {
+	return &corev1.Node{
+		ObjectMeta: metav1.ObjectMeta{Name: name},
+		Status:     corev1.NodeStatus{Conditions: []corev1.NodeCondition{{Type: corev1.NodeReady, Status: status}}},
+	}
+}
+
+// cordoned is node closed to new pods.
+func cordoned(node *corev1.Node) *corev1.Node {
+	node.Spec.Unschedulable = true
+	return node
+}
+
+// failingNodeReads is funcs whose reads of a Node fail.
+func failingNodeReads(funcs interceptor.Funcs) interceptor.Funcs {
+	funcs.Get = func(ctx context.Context, inner client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+		if _, ok := obj.(*corev1.Node); ok {
+			return errors.New("cache not synced")
+		}
+		return inner.Get(ctx, key, obj, opts...)
+	}
+	return funcs
+}
+
 // arriving is evictionInterceptor for a member whose replacements arrive as
 // shape makes them: every evicted pod is replaced by "<name>-new", carrying
 // recs and created at the instant clk reads, then handed to shape.
@@ -448,6 +473,10 @@ func TestApply_EvictsNothingWhileReplacementsAreUnhealthy(t *testing.T) {
 		name string
 		// peer is the member's other pod, or nil for a member short of one.
 		peer *corev1.Pod
+		// node is the node the cluster holds, when it holds one.
+		node *corev1.Node
+		// nodeReadsFail makes every read of a Node fail.
+		nodeReadsFail bool
 		// tol is the Policy's tolerance, none when unset.
 		tol         Tolerance
 		wantErr     error
@@ -507,13 +536,68 @@ func TestApply_EvictsNothingWhileReplacementsAreUnhealthy(t *testing.T) {
 			name:    "a member short of a pod, none terminating",
 			wantErr: errShortOfPods,
 		},
+		{
+			name: "a pod on the recommendation long not Ready on a Ready node", peer: on("n", notReadyFor(cpuPod("b", "200m"), 2*time.Hour)),
+			node:    nodeReady("n", corev1.ConditionTrue),
+			wantErr: errNotReady,
+		},
+		{
+			// A cordoned node still runs its pods.
+			name: "a pod on the recommendation long not Ready on a cordoned node", peer: on("n", notReadyFor(cpuPod("b", "200m"), 2*time.Hour)),
+			node:    cordoned(nodeReady("n", corev1.ConditionTrue)),
+			wantErr: errNotReady,
+		},
+		{
+			name: "a crash-looping pod on the recommendation on a Ready node", peer: on("n", crashLooping(cpuPod("b", "200m"))),
+			node:    nodeReady("n", corev1.ConditionTrue),
+			wantErr: errCrashLoopBackOff,
+		},
+		{
+			// The node keeps the pod from being Ready, not the recommendation.
+			name: "a pod on the recommendation long not Ready on a node that is not Ready", peer: on("n", notReadyFor(cpuPod("b", "200m"), 2*time.Hour)),
+			node:        nodeReady("n", corev1.ConditionFalse),
+			wantEvicted: []string{"a"}, wantPods: PodCounts{Total: 2},
+		},
+		{
+			name: "a pod on the recommendation just not Ready on a node the control plane no longer hears", peer: on("n", notReadyFor(cpuPod("b", "200m"), time.Minute)),
+			node:        nodeReady("n", corev1.ConditionUnknown),
+			wantEvicted: []string{"a"}, wantPods: PodCounts{Total: 2},
+		},
+		{
+			name: "a pod on the recommendation long not Ready on a node that no longer exists", peer: on("gone", notReadyFor(cpuPod("b", "200m"), 2*time.Hour)),
+			wantEvicted: []string{"a"}, wantPods: PodCounts{Total: 2},
+		},
+		{
+			// What the kubelet last reported before the node broke.
+			name: "a crash-looping pod on the recommendation on a node that is not Ready", peer: on("n", crashLooping(notReady(cpuPod("b", "200m")))),
+			node:        nodeReady("n", corev1.ConditionFalse),
+			wantEvicted: []string{"a"}, wantPods: PodCounts{Total: 2},
+		},
+		{
+			// A node that cannot be read is not known to be broken.
+			name: "a pod on the recommendation long not Ready on a node that cannot be read", peer: on("n", notReadyFor(cpuPod("b", "200m"), 2*time.Hour)),
+			node: nodeReady("n", corev1.ConditionFalse), nodeReadsFail: true,
+			wantErr: errNotReady,
+		},
+		{
+			name: "a crash-looping pod on the recommendation on a node that cannot be read", peer: on("n", crashLooping(cpuPod("b", "200m"))),
+			node: nodeReady("n", corev1.ConditionFalse), nodeReadsFail: true,
+			wantErr: errCrashLoopBackOff,
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			m := wanting(testMember(), 2)
 			var evicted []string
-			b := clusterOf(t, m).WithObjects(cpuPod("a", "50m")).WithInterceptorFuncs(replacingEvictions(&evicted, applyRecs))
+			funcs := replacingEvictions(&evicted, applyRecs)
+			if tc.nodeReadsFail {
+				funcs = failingNodeReads(funcs)
+			}
+			b := clusterOf(t, m).WithObjects(cpuPod("a", "50m")).WithInterceptorFuncs(funcs)
 			if tc.peer != nil {
 				b = b.WithObjects(tc.peer)
+			}
+			if tc.node != nil {
+				b = b.WithObjects(tc.node)
 			}
 
 			out := New(b.Build(), false, hourOpts()...).Apply(context.Background(), m, Recommendation{AllNodes: applyRecs}, ApplySettings{Tolerance: tc.tol, EvictLastReady: true})
@@ -529,6 +613,104 @@ func TestApply_EvictsNothingWhileReplacementsAreUnhealthy(t *testing.T) {
 			}
 			if out.Kind != ResultDone || !out.Counted || out.Pods != tc.wantPods {
 				t.Errorf("result = kind %v err %v pods %+v, want done with %+v", out.Kind, out.Err, out.Pods, tc.wantPods)
+			}
+		})
+	}
+}
+
+// One broken node must not freeze a DaemonSet's rollout: the pod on it,
+// whatever it runs and shows, neither closes the gate nor holds the wait for
+// the others' replacements, and it is not evicted itself, since no kubelet is
+// there to end it. A stale one stays stale until its node is back or gone.
+func TestApply_DaemonSetPodOnABrokenNodeDoesNotFreezeTheRollout(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		onBroken *corev1.Pod
+		// node is the broken node, nil for one that no longer exists.
+		node     *corev1.Node
+		wantPods PodCounts
+	}{
+		{
+			name: "stale, on a node that is not Ready", onBroken: notReadyFor(cpuPod("a", "50m"), 2*time.Hour),
+			node: nodeReady("node-a", corev1.ConditionFalse), wantPods: PodCounts{Total: 4, Stale: 1},
+		},
+		{
+			name: "stale, on a node that no longer exists", onBroken: notReadyFor(cpuPod("a", "50m"), 2*time.Hour),
+			wantPods: PodCounts{Total: 4, Stale: 1},
+		},
+		{
+			name: "on the recommendation and not Ready", onBroken: notReadyFor(cpuPod("a", "200m"), 2*time.Hour),
+			node: nodeReady("node-a", corev1.ConditionUnknown), wantPods: PodCounts{Total: 4},
+		},
+		{
+			name: "on the recommendation and crash-looping", onBroken: crashLooping(notReady(cpuPod("a", "200m"))),
+			node: nodeReady("node-a", corev1.ConditionFalse), wantPods: PodCounts{Total: 4},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := wanting(testMember(), 4)
+			var evicted []string
+			b := clusterOf(t, m).
+				WithObjects(on("node-a", tc.onBroken)).
+				WithInterceptorFuncs(replacingEvictions(&evicted, applyRecs))
+			if tc.node != nil {
+				b = b.WithObjects(tc.node)
+			}
+			for _, name := range []string{"b", "c", "d"} {
+				b = b.WithObjects(on("node-"+name, cpuPod(name, "50m")), nodeReady("node-"+name, corev1.ConditionTrue))
+			}
+
+			out := New(b.Build(), false, hourOpts()...).Apply(context.Background(), m, Recommendation{AllNodes: applyRecs}, ApplySettings{})
+
+			if out.Kind != ResultDone || !out.Counted || out.Pods != tc.wantPods {
+				t.Errorf("result = kind %v err %v pods %+v, want done with %+v", out.Kind, out.Err, out.Pods, tc.wantPods)
+			}
+			if want := []string{"b", "c", "d"}; !slices.Equal(evicted, want) {
+				t.Errorf("evicted %v, want %v", evicted, want)
+			}
+		})
+	}
+}
+
+// A replacement that lands on a node which then breaks is not waited for: it
+// says nothing of the recommendation, and the pass goes on to the next pod.
+// On a node that is Ready it holds the wait as any replacement does.
+func TestApply_ReplacementOnABrokenNodeDoesNotHoldTheWait(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		node        corev1.ConditionStatus
+		arrives     func(*corev1.Pod)
+		wantErr     error
+		wantEvicted []string
+	}{
+		{name: "never Ready, its node not Ready", node: corev1.ConditionFalse, arrives: pending, wantEvicted: []string{"a", "b"}},
+		{name: "crash-looping, its node not Ready", node: corev1.ConditionFalse, arrives: func(pod *corev1.Pod) { crashLooping(notReady(pod)) }, wantEvicted: []string{"a", "b"}},
+		{name: "never Ready, its node Ready", node: corev1.ConditionTrue, arrives: pending, wantErr: errReplacementNotReady, wantEvicted: []string{"a"}},
+		{name: "crash-looping, its node Ready", node: corev1.ConditionTrue, arrives: func(pod *corev1.Pod) { crashLooping(notReady(pod)) }, wantErr: errCrashLoopBackOff, wantEvicted: []string{"a"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m, rs, pod := webDeployment(2)
+			clk := leapingClock{clocktesting.NewFakeClock(time.Now())}
+			var evicted []string
+			c := clusterOf(t, m).
+				WithObjects(rs, pod("a", "50m"), pod("b", "50m"), nodeReady("n", tc.node)).
+				WithInterceptorFuncs(arriving(&evicted, applyRecs, clk, func(pod *corev1.Pod) {
+					if pod.Name == "a-new" {
+						tc.arrives(on("n", pod))
+					}
+				})).
+				Build()
+
+			out := New(c, false, WithClock(clk)).Apply(context.Background(), m, Recommendation{AllNodes: applyRecs}, ApplySettings{EvictLastReady: true})
+
+			switch {
+			case tc.wantErr == nil && out.Kind != ResultDone:
+				t.Errorf("result = kind %v err %v, want done", out.Kind, out.Err)
+			case tc.wantErr != nil && (out.Kind != ResultFailed || !errors.Is(out.Err, tc.wantErr)):
+				t.Errorf("result = kind %v err %v, want failed on %q", out.Kind, out.Err, tc.wantErr)
+			}
+			if !slices.Equal(evicted, tc.wantEvicted) {
+				t.Errorf("evicted %v, want %v", evicted, tc.wantEvicted)
 			}
 		})
 	}
