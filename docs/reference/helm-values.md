@@ -362,9 +362,17 @@ extraManifests:
       podSelector:
         matchLabels:
           app.kubernetes.io/name: {{ include "k8s-sustain.name" . }}
+          app.kubernetes.io/instance: {{ .Release.Name }}
+          app.kubernetes.io/component: webhook
       ingress:
         - {}
 ```
+
+Every pod of the release carries `app.kubernetes.io/name`, `app.kubernetes.io/instance`
+and `app.kubernetes.io/component` (`controller`, `webhook` or `dashboard`), and each
+component's Deployment, Service, PodDisruptionBudget and ServiceMonitor select on all
+three. A manifest that targets one component must select on the component label too:
+the name and instance labels alone match all three components.
 
 ---
 
