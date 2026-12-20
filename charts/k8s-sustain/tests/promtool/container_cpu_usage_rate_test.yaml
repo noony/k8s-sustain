@@ -6,6 +6,10 @@
 # evaluation clock: a rate that re-stamps them on a grid of its own reads a
 # constant load too high or too low depending on where they fall, and that
 # spread inflates every high percentile.
+#
+# The rule's group has a query_offset of 30s: the evaluation at each minute
+# reads the series as of 30s earlier and stamps its sample there, so the
+# value expected at a minute is the one for the minute ending 30s before it.
 rule_files:
   - rules-only.yaml
 
@@ -13,8 +17,8 @@ evaluation_interval: 1m
 
 tests:
   # Both containers burn 0.2 cores and are sampled every 20s, the bundled
-  # cAdvisor scrape interval: `on-the-minute` at the rule's evaluation
-  # instants, `off-the-minute` 10s away from them.
+  # cAdvisor scrape interval: `off-the-minute` at the instants the rule is
+  # evaluated as of, `on-the-minute` 10s away from them.
   - interval: 10s
     input_series:
       - series: 'container_cpu_usage_seconds_total{namespace="shop",pod="on-the-minute",container="app",image="app:v1",node="node-1"}'
@@ -31,21 +35,16 @@ tests:
           - labels: 'k8s_sustain:container_cpu_usage:rate1m{container="app",namespace="shop",pod="off-the-minute"}'
             value: 0.2
 
-  # The same 0.2 cores sampled as cAdvisor samples, 10s to 50s apart. At 5m
-  # the last minute holds two samples 10s apart, 40s before the evaluation:
+  # The same 0.2 cores sampled as cAdvisor samples, 10s to 50s apart. At 6m
+  # the minute read holds two samples 10s apart, 40s before its end:
   # rate() over [1m] would read 0.083 there. The difference reaches back to
   # the sample before them and reads the rate.
   - interval: 10s
     input_series:
       - series: 'container_cpu_usage_seconds_total{namespace="shop",pod="irregular",container="app",image="app:v1",node="node-1"}'
-        values: '0 _ 4 6 _ _ 12 14 _ 18 _ _ 24 26 _ _ 32 34 _ _ 40 _ _ 46 _ 50 52 _ _ _ _ 62 _ 66 _ 70 _'
+        values: '_ _ _ 0 _ 4 6 _ _ 12 14 _ 18 _ _ 24 26 _ _ 32 34 _ _ 40 _ _ 46 _ 50 52 _ _ _ _ 62 _ 66 _ 70 _'
 
     promql_expr_test:
-      - expr: k8s_sustain:container_cpu_usage:rate1m
-        eval_time: 4m
-        exp_samples:
-          - labels: 'k8s_sustain:container_cpu_usage:rate1m{container="app",namespace="shop",pod="irregular"}'
-            value: 0.2
       - expr: k8s_sustain:container_cpu_usage:rate1m
         eval_time: 5m
         exp_samples:
@@ -53,6 +52,11 @@ tests:
             value: 0.2
       - expr: k8s_sustain:container_cpu_usage:rate1m
         eval_time: 6m
+        exp_samples:
+          - labels: 'k8s_sustain:container_cpu_usage:rate1m{container="app",namespace="shop",pod="irregular"}'
+            value: 0.2
+      - expr: k8s_sustain:container_cpu_usage:rate1m
+        eval_time: 7m
         exp_samples:
           - labels: 'k8s_sustain:container_cpu_usage:rate1m{container="app",namespace="shop",pod="irregular"}'
             value: 0.2
@@ -62,21 +66,21 @@ tests:
   - interval: 20s
     input_series:
       - series: 'container_cpu_usage_seconds_total{namespace="shop",pod="bursty",container="app",image="app:v1",node="node-1"}'
-        values: '0+2x12 44+20x2 86+2x2'
+        values: '_ 0+2x12 44+20x2 86+2x2'
 
     promql_expr_test:
-      - expr: k8s_sustain:container_cpu_usage:rate1m
-        eval_time: 4m
-        exp_samples:
-          - labels: 'k8s_sustain:container_cpu_usage:rate1m{container="app",namespace="shop",pod="bursty"}'
-            value: 0.1
       - expr: k8s_sustain:container_cpu_usage:rate1m
         eval_time: 5m
         exp_samples:
           - labels: 'k8s_sustain:container_cpu_usage:rate1m{container="app",namespace="shop",pod="bursty"}'
-            value: 1
+            value: 0.1
       - expr: k8s_sustain:container_cpu_usage:rate1m
         eval_time: 6m
+        exp_samples:
+          - labels: 'k8s_sustain:container_cpu_usage:rate1m{container="app",namespace="shop",pod="bursty"}'
+            value: 1
+      - expr: k8s_sustain:container_cpu_usage:rate1m
+        eval_time: 7m
         exp_samples:
           - labels: 'k8s_sustain:container_cpu_usage:rate1m{container="app",namespace="shop",pod="bursty"}'
             value: 0.1
@@ -90,39 +94,34 @@ tests:
 
     promql_expr_test:
       - expr: k8s_sustain:container_cpu_usage:rate1m
-        eval_time: 4m
+        eval_time: 5m
         exp_samples:
           - labels: 'k8s_sustain:container_cpu_usage:rate1m{container="app",namespace="shop",pod="sparse"}'
             value: 0.2
       - expr: k8s_sustain:container_cpu_usage:rate1m
-        eval_time: 5m
+        eval_time: 6m
         exp_samples:
           - labels: 'k8s_sustain:container_cpu_usage:rate1m{container="app",namespace="shop",pod="sparse"}'
             value: 1
       - expr: k8s_sustain:container_cpu_usage:rate1m
-        eval_time: 6m
+        eval_time: 7m
         exp_samples:
           - labels: 'k8s_sustain:container_cpu_usage:rate1m{container="app",namespace="shop",pod="sparse"}'
             value: 0.2
 
   # A container burning 0.5 cores restarts twice, and each restart zeroes its
-  # counter. At 5m the counter stands below its value a minute earlier. At 6m
+  # counter. At 6m the counter stands below its value a minute earlier. At 7m
   # it stands above it again although the second restart fell in between: the
   # instance between the two restarts lived 40s and counted less than its
   # successor has since. Neither difference is a rate, and both instants read
-  # rate() over the last minute, which counts restarts. At 7m the difference
+  # rate() over the last minute, which counts restarts. At 8m the difference
   # spans no restart.
   - interval: 20s
     input_series:
       - series: 'container_cpu_usage_seconds_total{namespace="shop",pod="restarting",container="app",image="app:v1",node="node-1"}'
-        values: '0+10x13 10 20 10+10x6'
+        values: '_ 0+10x13 10 20 10+10x6'
 
     promql_expr_test:
-      - expr: k8s_sustain:container_cpu_usage:rate1m
-        eval_time: 5m
-        exp_samples:
-          - labels: 'k8s_sustain:container_cpu_usage:rate1m{container="app",namespace="shop",pod="restarting"}'
-            value: 0.5
       - expr: k8s_sustain:container_cpu_usage:rate1m
         eval_time: 6m
         exp_samples:
@@ -133,8 +132,13 @@ tests:
         exp_samples:
           - labels: 'k8s_sustain:container_cpu_usage:rate1m{container="app",namespace="shop",pod="restarting"}'
             value: 0.5
+      - expr: k8s_sustain:container_cpu_usage:rate1m
+        eval_time: 8m
+        exp_samples:
+          - labels: 'k8s_sustain:container_cpu_usage:rate1m{container="app",namespace="shop",pod="restarting"}'
+            value: 0.5
 
-  # The same restart seen through one sample a minute: at 6m the last minute
+  # The same restart seen through one sample a minute: at 7m the last minute
   # holds a single sample, below the one before it. Neither the difference
   # nor rate() over [1m] has a rate to give, and the 5m rate stands in.
   - interval: 1m
@@ -144,12 +148,12 @@ tests:
 
     promql_expr_test:
       - expr: k8s_sustain:container_cpu_usage:rate1m
-        eval_time: 6m
+        eval_time: 7m
         exp_samples:
           - labels: 'k8s_sustain:container_cpu_usage:rate1m{container="app",namespace="shop",pod="restarting-sparse"}'
             value: 0.5
       - expr: k8s_sustain:container_cpu_usage:rate1m
-        eval_time: 7m
+        eval_time: 8m
         exp_samples:
           - labels: 'k8s_sustain:container_cpu_usage:rate1m{container="app",namespace="shop",pod="restarting-sparse"}'
             value: 0.5
@@ -165,47 +169,101 @@ tests:
 
     promql_expr_test:
       - expr: k8s_sustain:container_cpu_usage:rate1m
-        eval_time: 5m
+        eval_time: 6m
         exp_samples:
           - labels: 'k8s_sustain:container_cpu_usage:rate1m{container="app",namespace="shop",pod="idle"}'
             value: 0
 
-  # A container's last sample is at 4m. The evaluation at 4m records its
-  # last minute; from 5m on nothing is recorded, although the sample stays
+  # A container's last sample is at 4m20s. The evaluation at 5m records its
+  # last minute; from 6m on nothing is recorded, although the sample stays
   # readable for 5m and a 5m rate over it would decay for as long.
   - interval: 20s
     input_series:
       - series: 'container_cpu_usage_seconds_total{namespace="shop",pod="ended",container="app",image="app:v1",node="node-1"}'
-        values: '0+10x12'
+        values: '_ 0+10x12'
 
     promql_expr_test:
       - expr: k8s_sustain:container_cpu_usage:rate1m
-        eval_time: 4m
+        eval_time: 5m
         exp_samples:
           - labels: 'k8s_sustain:container_cpu_usage:rate1m{container="app",namespace="shop",pod="ended"}'
             value: 0.5
       - expr: k8s_sustain:container_cpu_usage:rate1m
-        eval_time: 5m
+        eval_time: 6m
         exp_samples: []
       - expr: k8s_sustain:container_cpu_usage:rate1m
-        eval_time: 7m
+        eval_time: 8m
         exp_samples: []
 
-  # A Job's pod starts at 4m, burns 0.5 cores and is gone within the minute:
+  # A Job's pod starts at 4m20s, burns 0.5 cores and is gone within the minute:
   # three samples, none a minute old. Its only evaluation reads its rate
   # from rate() over [1m], where the 5m rate would read 0.083, and nothing is
   # recorded after it.
   - interval: 20s
     input_series:
       - series: 'container_cpu_usage_seconds_total{namespace="shop",pod="under-a-minute",container="app",image="app:v1",node="node-1"}'
-        values: '_x13 10 20 30'
+        values: '_x14 10 20 30'
 
     promql_expr_test:
       - expr: k8s_sustain:container_cpu_usage:rate1m
-        eval_time: 5m
+        eval_time: 6m
         exp_samples:
           - labels: 'k8s_sustain:container_cpu_usage:rate1m{container="app",namespace="shop",pod="under-a-minute"}'
             value: 0.5
       - expr: k8s_sustain:container_cpu_usage:rate1m
-        eval_time: 6m
+        eval_time: 7m
         exp_samples: []
+
+  # A scrape that writes staleness markers for cAdvisor (honor_timestamps:
+  # false, or track_timestamps_staleness) ends a container's series one scrape
+  # after its last sample, so its final stretch has no difference to take:
+  # the series is already stale at the evaluation. Both containers burn 0.5
+  # cores and were last read up to 4m20s.
+  # `two-samples` has two samples after that, 20 CPU-seconds: rate() over
+  # [1m] records them, 0.333 over the minute.
+  # `one-sample` has one, 10 CPU-seconds, 0.167 over the minute: the 5m rate
+  # is all that is left and records its average over the last 5m, 0.433.
+  - interval: 20s
+    input_series:
+      - series: 'container_cpu_usage_seconds_total{namespace="shop",pod="two-samples",container="app",image="app:v1",node="node-1"}'
+        values: '0+10x15 stale'
+      - series: 'container_cpu_usage_seconds_total{namespace="shop",pod="one-sample",container="app",image="app:v1",node="node-1"}'
+        values: '0+10x14 stale'
+
+    promql_expr_test:
+      - expr: k8s_sustain:container_cpu_usage:rate1m
+        eval_time: 6m
+        exp_samples:
+          - labels: 'k8s_sustain:container_cpu_usage:rate1m{container="app",namespace="shop",pod="two-samples"}'
+            value: 0.3333333333333333
+          - labels: 'k8s_sustain:container_cpu_usage:rate1m{container="app",namespace="shop",pod="one-sample"}'
+            value: 0.4333333333333333
+      - expr: k8s_sustain:container_cpu_usage:rate1m
+        eval_time: 7m
+        exp_samples: []
+
+  # A scrape that keeps a per-instance label on the counter (cAdvisor's `id`)
+  # gives a restarted container one series per instance. The instance that
+  # burned 0.5 cores ends at 4m40s and its series stays readable; its
+  # successor starts at 5m and burns 2 cores. In the minute of the restart
+  # the ended instance still has a difference, 0.5, and the new one only
+  # rate() over [1m]: each is read on its own and the higher is recorded,
+  # not the ended instance's alone.
+  - interval: 20s
+    input_series:
+      - series: 'container_cpu_usage_seconds_total{namespace="shop",pod="per-instance",container="app",image="app:v1",node="node-1",id="/kubepods/pod1/a"}'
+        values: '0+10x14'
+      - series: 'container_cpu_usage_seconds_total{namespace="shop",pod="per-instance",container="app",image="app:v1",node="node-1",id="/kubepods/pod1/b"}'
+        values: '_x15 2+40x7'
+
+    promql_expr_test:
+      - expr: k8s_sustain:container_cpu_usage:rate1m
+        eval_time: 6m
+        exp_samples:
+          - labels: 'k8s_sustain:container_cpu_usage:rate1m{container="app",namespace="shop",pod="per-instance"}'
+            value: 1.0333333333333332
+      - expr: k8s_sustain:container_cpu_usage:rate1m
+        eval_time: 7m
+        exp_samples:
+          - labels: 'k8s_sustain:container_cpu_usage:rate1m{container="app",namespace="shop",pod="per-instance"}'
+            value: 2

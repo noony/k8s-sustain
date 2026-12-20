@@ -18,7 +18,8 @@ type nodeSizeVariant struct {
 	// Nodes is how many nodes of the size the cluster has now, whatever
 	// their condition; absent when the nodes could not be read.
 	Nodes *int `json:"nodes,omitempty"`
-	// Since is when the identity first had data for the size.
+	// Since is when the identity began to have data for the size, unset
+	// while it has none.
 	Since string `json:"since,omitempty"`
 	// Trusted is false for a size with no values of its own yet, whose pods
 	// get the Recommendation over all nodes. Containers and Trace are set

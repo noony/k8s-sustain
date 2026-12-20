@@ -1,7 +1,7 @@
 # scenario: init-containers
 # expected:
 #   - regular container `app` CPU request drops from 500m to ~220m and memory
-#     request from 256Mi to ~110Mi.
+#     request from 256Mi to ~128Mi.
 #   - sidecar init container `log-shipper` (restartPolicy: Always) gets
 #     CPU/memory recommendations from its own usage and is resized in-place on
 #     k8s >= 1.33 (or recycled along with the pod on older versions).

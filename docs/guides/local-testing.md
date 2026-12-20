@@ -97,7 +97,7 @@ Single Deployment producing ~200m CPU and ~100MiB memory. Initial requests
 are deliberately oversized at `500m / 256Mi`.
 
 **Expected:** CPU request drops to ~`220m`, memory request drops to
-~`110Mi`, within `WINDOW + reconcile_interval`.
+~`128Mi`, within `WINDOW + reconcile_interval`.
 
 ### `overprovisioned`
 
@@ -204,7 +204,8 @@ subresource when the cluster supports it; otherwise they finish on their
 existing resources. New runs (every two minutes) spawn with updated
 requests injected by the webhook at admission. After
 `WINDOW + reconcile_interval` the CPU request drops to ~`220m` and
-memory to ~`110Mi`.
+memory to ~`120Mi`: a 90-second run's working set stays near `104Mi`, below
+the `111Mi` the same load settles at in a long-lived pod.
 
 ```bash
 # CronJob spec is unchanged across reconciles (no controller patches)
@@ -270,7 +271,7 @@ it into the next run's pod. Under `OnCreate` the running pod is never touched
 (no history yet); the webhook creates a cold-start stub
 `WorkloadRecommendation` (`job-oneshot`). Re-apply the Job after `WINDOW`
 elapses — once the controller has filled the stub, the new run's pod is
-injected with the percentile-based recommendation (~`55m / 35Mi`).
+injected with the percentile-based recommendation (~`55m / 39Mi`).
 
 The re-applied Job object is only seconds old, but the 10-minute
 workload-age gate keys on the earlier of the Job's creation time and its
@@ -369,7 +370,7 @@ oversized requests (`500m / 256Mi`) and ~`200m / ~100Mi` of actual load.
     | grep -E 'evict|recycle|replacement'
   ```
 
-- The CPU request drops to ~`220m` and memory to ~`110Mi` on every
+- The CPU request drops to ~`220m` and memory to ~`128Mi` on every
   replacement pod. Confirm uniformly across ordinals:
 
   ```bash
@@ -411,7 +412,7 @@ Deployment's own name is never used for Prometheus queries or the
   ```
 
 - After `WINDOW + reconcile_interval`, CPU request drops to ~`220m` and
-  memory to ~`110Mi` (identical target to `steady`, since the load profile
+  memory to ~`128Mi` (identical target to `steady`, since the load profile
   and `resourcesConfigs` match) — and the recommendation is only queryable
   under the renamed identity (`make port-forward` serves the dashboard on
   `:8090`):
@@ -519,7 +520,7 @@ Burstable, which Kubernetes forbids through the `/resize` subresource.
   eviction blocked by the PDB (429) is skipped and retried on the next
   reconcile.
 - The replacement pods run `Burstable` with CPU request ~`220m` (no limit)
-  and memory request ~`110Mi` (limit ~`165Mi`).
+  and memory request ~`128Mi` (limit ~`192Mi`).
 
 ```bash
 # Guaranteed before the recycle, Burstable after
@@ -687,7 +688,7 @@ coexist.
 **Expected:**
 
 - A `WorkloadRecommendation` is computed and cached with the same
-  convergence target as `steady` (~`220m` / ~`110Mi`):
+  convergence target as `steady` (~`220m` / ~`128Mi`):
 
   ```bash
   kubectl get wlrec -n scenario-recommend-only deployment-stress -o yaml
@@ -783,7 +784,7 @@ reference](../reference/annotation.md)).
 **Expected:**
 
 - `web`: CPU request drops from `500m` to ~`220m`, memory from `256Mi` to
-  ~`110Mi`, within `WINDOW + reconcile_interval` — exactly like `steady`,
+  ~`128Mi`, within `WINDOW + reconcile_interval` — exactly like `steady`,
   despite carrying no annotation of its own anywhere.
 - `opted-out`: requests stay pinned at `500m / 256Mi` forever; it is never
   reconciled.
@@ -827,8 +828,8 @@ kubectl get pod -n scenario-limitrange -l app=stress \
 
 ```text
 NAMESPACE                    POD                    CPUreq    CPUrec    MEMreq    MEMrec    RECYCLED
-scenario-overprovisioned     stress-xxxxx           1000m     54m       512Mi     48Mi      yes
-scenario-steady              stress-yyyyy           500m      217m      256Mi     115Mi     yes
+scenario-overprovisioned     stress-xxxxx           300m      54m       512Mi     48Mi      yes
+scenario-steady              stress-yyyyy           500m      217m      256Mi     128Mi     yes
 ```
 
 The dashboard remains the richer source of truth — start a port-forward

@@ -31,19 +31,43 @@ tests:
           path: spec.groups[0].name
           value: k8s_sustain.workload_mapping
 
+  # The CPU rate measures between samples cAdvisor stamps itself, which
+  # reach Prometheus after their own timestamp: evaluated without delay, it
+  # leaves the usage between a late sample and the one before it out of
+  # every recorded value.
+  - it: evaluates the CPU rate group 30s late and no other group
+    set:
+      prometheusRule.enabled: true
+    asserts:
+      - equal:
+          path: spec.groups[1].name
+          value: k8s_sustain.cpu_rates
+      - equal:
+          path: spec.groups[1].query_offset
+          value: 30s
+      - equal:
+          path: spec.groups[1].interval
+          value: 1m
+      - notExists:
+          path: spec.groups[0].query_offset
+      - notExists:
+          path: spec.groups[2].query_offset
+      - notExists:
+          path: spec.groups[7].query_offset
+
   - it: keeps the container label in the OOM recency rule
     set:
       prometheusRule.enabled: true
     asserts:
-      # spec.groups[6] is k8s_sustain.workload_signals; rules[2] is the OOM
+      # spec.groups[6] is k8s_sustain.workload_signals; rules[3] is the OOM
       # rule. The per-container grouping is load-bearing: the recommender
       # floors only containers that actually OOMed, so dropping `container`
       # from the sum would silently re-inflate innocent sidecars.
       - equal:
-          path: spec.groups[6].rules[2].record
+          path: spec.groups[6].rules[3].record
           value: k8s_sustain:workload_oom_24h
       - matchRegex:
-          path: spec.groups[6].rules[2].expr
+          path: spec.groups[6].rules[3].expr
           pattern: 'sum by \(namespace, owner_kind, owner_name, container\)'
 
   - it: adds the owner-name override rule to workload_mapping with the four base rules unless-guarded

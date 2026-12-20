@@ -846,21 +846,34 @@ prometheusRule:
             (k8s_sustain:container_oom_kills_by_node_size offset 3m > bool 0)
     - name: k8s_sustain.cpu_rates
       interval: 1m
+      # Every rule of this group is evaluated as of 30s before its
+      # evaluation, and its samples are stamped with that instant. cAdvisor
+      # stamps its samples itself, and one reaches Prometheus up to a
+      # housekeeping interval plus a scrape later (20s measured at the bundled
+      # scrape). Evaluated without delay, the rate below takes as last sample
+      # one that is not the last yet: the next evaluation measures from the
+      # late one, and the increase between the two is in no recorded value.
+      # That left out over a quarter of a container's usage where the
+      # evaluation falls just before a scrape. Needs Prometheus 2.53; in a
+      # PrometheusRule, prometheus-operator 0.78.
+      query_offset: 30s
       rules:
         # Per-container CPU usage rate over one minute, so percentile-based
         # rightsizing sees the sub-5m bursts a longer window would smooth away.
         # It is the counter's increase between the last sample at this
         # evaluation and the last sample at the previous one, divided by the
-        # time between those two samples' own timestamps. cAdvisor stamps its
-        # samples itself (10s to 45s apart at the bundled 20s scrape), so they
-        # never fall on the evaluation's clock, and dividing by any other
-        # time span misreads the rate: rate() over a [1m:10s] subquery reads
-        # a constant load from a third to one and a half times its rate,
+        # time between those two samples' own timestamps. cAdvisor's samples
+        # (10s to 45s apart at the bundled 20s scrape) never fall on the
+        # evaluation's clock, and dividing by any other time span misreads
+        # the rate: rate() over a [1m:10s] subquery reads a constant load
+        # from a third to one and a half times its rate,
         # inflating every high percentile, and rate() over [1m], which
         # extrapolates at most half a sample gap past its window's samples,
         # reads a tenth low on average.
         # Consecutive evaluations share a sample, so every increase is
-        # counted exactly once: the offset must stay the group's interval.
+        # counted exactly once, provided the offset stays the group's
+        # interval and every sample stamped before an evaluation's instant is
+        # in Prometheus when it runs, which is what query_offset is for.
         # `>= 0` drops what is not a rate: the negative difference across a
         # container restart, and the 0/0 (NaN) of a container with no sample
         # since the previous evaluation, ended or not scraped. Nothing is
@@ -879,6 +892,10 @@ prometheusRule:
         # difference. It is kept to containers with a sample in the last
         # minute, or it would go on recording a decaying rate for 4m after a
         # container's last sample, usage the differences have already counted.
+        # The three are chosen series by series, inside the one max by: where
+        # the scrape keeps a per-instance label on the counter, a restarted
+        # container's new instance is read on its own, not hidden by the
+        # ended one's last difference.
         # node!="" drops cAdvisor series that briefly lose the node label
         # during scrape transitions.
         - record: k8s_sustain:container_cpu_usage:rate1m
@@ -895,19 +912,17 @@ prometheusRule:
                   - timestamp(container_cpu_usage_seconds_total{container!="", container!="POD", image!="", node!=""} offset 1m)
                 )
                 >= 0
+                unless
+                resets(container_cpu_usage_seconds_total{container!="", container!="POD", image!="", node!=""}[2m]) > 0
               )
-              unless
-              resets(container_cpu_usage_seconds_total{container!="", container!="POD", image!="", node!=""}[2m]) > 0
-            )
-            or
-            max by (namespace, pod, container) (
+              or
               rate(container_cpu_usage_seconds_total{container!="", container!="POD", image!="", node!=""}[1m])
-            )
-            or
-            max by (namespace, pod, container) (
-              rate(container_cpu_usage_seconds_total{container!="", container!="POD", image!="", node!=""}[5m])
-              and
-              count_over_time(container_cpu_usage_seconds_total{container!="", container!="POD", image!="", node!=""}[1m])
+              or
+              (
+                rate(container_cpu_usage_seconds_total{container!="", container!="POD", image!="", node!=""}[5m])
+                and
+                count_over_time(container_cpu_usage_seconds_total{container!="", container!="POD", image!="", node!=""}[1m])
+              )
             )
         # Per-container CPU rate WITH workload labels — used by the operator.
         - record: k8s_sustain:container_cpu_usage_by_workload:rate1m
@@ -1110,9 +1125,12 @@ prometheusRule:
         # peak follows, and the recommender keeps multiplying by (1+headroom)
         # forever. Kernel high-water + working-set max are bounded by actual
         # memory pressure and converge once the workload fits.
-        - record: k8s_sustain:container_peak_memory_24h:bytes
+        # The join to k8s_sustain:pod_workload keeps live pods only: the 24h
+        # scans still return a pod deleted hours ago, which would otherwise
+        # be recorded every minute until its samples leave the window.
+        - record: k8s_sustain:pod_container_peak_memory_24h:bytes
           expr: |
-            max by (namespace, owner_kind, owner_name, container) (
+            max by (namespace, pod, owner_kind, owner_name, container) (
               (
                 label_replace(
                   max by (namespace, pod, container) (max_over_time(container_memory_max_usage_bytes{container!="", container!="POD", image!="", node!=""}[24h])),
@@ -1131,6 +1149,16 @@ prometheusRule:
               )
               * on(namespace, pod) group_left(owner_kind, owner_name)
               k8s_sustain:pod_workload
+            )
+
+        # The pod peaks above per workload: the highest among an identity's
+        # pods. This rule and its per-size form read the peaks the rule above
+        # recorded at this same evaluation, so the 24h of cAdvisor samples are
+        # scanned once: both must stay after it in this group.
+        - record: k8s_sustain:container_peak_memory_24h:bytes
+          expr: |
+            max by (namespace, owner_kind, owner_name, container) (
+              k8s_sustain:pod_container_peak_memory_24h:bytes
             )
 
         # The highest killed-at limit of the container's kills in the last
@@ -1172,29 +1200,12 @@ prometheusRule:
         # nodes of one size, with `node_size` added to its labels. They feed a
         # DaemonSet's variants; the rules above stay the all-nodes value.
         #
-        # The peak is the one above joined to k8s_sustain:pod_node_size, so
-        # only a DaemonSet's live pods on a node whose size is known count.
+        # The peak is the pod peaks joined to k8s_sustain:pod_node_size, so only
+        # a DaemonSet's live pods on a node whose size is known count.
         - record: k8s_sustain:container_peak_memory_by_node_size_24h:bytes
           expr: |
             max by (namespace, owner_kind, owner_name, container, node_size) (
-              (
-                label_replace(
-                  max by (namespace, pod, container) (max_over_time(container_memory_max_usage_bytes{container!="", container!="POD", image!="", node!=""}[24h])),
-                  "_src", "max_usage", "", ""
-                )
-                or
-                label_replace(
-                  max by (namespace, pod, container) (max_over_time(container_memory_peak_working_set_bytes{container!="", container!="POD", image!="", node!=""}[24h])),
-                  "_src", "peak_ws", "", ""
-                )
-                or
-                label_replace(
-                  max by (namespace, pod, container) (max_over_time(container_memory_working_set_bytes{container!="", container!="POD", image!="", node!=""}[24h:1m])),
-                  "_src", "working_set", "", ""
-                )
-              )
-              * on(namespace, pod) group_left(owner_kind, owner_name)
-              k8s_sustain:pod_workload
+              k8s_sustain:pod_container_peak_memory_24h:bytes
               * on(namespace, pod) group_left(node_size)
               k8s_sustain:pod_node_size
             )

@@ -21,6 +21,7 @@ Computing percentiles over multi-day windows from raw `container_cpu_usage_secon
 | `cluster_*_headroom_breakdown` | Used/idle/free split (dashboard) |
 | `container_oom_kills` | OOM kills, each recorded once when first seen: the one definition every OOM rule derives from, and the dashboard's chart markers |
 | `container_oom_kill_limit:bytes` | The memory limit each OOM kill happened at, recorded once per kill |
+| `pod_container_peak_memory_24h:bytes` | 24h memory peak of each container of each live pod (foundational for the two peak anchors) |
 | `container_peak_memory_24h:bytes`, `container_oom_limit_24h:bytes` | OOM floor anchors (recommender) |
 | `workload_oom_24h`, `workload_drifted` | Risk signals: the OOM count feeds the recommender's OOM floor and the dashboard's At risk state; `workload_drifted` is for your own alerts and dashboards |
 | `workload_*_usage:*` | Per-workload usage totals (dashboard trend) |
@@ -111,19 +112,17 @@ max by (namespace, pod, container) (
       - timestamp(container_cpu_usage_seconds_total{container!="", container!="POD", image!="", node!=""} offset 1m)
     )
     >= 0
+    unless
+    resets(container_cpu_usage_seconds_total{container!="", container!="POD", image!="", node!=""}[2m]) > 0
   )
-  unless
-  resets(container_cpu_usage_seconds_total{container!="", container!="POD", image!="", node!=""}[2m]) > 0
-)
-or
-max by (namespace, pod, container) (
+  or
   rate(container_cpu_usage_seconds_total{container!="", container!="POD", image!="", node!=""}[1m])
-)
-or
-max by (namespace, pod, container) (
-  rate(container_cpu_usage_seconds_total{container!="", container!="POD", image!="", node!=""}[5m])
-  and
-  count_over_time(container_cpu_usage_seconds_total{container!="", container!="POD", image!="", node!=""}[1m])
+  or
+  (
+    rate(container_cpu_usage_seconds_total{container!="", container!="POD", image!="", node!=""}[5m])
+    and
+    count_over_time(container_cpu_usage_seconds_total{container!="", container!="POD", image!="", node!=""}[1m])
+  )
 )
 ```
 
@@ -156,7 +155,32 @@ Consecutive evaluations share a sample: the one an evaluation measures from
 is the one the previous evaluation measured up to. Every increase of the
 counter is counted exactly once, so a sum or an average over the rule is the
 container's usage, as a high percentile over it is the container's rate.
-This holds only while the `offset` equals the group's `interval`.
+This holds on two conditions:
+
+- The `offset` equals the group's `interval`.
+- Every sample stamped before the instant an evaluation reads is in
+  Prometheus when it runs. A cAdvisor sample is not: it carries the time
+  cAdvisor collected it, and reaches Prometheus when the next scrape ends,
+  up to 20s later at the bundled scrape. An evaluation that runs in between
+  takes the sample before it as the last one. The next evaluation measures
+  from the late sample, and the increase between the two is in no recorded
+  value. How often that happens depends on where the group's evaluations
+  fall between a node's scrapes, which is fixed for an installation: from
+  never to almost every evaluation, which leaves out over a quarter of that
+  node's usage, and any burst inside it.
+
+The group therefore sets `query_offset: 30s`: each evaluation reads the
+series as they were 30s earlier, when every sample up to that instant has
+arrived, and stamps what it records with that instant. Both CPU rules are
+recorded 30s late; the rules of other groups read their latest sample as
+before.
+
+`query_offset` on a rule group needs Prometheus 2.53 or later, and in a
+`PrometheusRule` prometheus-operator 0.78 or later: the CRD of an older
+operator has no such field, and the group is evaluated without delay. If
+your samples reach Prometheus more than 30s after their own timestamp (a
+cAdvisor scrape that takes longer, a remote-write hop in front of the
+ruler), raise the offset to cover it.
 
 A value is recorded only at an evaluation with a sample newer than the
 previous one. The first operand that has a value gives it:
@@ -167,18 +191,42 @@ previous one. The first operand that has a value gives it:
 | has no new sample (it ended, or a scrape was missed) | Nothing: both samples are the same one, the division is `0/0`, and `>= 0` drops the `NaN`. After a missed scrape, the next evaluation's rate covers the whole gap. A container that ended has no series from the minute after its last sample. |
 | restarted in between | `rate()` over the last minute (second operand), which counts restarts. A restart zeroes the counter, so the difference is not a rate: `>= 0` drops it when it is negative, and `unless resets(…[2m]) > 0` when the new instance's counter has already passed the old one's. The 2m reach back to the sample the `offset` reads, so the second operand decides for two minutes after a restart. |
 | has no sample a minute earlier: its first minute, or its whole life when it is gone within a minute, as a short Job's pod is | `rate()` over the last minute (second operand). It is never above the counter's rate between the samples it holds, and reads lower the less of the minute those samples cover: a container seen through two samples 15s to 30s apart reads a third to two thirds of its rate. |
-| has a single sample in the last minute and no difference to take | The 5m rate (third operand), which averages over 5m. At the bundled scrape interval this is rare. |
+| has a single sample in the last minute and no difference to take | The 5m rate (third operand), which averages over 5m. At the bundled scrape this is rare. |
 
 The 5m rate is recorded only for a container with a sample in the last
 minute (`and count_over_time(…[1m])`). Without that, it would go on recording
 a decaying rate for four minutes after a container's last sample, usage the
 first operand has already counted.
 
+The three operands are chosen series by series, inside the one `max by`.
+Where a scrape keeps a label that tells a container's instances apart on the
+CPU counter (cAdvisor's `id` or `name`, which the bundled scrape drops), a
+restarted container has one series per instance: the new instance's first
+minute is read by `rate()` over the last minute on its own series, and the
+minute of the restart records the higher of that and the ended instance's
+last rate.
+
+**A scrape that writes staleness markers.** The bundled scrape keeps
+cAdvisor's own timestamps, so a container's series stays readable for five
+minutes after its last sample and its final stretch is read by the first
+operand, as the difference from the sample before. A scrape with
+`honor_timestamps: false` or `track_timestamps_staleness: true` instead ends
+the series one scrape after the container's last sample. The evaluation
+after it finds no current sample, so the first operand has no value, and
+the samples since the previous evaluation are read by the other two:
+
+| The final stretch holds | Recorded |
+|---|---|
+| two samples or more | `rate()` over the last minute: the usage of the stretch, averaged over the minute. |
+| a single sample | The 5m rate, the container's average over its last five minutes, for a minute in which it ran only part of the time: a container at 0.5 cores whose last sample falls 20s into the stretch records about 0.43 where the minute's average is 0.17. |
+| no sample | Nothing. |
+
 At a container's two ends the sum over the rule runs slightly high. Its
 first value extrapolates to the evaluation, past the sample the next value
 measures from, and its last value is the rate over a final stretch shorter
-than the minute it is recorded for. Over a container's whole life that adds
-about 20 seconds of its usage on average, a minute at most.
+than the minute it is recorded for, or with staleness markers the 5m rate
+for such a stretch. Over a container's whole life that adds about 20 seconds
+of its usage on average, a minute at most.
 
 If you bring your own Prometheus, scrape cAdvisor at an interval under one
 minute, so that every evaluation has a new sample. At a longer interval the
@@ -450,10 +498,10 @@ The rule follows `pod_workload` in the `k8s_sustain.workload_mapping` group: rul
 - Two restarts between consecutive evaluations both count when the later one's termination is `OOMKilled`, and neither counts otherwise.
 - When `kube_pod_container_status_terminated_reason` first reaches Prometheus, a `Never` pod whose status still holds an old OOM kill counts it once, as though it had just happened. A `Never` pod recreated under the same name within 24h of a kill is not counted again.
 
-### `k8s_sustain:container_peak_memory_24h:bytes`
+### `k8s_sustain:pod_container_peak_memory_24h:bytes`
 
 ```promql
-max by (namespace, owner_kind, owner_name, container) (
+max by (namespace, pod, owner_kind, owner_name, container) (
   (
     label_replace(
       max by (namespace, pod, container) (max_over_time(container_memory_max_usage_bytes{container!="", container!="POD", image!="", node!=""}[24h])),
@@ -475,7 +523,19 @@ max by (namespace, owner_kind, owner_name, container) (
 )
 ```
 
-True 24h memory peak per (workload, container): the kernel high-water mark (cgroup v1 `max_usage_bytes`, cgroup v2 `peak_working_set_bytes`) or the working-set max, whichever is higher. It catches sub-scrape spikes that working set alone misses. The recommender uses it as the peak anchor of the OOM floor. The cgroup limit is deliberately excluded — see [`container_oom_limit_24h:bytes`](#k8s_sustaincontainer_oom_limit_24hbytes).
+True 24h memory peak of each container of each live pod: the kernel high-water mark (cgroup v1 `max_usage_bytes`, cgroup v2 `peak_working_set_bytes`) or the working-set max, whichever is higher. It catches sub-scrape spikes that working set alone misses. The cgroup limit is deliberately excluded — see [`container_oom_limit_24h:bytes`](#k8s_sustaincontainer_oom_limit_24hbytes).
+
+This is the only rule that scans the 24h of cAdvisor memory samples. The two peak rules the OOM floor reads, per workload and per node size, are aggregations of it, read at the evaluation that recorded it: they come after it in the same group. A pod that is gone has no series here, though its samples are still in the 24h window: the join to `pod_workload` keeps live pods only.
+
+### `k8s_sustain:container_peak_memory_24h:bytes`
+
+```promql
+max by (namespace, owner_kind, owner_name, container) (
+  k8s_sustain:pod_container_peak_memory_24h:bytes
+)
+```
+
+True 24h memory peak per (workload, container): the highest [pod peak](#k8s_sustainpod_container_peak_memory_24hbytes) among the workload's live pods. The recommender uses it as the peak anchor of the OOM floor.
 
 ### `k8s_sustain:container_oom_kill_limit:bytes`
 
@@ -686,15 +746,13 @@ max by (namespace, owner_kind, owner_name, container, node_size) (
 
 ```promql
 max by (namespace, owner_kind, owner_name, container, node_size) (
-  ( … the three sources of k8s_sustain:container_peak_memory_24h:bytes … )
-  * on(namespace, pod) group_left(owner_kind, owner_name)
-  k8s_sustain:pod_workload
+  k8s_sustain:pod_container_peak_memory_24h:bytes
   * on(namespace, pod) group_left(node_size)
   k8s_sustain:pod_node_size
 )
 ```
 
-[`container_peak_memory_24h:bytes`](#k8s_sustaincontainer_peak_memory_24hbytes) per node size: the same three sources, over a DaemonSet's live pods on nodes of one size. It scans the same 24h of cAdvisor samples a second time.
+[`container_peak_memory_24h:bytes`](#k8s_sustaincontainer_peak_memory_24hbytes) per node size: the highest [pod peak](#k8s_sustainpod_container_peak_memory_24hbytes) among a DaemonSet's live pods on nodes of one size. It reads the pod peaks already recorded, and scans no cAdvisor sample itself.
 
 ## Customising
 

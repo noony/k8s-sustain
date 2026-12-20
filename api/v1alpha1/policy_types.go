@@ -218,7 +218,7 @@ type RightSizingSpec struct {
 	// +optional
 	// +kubebuilder:default=PerNodeSize
 	DaemonSetSizing DaemonSetSizing `json:"daemonSetSizing,omitempty"`
-	// KeepIntegerCPU rounds to an integer CPU the CPU request of every container declaring one whole number of CPUs, at least 1, as its CPU request and limit: up, or down where maxAllowed, the node fit or a LimitRange stops it. For pods the kubelet's static CPU manager gives exclusive cores.
+	// KeepIntegerCPU rounds to an integer CPU the CPU request of every container declaring one whole number of CPUs, at least 1, as its CPU request and limit: up, or down where maxAllowed, the node fit or a LimitRange stops it, never below what the container uses; a request no integer CPU fits stays as computed. For pods the kubelet's static CPU manager gives exclusive cores.
 	// +optional
 	KeepIntegerCPU bool `json:"keepIntegerCPU,omitempty"`
 }

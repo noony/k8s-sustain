@@ -1,6 +1,6 @@
 # scenario: steady
 # expected: CPU request drops from 500m to ~220m and memory request from 256Mi
-# to ~110Mi within ~WINDOW + reconcile_interval. Pod is recycled exactly once.
+# to ~128Mi within ~WINDOW + reconcile_interval. Pod is recycled exactly once.
 
 apiVersion: v1
 kind: Namespace

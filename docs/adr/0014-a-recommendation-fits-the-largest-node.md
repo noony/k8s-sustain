@@ -2,6 +2,7 @@
 
 - **Status:** Accepted
 - **Date:** 2026-11-28
+- **Refined by:** [ADR 0016](0016-a-daemonsets-recommendation-has-one-variant-per-node-size.md) — a DaemonSet's variants are fitted, each to the nodes of its own size; only its all-nodes Recommendation stays unfitted.
 - **Refined by:** [ADR 0018](0018-the-node-fit-counts-only-the-nodes-a-pod-can-land-on.md) — the capacity is that of one node the pod can land on, after its node selector, required node affinity and tolerations, not the cluster's highest CPU and highest memory taken apart.
 
 ## Context

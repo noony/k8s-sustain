@@ -2,6 +2,7 @@
 
 - **Status:** Accepted
 - **Date:** 2026-11-28
+- **Refines:** [0014](0014-a-recommendation-fits-the-largest-node.md)
 
 ## Context
 
