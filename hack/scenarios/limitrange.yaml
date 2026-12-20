@@ -5,7 +5,7 @@
 #     for ~220m (the container is throttled at its 200m limit);
 #   - CPU limit 200m, though the Policy says noLimit: the namespace defaults a
 #     limit, so removing it would hand the pod the default back;
-#   - memory request ~185Mi, memory limit twice that (~370Mi), the LimitRange's
+#   - memory request ~180Mi, memory limit twice that (~360Mi), the LimitRange's
 #     ratio, though the Policy asks for three times the request.
 # `kubectl get wlrec -n scenario-limitrange -o yaml` shows a limitRange stage
 # in status.trace: on the CPU request and limit with `max: 200m`, on the
@@ -125,7 +125,10 @@ spec:
         command: ["python3", "/loadgen/loadgen.py"]
         env:
           - name: LOAD_DUTY
-            value: "0.30"   # asks for ~300m of one core, throttled at the 200m limit
+            # Always runnable, so usage is the 200m limit itself. A partial
+            # duty is timed on the wall clock: throttled, it gets less than
+            # the limit and its request never reaches the max.
+            value: "1.0"
           - name: LOAD_MEM_MB
             value: "150"
         volumeMounts:

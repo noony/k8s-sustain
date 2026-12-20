@@ -13,7 +13,7 @@
 # Verify recommendations cover `app` and `log-shipper`:
 #   kubectl get wlrec -n scenario-init-containers -o yaml
 # Verify metrics carry container_kind:
-#   kubectl --raw /api/v1/namespaces/k8s-sustain/services/k8s-sustain-controller:8080/proxy/metrics \
+#   kubectl get --raw /api/v1/namespaces/k8s-sustain/services/k8s-sustain-metrics:8080/proxy/metrics \
 #     | grep 'k8s_sustain_recommended_cpu_cores{.*container_kind="init"'
 
 apiVersion: v1

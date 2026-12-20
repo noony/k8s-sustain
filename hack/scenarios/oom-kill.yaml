@@ -9,10 +9,9 @@
 # and the kernel stops killing the pod.
 # Verification:
 #   kubectl get pods -n scenario-oom-kill -o wide  # reason=OOMKilled visible
-#   kubectl get workloadrecommendation -n scenario-oom-kill stress -o yaml
+#   kubectl get workloadrecommendation -n scenario-oom-kill deployment-stress -o yaml
 #   # → memory recommendation should be > current limit (e.g. ≥ 116Mi after a 96Mi limit)
-#   kubectl -n k8s-sustain logs deploy/k8s-sustain | grep oomRecent
-#   # → "oomRecent=true" in the controller log
+#   # → status.trace.stress.memory.request holds an oomFloor stage with determined: "true"
 #   curl -s localhost:9090/api/v1/query?query='sum(k8s_sustain_oom_floor_applied_total{owner_name="stress"})'
 #   # → > 0
 

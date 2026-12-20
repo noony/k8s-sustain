@@ -101,7 +101,7 @@ are deliberately oversized at `500m / 256Mi`.
 
 ### `overprovisioned`
 
-Same shape as `steady` but with extreme oversizing: `1000m / 512Mi`
+Same shape as `steady` but with extreme oversizing: `300m / 512Mi`
 requests for ~`50m / 40Mi` of usage.
 
 **Expected:** Aggressive downsizing — CPU to ~`60m`, memory to ~`50Mi`.
@@ -186,7 +186,7 @@ while the pod is Running.
 Inspect the `container_kind` label on emitted gauges:
 
 ```bash
-kubectl --raw \
+kubectl get --raw \
   /api/v1/namespaces/k8s-sustain/services/k8s-sustain-metrics:8080/proxy/metrics \
   | grep 'k8s_sustain_recommended_cpu_cores{.*container_kind="init"'
 ```
@@ -252,7 +252,7 @@ kubectl get pod -n scenario-cronjob-long-running $POD \
 ### `cronjob-overprovisioned`
 
 CronJob analogue of the `overprovisioned` Deployment scenario. Initial
-requests `1000m / 512Mi`, actual per-run usage ~`50m / 40Mi` for ~90s.
+requests `300m / 512Mi`, actual per-run usage ~`50m / 40Mi` for ~90s.
 
 **Expected:** Aggressive downsizing — CPU to ~`60m`, memory to ~`50Mi`,
 observed on each new run's pod (webhook-injected). The CronJob spec
@@ -278,7 +278,7 @@ workload-age gate keys on the earlier of the Job's creation time and its
 across runs.
 
 ```bash
-kubectl delete -f hack/scenarios/job.yaml
+kubectl delete job oneshot -n scenario-job --ignore-not-found
 make test-scenario-job
 kubectl get pod -n scenario-job -l app=stress \
   -o jsonpath='{.items[0].spec.containers[0].resources}{"\n"}'
@@ -452,7 +452,7 @@ container, Kubernetes restarts it, and the cycle repeats.
 
 ```bash
 kubectl get wlrec -n scenario-oom-kill deployment-stress -o yaml
-kubectl --raw \
+kubectl get --raw \
   /api/v1/namespaces/k8s-sustain/services/k8s-sustain-metrics:8080/proxy/metrics \
   | grep 'k8s_sustain_oom_floor_applied_total'
 ```
@@ -760,7 +760,7 @@ reference](../reference/annotation.md)).
 One Deployment in a namespace whose LimitRange caps a container at `200m` /
 `512Mi`, allows a limit of at most twice its request, and defaults limits of
 `200m` / `256Mi`. The container declares requests of `100m` / `128Mi` and no
-limit, and asks for ~`300m` of CPU, throttled at its `200m` limit. The policy
+limit, and keeps a whole core busy, throttled at its `200m` limit. The policy
 sets `noLimit` on CPU and a memory limit of three times the request.
 
 **Expected:**
@@ -769,7 +769,7 @@ sets `noLimit` on CPU and a memory limit of three times the request.
   `max` caps it.
 - CPU limit `200m`: the namespace defaults a limit, so `noLimit` cannot remove
   it and the limit is the `max`.
-- Memory request ~`185Mi`, memory limit twice that (~`370Mi`): the
+- Memory request ~`180Mi`, memory limit twice that (~`360Mi`): the
   LimitRange's ratio, not the policy's `3`.
 - The pod is resized or replaced with those values and admitted; the workload
   is never Blocked.
