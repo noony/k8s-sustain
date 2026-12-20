@@ -2636,13 +2636,13 @@ capacity is read and what the fit leaves alone.</p>
 <td><code>daemonSetSizing</code></td>
 <td><code>PerNodeSize</code> | <code>AllNodes</code></td>
 <td><code>PerNodeSize</code></td>
-<td><code>PerNodeSize</code> computes for each DaemonSet, beside its Recommendation over all its nodes, one variant per node size (a node's CPU cores and its memory to the nearest GiB), from the usage and the OOM kills of its pods on nodes of that size, and stores them in the WorkloadRecommendation's <code>status.variants</code>. A size's variant holds values once the DaemonSet has had data for the size for 4 hours, or for the longer of the <code>cpu</code> and <code>memory</code> windows when that is shorter, and never sooner than 10 minutes. <code>AllNodes</code> computes and stores the Recommendation over all nodes alone, and removes the variants its DaemonSets hold. Other kinds are unaffected.</td>
+<td><code>PerNodeSize</code> computes for each DaemonSet, beside its Recommendation over all its nodes, one variant per node size (a node's CPU cores and its memory to the nearest GiB), from the usage and the OOM kills of its pods on nodes of that size, stores them in the WorkloadRecommendation's <code>status.variants</code>, and injects and resizes each pod with the variant of its own node's size, or with the Recommendation over all nodes while that size has none. A size's variant holds values once the DaemonSet has had data for the size for 4 hours, or for the longer of the <code>cpu</code> and <code>memory</code> windows when that is shorter, and never sooner than 10 minutes. <code>AllNodes</code> computes, stores and applies the Recommendation over all nodes alone, and removes the variants its DaemonSets hold. Other kinds are unaffected.</td>
 </tr>
 </tbody>
 </table>
 <p>See <a href="../../concepts/recommendation-pipeline/#variants">DaemonSets and node sizes</a>
-for what a variant is computed from, when a size is trusted and how long a
-size with no node left is kept. The variants need two kube-state-metrics
+for what a variant is computed from, when a size is trusted, which one a pod
+gets and how long a size with no node left is kept. The variants need two kube-state-metrics
 series, listed in the <a href="../../getting-started/prerequisites/#prometheus">prerequisites</a>;
 without them a DaemonSet has none under either value.</p>
 <h3 id="specrightsizingkeepintegercpu"><code>spec.rightSizing.keepIntegerCPU</code><a class="headerlink" href="#specrightsizingkeepintegercpu" title="Permanent link">&para;</a></h3>

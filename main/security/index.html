@@ -2328,7 +2328,7 @@
 <tr>
 <td><code>nodes</code></td>
 <td>get, list, watch</td>
-<td>the capacity of the largest node, which requests are <a href="../concepts/recommendation-pipeline/#node-fit">fitted</a> to, and each node's size, which a DaemonSet's <a href="../concepts/recommendation-pipeline/#variants">variants</a> are computed and fitted per — nodes are never written</td>
+<td>the capacity of the largest node, which requests are <a href="../concepts/recommendation-pipeline/#node-fit">fitted</a> to, and each node's size, which a DaemonSet's <a href="../concepts/recommendation-pipeline/#variants">variants</a> are computed and fitted per and which decides the variant each of its pods gets; the webhook caches of each node only its name and its CPU and memory capacity — nodes are never written</td>
 </tr>
 <tr>
 <td><code>limitranges</code></td>
@@ -2358,7 +2358,7 @@
 <h3 id="admission-webhook">Admission webhook<a class="headerlink" href="#admission-webhook" title="Permanent link">&para;</a></h3>
 <ul>
 <li><strong>Fails open.</strong> <code>failurePolicy: Ignore</code> by default (<code>webhook.failurePolicy</code>): if the webhook is unreachable, errors or times out, the pod is admitted unmodified. Setting <code>Fail</code> makes pod creation in every covered namespace depend on the webhook's availability.</li>
-<li><strong>Bounded latency.</strong> The apiserver timeout is 5s; the handler enforces its own 4s deadline: 3s for the governance decision's reads, 2s per apiserver Get among them, and 1s for the <code>WorkloadRecommendation</code> read from its informer cache.</li>
+<li><strong>Bounded latency.</strong> The apiserver timeout is 5s; the handler enforces its own 4s deadline: 3s for the governance decision's reads, 2s per apiserver Get among them, and 1s for the <code>WorkloadRecommendation</code> read from its informer cache, with the read of a DaemonSet pod's Node from the same cache.</li>
 <li><strong>Narrow scope.</strong> It fires only on Pod <code>CREATE</code>, has <code>sideEffects: None</code>, and only ever patches container resources. The release namespace, <code>kube-system</code>, <code>kube-public</code> and <code>excludedNamespaces</code> are excluded by the <code>namespaceSelector</code>.</li>
 <li><strong>TLS.</strong> The API server must trust the webhook's certificate: either cert-manager issues it and injects the CA bundle (<code>webhook.certManager.enabled=true</code>, the default), or you set it to <code>false</code> and supply a TLS Secret (<code>webhook.tlsSecretName</code>) and its CA (<code>webhook.caBundle</code>). Rotated certificates are reloaded without a restart. See the <a href="../guides/cert-manager/">cert-manager guide</a>.</li>
 </ul>
