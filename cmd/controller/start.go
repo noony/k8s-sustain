@@ -21,6 +21,7 @@ import (
 	"github.com/noony/k8s-sustain/internal/controller"
 	"github.com/noony/k8s-sustain/internal/governance"
 	k8sclient "github.com/noony/k8s-sustain/internal/k8s"
+	"github.com/noony/k8s-sustain/internal/limitrange"
 	"github.com/noony/k8s-sustain/internal/logging"
 	"github.com/noony/k8s-sustain/internal/oomwatch"
 	promclient "github.com/noony/k8s-sustain/internal/prometheus"
@@ -121,6 +122,7 @@ func runStart(_ *cobra.Command, _ []string) error {
 		Scheme:                    mgr.GetScheme(),
 		Inputs:                    recommender.WithLiveOOMs(recommender.NewPromInputs(promClient, shardMaxSamples), oomCache),
 		Capacity:                  capacity.NewReader(mgr.GetClient(), clk),
+		Bounds:                    limitrange.NewReader(mgr.GetClient()),
 		Clock:                     clk,
 		ReconcileInterval:         cfg.ReconcileInterval,
 		InPlaceUpdates:            inPlaceUpdates,

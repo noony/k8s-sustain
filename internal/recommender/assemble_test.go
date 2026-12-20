@@ -21,6 +21,7 @@ import (
 	"github.com/noony/k8s-sustain/internal/autoscaler"
 	"github.com/noony/k8s-sustain/internal/capacity"
 	"github.com/noony/k8s-sustain/internal/inventory"
+	"github.com/noony/k8s-sustain/internal/limitrange"
 	promclient "github.com/noony/k8s-sustain/internal/prometheus"
 )
 
@@ -113,6 +114,11 @@ func (f *memberAutoscalers) ForIdentity(_ context.Context, namespace, _ string, 
 type nodeCapacity struct{}
 
 func (nodeCapacity) Largest(context.Context) (capacity.Largest, error) { return nil, nil }
+
+// noBounds is a cluster without a LimitRange.
+type noBounds struct{}
+
+func (noBounds) ForNamespace(context.Context, string) (limitrange.Bounds, error) { return nil, nil }
 
 func member(name, policy string) inventory.Member {
 	return inventory.Member{Object: &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: name}}, Policy: policy}
@@ -242,7 +248,7 @@ func TestAssemble(t *testing.T) {
 			}
 			tc.inputs.clock = clocktesting.NewFakePassiveClock(now)
 
-			got := Assemble(context.Background(), tc.inputs, tc.autoscalers, nodeCapacity{}, tc.inputs.clock.Now, tc.spec, []*inventory.Identity{tc.id})[0]
+			got := Assemble(context.Background(), tc.inputs, tc.autoscalers, nodeCapacity{}, noBounds{}, tc.inputs.clock.Now, tc.spec, []*inventory.Identity{tc.id})[0]
 
 			if call := tc.inputs.calls; len(call) != 1 || len(call[0]) != 1 ||
 				call[0][0] != (InputsRequest{Identity: tc.id.Key, Containers: len(tc.wantContainers)}) {
@@ -286,7 +292,7 @@ func TestAssemble_AnUnreadableNamespaceIsReadOnce(t *testing.T) {
 		failed: map[string]error{"prod": errors.New("forbidden")},
 	}
 
-	got := Assemble(context.Background(), &recordedInputs{}, autoscalers, nodeCapacity{}, time.Now, sustainv1alpha1.RightSizingSpec{},
+	got := Assemble(context.Background(), &recordedInputs{}, autoscalers, nodeCapacity{}, noBounds{}, time.Now, sustainv1alpha1.RightSizingSpec{},
 		[]*inventory.Identity{governed("prod", "api"), governed("prod", "web"), governed("staging", "db"), governed("prod", "worker")})
 
 	if want := map[string]int{"prod": 1, "staging": 1}; !maps.Equal(autoscalers.reads, want) {
@@ -351,7 +357,7 @@ func TestAssemble_ReadsAutoscalersWhileItFetches(t *testing.T) {
 		pending:  map[string]bool{"prod": true, "staging": true},
 	}
 
-	got := Assemble(context.Background(), &startingInputs{fetching: fetching}, autoscalers, nodeCapacity{}, time.Now, sustainv1alpha1.RightSizingSpec{},
+	got := Assemble(context.Background(), &startingInputs{fetching: fetching}, autoscalers, nodeCapacity{}, noBounds{}, time.Now, sustainv1alpha1.RightSizingSpec{},
 		[]*inventory.Identity{governed("prod", "api"), governed("staging", "db"), governed("prod", "web")})
 
 	for i, a := range got {
@@ -378,7 +384,7 @@ func TestAssemble_OneBatchUnderThePolicysResources(t *testing.T) {
 		return clock
 	}
 
-	got := Assemble(context.Background(), inputs, &memberAutoscalers{}, nodeCapacity{}, ticking, spec,
+	got := Assemble(context.Background(), inputs, &memberAutoscalers{}, nodeCapacity{}, noBounds{}, ticking, spec,
 		[]*inventory.Identity{governed("prod", "api"), governed("prod", "web"), governed("staging", "db")})
 
 	if len(inputs.calls) != 1 || len(inputs.calls[0]) != 3 {
@@ -413,9 +419,9 @@ func TestAssemble_ContainersOfAnUnseenIdentityComeFromItsInputs(t *testing.T) {
 		WithOOMKills(map[string]OOM{"crashy": {Kills: 1, PeakBytes: 300 * mib, HasPeak: true}}),
 	)}}
 
-	unseen := Assemble(context.Background(), inputs, &memberAutoscalers{}, nodeCapacity{}, time.Now, sustainv1alpha1.RightSizingSpec{},
+	unseen := Assemble(context.Background(), inputs, &memberAutoscalers{}, nodeCapacity{}, noBounds{}, time.Now, sustainv1alpha1.RightSizingSpec{},
 		[]*inventory.Identity{{Key: key}})[0]
-	excluded := Assemble(context.Background(), inputs, &memberAutoscalers{}, nodeCapacity{}, time.Now,
+	excluded := Assemble(context.Background(), inputs, &memberAutoscalers{}, nodeCapacity{}, noBounds{}, time.Now,
 		sustainv1alpha1.RightSizingSpec{ExcludeInitContainers: true},
 		[]*inventory.Identity{{Key: key, InitContainers: containers("app")}})[0]
 
@@ -449,7 +455,7 @@ func TestAssemble_KeptRequestIsNotRecommended(t *testing.T) {
 		Memory: sustainv1alpha1.ResourceConfig{Requests: sustainv1alpha1.ResourceRequestsConfig{KeepRequest: true}},
 	}}
 
-	res := Compute(Assemble(context.Background(), inputs, &memberAutoscalers{}, nodeCapacity{}, time.Now, spec, []*inventory.Identity{id})[0].Request)
+	res := Compute(Assemble(context.Background(), inputs, &memberAutoscalers{}, nodeCapacity{}, noBounds{}, time.Now, spec, []*inventory.Identity{id})[0].Request)
 
 	if rec := res.Recs["app"]; rec.CPURequest == nil || rec.MemoryRequest != nil {
 		t.Errorf("app = %+v, want a CPU request and the memory request kept", rec)

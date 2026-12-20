@@ -11,6 +11,7 @@ import (
 	sustainv1alpha1 "github.com/noony/k8s-sustain/api/v1alpha1"
 	"github.com/noony/k8s-sustain/internal/capacity"
 	"github.com/noony/k8s-sustain/internal/inventory"
+	"github.com/noony/k8s-sustain/internal/limitrange"
 )
 
 const (
@@ -44,7 +45,7 @@ type podFit struct {
 	alone map[string]struct{}
 	// unsized are the pod's long-running containers the Request does not
 	// size: sidecars the Policy excludes. They count with the requests they
-	// declare.
+	// declare, or the namespace defaults for them.
 	unsized []corev1.Container
 }
 
@@ -79,7 +80,7 @@ func fits(spec sustainv1alpha1.RightSizingSpec, id *inventory.Identity) bool {
 // podFitOf is how id's pod is fitted to largest under spec, nil when it is
 // not. An identity the inventory has not seen is one pod of long-running
 // containers.
-func podFitOf(spec sustainv1alpha1.RightSizingSpec, id *inventory.Identity, largest capacity.Largest) *podFit {
+func podFitOf(spec sustainv1alpha1.RightSizingSpec, id *inventory.Identity, largest capacity.Largest, bounds limitrange.Bounds) *podFit {
 	if len(largest) == 0 || !fits(spec, id) {
 		return nil
 	}
@@ -89,7 +90,7 @@ func podFitOf(spec sustainv1alpha1.RightSizingSpec, id *inventory.Identity, larg
 		case !sidecar(c):
 			fit.alone[c.Name] = struct{}{}
 		case spec.ExcludeInitContainers:
-			fit.unsized = append(fit.unsized, c)
+			fit.unsized = append(fit.unsized, bounds.Defaulted(c))
 		}
 	}
 	return fit

@@ -30,6 +30,12 @@ const stageLabels: Record<string, string> = {
   guard: 'Limit raised to the request',
 }
 
+// The one stage that runs on both sides under the same name.
+const limitRangeLabels = {
+  request: 'Request within the LimitRange',
+  limit: 'Limit within the LimitRange',
+}
+
 function cell(st: TraceStage | undefined, fmt: Format): string | undefined {
   if (!st) return undefined
   const value = st.removed ? 'removed' : st.value ? fmt(st.value) : 'none'
@@ -66,7 +72,7 @@ function side(key: 'request' | 'limit') {
     m.map((s) => s.stage),
   ).map((name) => ({
     key: `${key}:${name}`,
-    label: stageLabels[name] ?? name,
+    label: name === 'limitRange' ? limitRangeLabels[key] : (stageLabels[name] ?? name),
     cpu: cell(
       c.find((s) => s.stage === name),
       cpu,

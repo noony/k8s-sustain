@@ -18,6 +18,7 @@ import (
 	"github.com/noony/k8s-sustain/internal/governance"
 	"github.com/noony/k8s-sustain/internal/httpx"
 	k8sclient "github.com/noony/k8s-sustain/internal/k8s"
+	"github.com/noony/k8s-sustain/internal/limitrange"
 	"github.com/noony/k8s-sustain/internal/logging"
 	promclient "github.com/noony/k8s-sustain/internal/prometheus"
 	"github.com/noony/k8s-sustain/internal/recommender"
@@ -75,6 +76,7 @@ func runDashboard(_ *cobra.Command, _ []string) error {
 		// default keeps a batch simulate within Prometheus's sample limit.
 		Inputs:      recommender.NewPromInputs(promClient, config.DefaultQueryShardMaxSamples),
 		Capacity:    capacity.NewReader(k8sClient, clk),
+		Bounds:      limitrange.NewReader(k8sClient),
 		Clock:       clk,
 		Logger:      log,
 		CORSOrigins: cfg.CORSAllowedOrigins,

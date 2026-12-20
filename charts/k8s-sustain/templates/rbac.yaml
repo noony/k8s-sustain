@@ -75,6 +75,11 @@ rules:
   - apiGroups: [""]
     resources: [nodes]
     verbs: [get, list, watch]
+  # LimitRanges (read-only): a Recommendation is kept within what its
+  # namespace's LimitRanges admit, or the apiserver would reject the pod.
+  - apiGroups: [""]
+    resources: [limitranges]
+    verbs: [get, list, watch]
   # HPA detection (read-only; listed per namespace for autoscaler coordination)
   - apiGroups: [autoscaling]
     resources: [horizontalpodautoscalers]
@@ -143,6 +148,11 @@ rules:
   # Recommendation.
   - apiGroups: [""]
     resources: [nodes]
+    verbs: [get, list, watch]
+  # A Simulation is kept within its namespace's LimitRanges as the controller
+  # keeps a Recommendation.
+  - apiGroups: [""]
+    resources: [limitranges]
     verbs: [get, list, watch]
   - apiGroups: [""]
     resources: [events]

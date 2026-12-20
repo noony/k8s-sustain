@@ -44,11 +44,15 @@ const autoscalerReadConcurrency = 4
 // (a departed identity has none), and leaves init containers out when spec
 // excludes them. Alongside too, it reads from nodes, once, what the largest
 // node can hold, for the identities spec fits to it (never a DaemonSet's); a
-// failed read leaves them all unfitted. An identity with no containers at
+// failed read leaves them all unfitted. And from bounds, once per namespace,
+// what its LimitRanges ask: each container is sized as the apiserver
+// completes it with the namespace's defaults, on a copy, and its request and
+// limit are kept within the namespace's bounds; a failed read leaves the
+// namespace's identities without either. An identity with no containers at
 // all, one the inventory has not seen, is recommended for every container its
 // inputs report. Every Request computes as of one instant, read from now
 // once, before the fetch, which reads every input as of it.
-func Assemble(ctx context.Context, inputs InputsFetcher, autoscalers Autoscalers, nodes Capacity, now func() time.Time, spec sustainv1alpha1.RightSizingSpec, ids []*inventory.Identity) []Assembled {
+func Assemble(ctx context.Context, inputs InputsFetcher, autoscalers Autoscalers, nodes Capacity, bounds Bounds, now func() time.Time, spec sustainv1alpha1.RightSizingSpec, ids []*inventory.Identity) []Assembled {
 	resources := WithDefaults(spec.ResourcesConfigs)
 	out := make([]Assembled, len(ids))
 	reqs := make([]InputsRequest, len(ids))
@@ -64,8 +68,9 @@ func Assemble(ctx context.Context, inputs InputsFetcher, autoscalers Autoscalers
 	at := now()
 	read := readAutoscalers(ctx, autoscalers, ids)
 	readNodes := readCapacity(ctx, nodes, spec, ids)
+	readRanges := readBounds(ctx, bounds, ids)
 	fetched := inputs.FetchInputs(ctx, at, resources, reqs)
-	groups, largest := read(), readNodes()
+	groups, largest, ranges := read(), readNodes(), readRanges()
 	for i, id := range ids {
 		group := groups[i]
 		f := fetched[id.Key]
@@ -76,9 +81,10 @@ func Assemble(ctx context.Context, inputs InputsFetcher, autoscalers Autoscalers
 		out[i].Autoscaler = group
 		req := &out[i].Request
 		req.autoInfo, req.inputs, req.now = group.Info, f.Inputs, at
-		req.containers = sizedContainers(spec, id, f.Inputs)
+		req.bounds = ranges[id.Key.Namespace]
+		req.containers, req.limitsUndefined = defaulted(req.bounds, sizedContainers(spec, id, f.Inputs))
 		req.fetch = InputsRequest{Identity: id.Key, Containers: len(req.containers)}
-		req.fit = podFitOf(spec, id, largest)
+		req.fit = podFitOf(spec, id, largest, req.bounds)
 	}
 	return out
 }

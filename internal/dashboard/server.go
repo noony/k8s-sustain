@@ -56,6 +56,10 @@ type Server struct {
 	// Recommendation. Required, and checked by NewHTTPServer: one
 	// capacity.Reader for the process.
 	Capacity recommender.Capacity
+	// Bounds reads a namespace's LimitRanges through the port the controller
+	// uses, so a Simulation is kept within them as a Recommendation is.
+	// Required, and checked by NewHTTPServer.
+	Bounds recommender.Bounds
 	// Clock is what a Simulation computes as of, what dates every inventory
 	// snapshot and what the /api/summary cache ages by. Required.
 	Clock  clock.PassiveClock
@@ -136,16 +140,22 @@ func (s *Server) handleReadyz(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ready"})
 }
 
-// errNoCapacity is NewHTTPServer's answer to a Server without a capacity
-// reader.
-var errNoCapacity = errors.New("dashboard: node capacity reader not configured")
+// errNoCapacity and errNoBounds are NewHTTPServer's answers to a Server
+// without a capacity reader or a LimitRange reader.
+var (
+	errNoCapacity = errors.New("dashboard: node capacity reader not configured")
+	errNoBounds   = errors.New("dashboard: LimitRange reader not configured")
+)
 
 // NewHTTPServer creates an http.Server for the dashboard bound to addr. It
-// refuses a Server without a Capacity: the first Simulation would otherwise
-// be what finds it missing.
+// refuses a Server without a Capacity or a Bounds: the first Simulation would
+// otherwise be what finds it missing.
 func (s *Server) NewHTTPServer(addr string) (*http.Server, error) {
 	if s.Capacity == nil {
 		return nil, errNoCapacity
+	}
+	if s.Bounds == nil {
+		return nil, errNoBounds
 	}
 	return httpx.NewServer(addr, s.Handler()), nil
 }
