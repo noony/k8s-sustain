@@ -21,4 +21,5 @@ Decisions that shape how the code is structured, recorded when they were made. A
 | [0015](0015-a-recommendation-satisfies-its-namespaces-limitranges.md) | A Recommendation satisfies its namespace's LimitRanges | Accepted |
 | [0016](0016-a-daemonsets-recommendation-has-one-variant-per-node-size.md) | A DaemonSet's Recommendation has one variant per node size | Accepted |
 | [0017](0017-a-resource-without-data-keeps-its-stored-recommendation.md) | A resource without data keeps its stored Recommendation | Accepted |
-| [0018](0018-the-node-fit-counts-only-the-nodes-a-pod-can-land-on.md) | The node fit counts only the nodes a pod can land on | Accepted |
+| [0018](0018-the-node-fit-counts-only-the-nodes-a-pod-can-land-on.md) | The node fit counts only the nodes a pod can land on | Accepted, refined by 0019 |
+| [0019](0019-the-node-fit-reads-a-pods-placement-from-its-pods.md) | The node fit reads a pod's placement from its pods | Accepted |

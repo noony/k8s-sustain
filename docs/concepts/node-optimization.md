@@ -40,10 +40,13 @@ the tools below.
 k8s-sustain reads Nodes for two things. The first is what each node has left
 for a pod, so that a recommendation never asks for more than the largest node
 its pod can land on holds (see [Node fit](recommendation-pipeline.md#node-fit)).
-The nodes a pod can land on are those its pod template's node selector,
-required node affinity and tolerations admit, among the nodes that have been
-`Ready` for 10 minutes and are not cordoned: a workload pinned to a pool of
-small nodes is fitted to that pool, not to the largest node of the cluster. A
+The nodes a pod can land on are those the node selector, required node
+affinity and tolerations of the workload's pods admit, among the nodes that
+have been `Ready` for 10 minutes and are not cordoned: a workload pinned to a
+pool of small nodes is fitted to that pool, not to the largest node of the
+cluster. These are read from the pods themselves, so a constraint added to
+them at admission counts, and from the pod template only while the workload
+has no pod. A
 node offers its `allocatable` less the requests of its DaemonSet pods and
 static pods, less a margin of 1%. Nodes an autoscaler could add are not
 counted, and a pool scaled to zero leaves its pods unfitted rather than fitted
