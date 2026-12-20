@@ -2,14 +2,18 @@ package capacity
 
 import (
 	"cmp"
+	"context"
+	"fmt"
 	"slices"
 	"time"
 
 	"github.com/go-logr/logr"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	schedulingv1 "k8s.io/component-helpers/scheduling/corev1"
 	"k8s.io/component-helpers/scheduling/corev1/nodeaffinity"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
 // Placement is what a pod template asks of the node its pods land on: the
@@ -54,6 +58,19 @@ func (p Placement) admits(n *corev1.Node) bool {
 // node: PreferNoSchedule only ranks nodes.
 func repels(t *corev1.Taint) bool {
 	return t.Effect == corev1.TaintEffectNoSchedule || t.Effect == corev1.TaintEffectNoExecute
+}
+
+// ReadNodeReady reads through r whether the node named name is Ready,
+// cordoned or not. It is false, without an error, for a node r does not hold.
+func ReadNodeReady(ctx context.Context, r client.Reader, name string) (bool, error) {
+	var node corev1.Node
+	switch err := r.Get(ctx, client.ObjectKey{Name: name}, &node); {
+	case apierrors.IsNotFound(err):
+		return false, nil
+	case err != nil:
+		return false, fmt.Errorf("reading node %s: %w", name, err)
+	}
+	return ready(&node), nil
 }
 
 // Nodes is the cluster's nodes that hold new pods, those Ready and not

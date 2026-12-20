@@ -309,3 +309,33 @@ func TestReader_ServesAReadForAMinuteAndKeepsNoFailure(t *testing.T) {
 	clk.SetTime(clk.Now().Add(2 * time.Second))
 	wantCapacity(t, largest("after the minute"), "7920m", "32440Mi")
 }
+
+// A node is Ready when its Ready condition is True, cordoned or not. One that
+// is not there is not Ready and that is no error; a read that fails is one.
+func TestReadNodeReady_IsTheNamedNodesReadyCondition(t *testing.T) {
+	cordoned := node("cordoned", "4", "16Gi")
+	cordoned.Spec.Unschedulable = true
+	down := node("down", "4", "16Gi")
+	down.Status.Conditions[0].Status = corev1.ConditionFalse
+	unreachable := node("unreachable", "4", "16Gi")
+	unreachable.Status.Conditions[0].Status = corev1.ConditionUnknown
+	silent := node("silent", "4", "16Gi")
+	silent.Status.Conditions = nil
+	c := clusterOf(t, node("up", "4", "16Gi"), cordoned, down, unreachable, silent)
+
+	for name, want := range map[string]bool{"up": true, "cordoned": true, "down": false, "unreachable": false, "silent": false, "gone": false} {
+		if got, err := capacity.ReadNodeReady(context.Background(), c, name); err != nil || got != want {
+			t.Errorf("%s Ready = %v (%v), want %v and no error", name, got, err, want)
+		}
+	}
+
+	failing := errors.New("cache not synced")
+	broken := fake.NewClientBuilder().WithInterceptorFuncs(interceptor.Funcs{
+		Get: func(context.Context, client.WithWatch, client.ObjectKey, client.Object, ...client.GetOption) error {
+			return failing
+		},
+	}).Build()
+	if got, err := capacity.ReadNodeReady(context.Background(), broken, "up"); !errors.Is(err, failing) || got {
+		t.Errorf("Ready through a failing reader = %v (%v), want the read's error", got, err)
+	}
+}
