@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"strconv"
 	"strings"
@@ -15,12 +16,16 @@ import (
 	"go.uber.org/goleak"
 
 	corev1 "k8s.io/api/core/v1"
+	storagev1 "k8s.io/api/storage/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	toolscache "k8s.io/client-go/tools/cache"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/yaml"
@@ -433,5 +438,50 @@ func TestManagerCache_KeepsNodesWithoutTheirImages(t *testing.T) {
 	tombstone := toolscache.DeletedFinalStateUnknown{Key: "node-a", Obj: node}
 	if out, err := transform(tombstone); err != nil || out != any(tombstone) {
 		t.Errorf("transform(tombstone) = %v, %v; want it passed through", out, err)
+	}
+}
+
+// The manager's storage informers keep of a claim, a volume and a class only
+// what ties a pod to some nodes, under what identifies the object.
+func TestManagerCache_KeepsOfTheStorageOnlyWhatTiesAPodToANode(t *testing.T) {
+	transformOf := func(want client.Object) func(any) (any, error) {
+		t.Helper()
+		for obj, by := range ManagerCache().ByObject {
+			if reflect.TypeOf(obj) == reflect.TypeOf(want) && by.Transform != nil {
+				return by.Transform
+			}
+		}
+		t.Fatalf("ManagerCache sets no transform for %T", want)
+		return nil
+	}
+	identity := metav1.ObjectMeta{Namespace: "prod", Name: "data", UID: "uid-1", ResourceVersion: "7", Labels: map[string]string{"app": "db"}}
+	kept := metav1.ObjectMeta{Namespace: "prod", Name: "data", UID: "uid-1", ResourceVersion: "7"}
+	required := &corev1.NodeSelector{NodeSelectorTerms: []corev1.NodeSelectorTerm{{
+		MatchExpressions: []corev1.NodeSelectorRequirement{{Key: "zone", Operator: corev1.NodeSelectorOpIn, Values: []string{"a"}}},
+	}}}
+	topologies := []corev1.TopologySelectorTerm{{MatchLabelExpressions: []corev1.TopologySelectorLabelRequirement{{Key: "zone", Values: []string{"a"}}}}}
+
+	claim := &corev1.PersistentVolumeClaim{ObjectMeta: identity, Spec: corev1.PersistentVolumeClaimSpec{
+		VolumeName: "pv-1", StorageClassName: ptr.To("fast"), AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
+	}}
+	volume := &corev1.PersistentVolume{ObjectMeta: identity, Spec: corev1.PersistentVolumeSpec{
+		NodeAffinity: &corev1.VolumeNodeAffinity{Required: required},
+		Capacity:     corev1.ResourceList{corev1.ResourceStorage: resource.MustParse("10Gi")},
+		ClaimRef:     &corev1.ObjectReference{Name: "data"},
+	}}
+	class := &storagev1.StorageClass{ObjectMeta: identity, Provisioner: "example.com/disk", AllowedTopologies: topologies, Parameters: map[string]string{"type": "ssd"}}
+
+	for _, tc := range []struct {
+		in   client.Object
+		want client.Object
+	}{
+		{claim, &corev1.PersistentVolumeClaim{ObjectMeta: kept, Spec: corev1.PersistentVolumeClaimSpec{VolumeName: "pv-1", StorageClassName: ptr.To("fast")}}},
+		{volume, &corev1.PersistentVolume{ObjectMeta: kept, Spec: corev1.PersistentVolumeSpec{NodeAffinity: &corev1.VolumeNodeAffinity{Required: required}}}},
+		{class, &storagev1.StorageClass{ObjectMeta: kept, AllowedTopologies: topologies}},
+	} {
+		got, err := transformOf(tc.in)(tc.in)
+		if err != nil || !equality.Semantic.DeepEqual(got, tc.want) {
+			t.Errorf("transform(%T) = %+v, %v; want %+v", tc.in, got, err, tc.want)
+		}
 	}
 }

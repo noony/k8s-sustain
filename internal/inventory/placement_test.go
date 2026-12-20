@@ -11,6 +11,7 @@ import (
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/ptr"
@@ -236,4 +237,44 @@ func TestAPolicysSnapshotReadsItsMembersPods(t *testing.T) {
 
 	wantPlacements(t, snap, key("prod", "Deployment", "api"), true, onPool("spot"))
 	wantPlacements(t, snap, key("prod", "CronJob", "nightly"), true, onPool("batch"))
+}
+
+// A member's placements hold the claims its pods mount and what they request
+// besides CPU and memory: each replica of a StatefulSet mounts a claim of its
+// own, so its placements are as many. Without a pod a member holds only the
+// claims its template names: a StatefulSet's are never guessed from its claim
+// templates.
+func TestMembersCarryTheClaimsTheirPodsMount(t *testing.T) {
+	mountingClaim := func(spec *corev1.PodSpec, claim string) {
+		spec.Volumes = append(spec.Volumes, corev1.Volume{Name: "data", VolumeSource: corev1.VolumeSource{
+			PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: claim},
+		}})
+	}
+	statefulSet := func(name string) *appsv1.StatefulSet {
+		s := identified(&appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{Namespace: "prod", Name: name}})
+		s.Spec.Template.Annotations = optIn("p")
+		s.Spec.Template.Spec.Containers = []corev1.Container{container("app", "")}
+		s.Spec.VolumeClaimTemplates = []corev1.PersistentVolumeClaim{{ObjectMeta: metav1.ObjectMeta{Name: "data"}}}
+		return s
+	}
+	db, idle := statefulSet("db"), statefulSet("idle")
+	replicas := []*corev1.Pod{podOf(db, "StatefulSet", "db-0", ""), podOf(db, "StatefulSet", "db-1", "")}
+	for _, pod := range replicas {
+		mountingClaim(&pod.Spec, "data-"+pod.Name)
+	}
+	report := identified(deployment("prod", "report", base, optIn("p"), container("app", "")))
+	mountingClaim(&report.Spec.Template.Spec, "shared")
+	trainer := identified(deployment("prod", "trainer", base, optIn("p"), container("app", "")))
+	trainer.Spec.Template.Spec.Containers[0].Resources.Limits = corev1.ResourceList{"nvidia.com/gpu": resource.MustParse("1")}
+
+	snap := take(t, inventory.Options{}, everyKind("p"), db, idle, report, trainer, replicas[0], replicas[1])
+
+	claimed := func(claim string) capacity.Placement {
+		return capacity.Placement{Namespace: "prod", Claims: []string{claim}}
+	}
+	wantPlacements(t, snap, key("prod", "StatefulSet", "db"), true, claimed("data-db-0"), claimed("data-db-1"))
+	wantPlacements(t, snap, key("prod", "StatefulSet", "idle"), false, capacity.Placement{})
+	wantPlacements(t, snap, key("prod", "Deployment", "report"), false, claimed("shared"))
+	wantPlacements(t, snap, key("prod", "Deployment", "trainer"), false,
+		capacity.Placement{Requests: corev1.ResourceList{"nvidia.com/gpu": resource.MustParse("1")}})
 }

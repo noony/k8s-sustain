@@ -31,6 +31,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	sustainv1alpha1 "github.com/noony/k8s-sustain/api/v1alpha1"
+	"github.com/noony/k8s-sustain/internal/capacity"
 	"github.com/noony/k8s-sustain/internal/config"
 	"github.com/noony/k8s-sustain/internal/controller"
 	"github.com/noony/k8s-sustain/internal/dashboard"
@@ -79,8 +80,8 @@ func parityDeployment(name, ownerName string, created time.Time) *appsv1.Deploym
 // hour old; and Deployment/fresh, half the minimum age old, Too young. Only
 // web-green runs the init container migrate, and an HPA at 50% CPU targets
 // web-green, never web. Neither member's template asks anything of a node:
-// web-blue's one pod selects the node pool small, as admission would have
-// added it.
+// web-blue's one pod mounts the claim web-data, as admission would have added
+// it.
 func parityCluster(t *testing.T, excludeInit bool) client.Client {
 	t.Helper()
 	ongoing := sustainv1alpha1.UpdateModeOngoing
@@ -111,7 +112,9 @@ func parityCluster(t *testing.T, excludeInit bool) client.Client {
 		// lists pods by selector, leaves it alone.
 		&corev1.Pod{
 			ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "web-blue-1-a", OwnerReferences: controlled("ReplicaSet", "web-blue-1", "web-blue-1-uid")},
-			Spec:       corev1.PodSpec{NodeSelector: map[string]string{"pool": "small"}},
+			Spec: corev1.PodSpec{Volumes: []corev1.Volume{{Name: "data", VolumeSource: corev1.VolumeSource{
+				PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: "web-data"},
+			}}}},
 		},
 		parityDeployment("fresh", "", parityInstant.Add(-recommender.MinWorkloadAge/2)),
 	}
@@ -291,7 +294,19 @@ func TestSimulationRecommendsWhatTheControllerStores(t *testing.T) {
 
 			small, large := parityNode("small", "64", "71Mi"), parityNode("large", "64", "64Gi")
 			small.Labels, large.Labels = map[string]string{"pool": "small"}, map[string]string{"pool": "large"}
-			nodes := recommendertest.StaticCapacity{Nodes: []corev1.Node{small, large}}
+			onSmall := &corev1.VolumeNodeAffinity{Required: &corev1.NodeSelector{NodeSelectorTerms: []corev1.NodeSelectorTerm{{
+				MatchExpressions: []corev1.NodeSelectorRequirement{{Key: "pool", Operator: corev1.NodeSelectorOpIn, Values: []string{"small"}}},
+			}}}}
+			nodes := recommendertest.StaticCapacity{Nodes: []corev1.Node{small, large}, Storage: capacity.Storage{
+				Claims: []corev1.PersistentVolumeClaim{{
+					ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "web-data"},
+					Spec:       corev1.PersistentVolumeClaimSpec{VolumeName: "pv-small"},
+				}},
+				Volumes: []corev1.PersistentVolume{{
+					ObjectMeta: metav1.ObjectMeta{Name: "pv-small"},
+					Spec:       corev1.PersistentVolumeSpec{NodeAffinity: onSmall},
+				}},
+			}}
 
 			ranges := recommendertest.StaticBounds{ByNamespace: map[string]limitrange.Bounds{"default": limitrange.Of([]corev1.LimitRange{{
 				Spec: corev1.LimitRangeSpec{Limits: []corev1.LimitRangeItem{{
@@ -339,13 +354,13 @@ func TestSimulationRecommendsWhatTheControllerStores(t *testing.T) {
 					names, want["main"])
 			}
 			if want["main"].MemoryRequest != "72Mi" || want["main"].MemoryLimit != "100Mi" {
-				t.Errorf("stored main %+v; want its 77Mi fitted to the 70Mi the node its pod's selector admits holds then raised to the LimitRange's 72Mi, and its limit, 1.5 times that, capped at the LimitRange's 100Mi",
+				t.Errorf("stored main %+v; want its 77Mi fitted to the 70Mi held by the node its pod's volume can be used from then raised to the LimitRange's 72Mi, and its limit, 1.5 times that, capped at the LimitRange's 100Mi",
 					want["main"])
 			}
 			if memory := stored.Trace["main"].Memory; memory != nil {
 				for _, st := range memory.Request {
 					if st.Stage == "nodeFit" && st.Facts["placement"] != "pods" {
-						t.Errorf("stored main memory node fit = %+v, want it fitted to what web-blue's pod asks of a node, which its template does not", st)
+						t.Errorf("stored main memory node fit = %+v, want it fitted to the node the volume of web-blue's pod can be used from, which its template does not mount", st)
 					}
 				}
 			}

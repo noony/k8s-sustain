@@ -3,11 +3,13 @@ package capacity_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"testing"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	storagev1 "k8s.io/api/storage/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -59,25 +61,36 @@ func mirror(name, nodeName, cpu, memory string) *corev1.Pod {
 	return p
 }
 
-// cluster is a client over objs that counts its Lists and fails them all
-// while failing is set.
+// cluster is a client over objs that counts its Lists and fails them while
+// failing is set: all of them, or only those into a list of the type named
+// failingList.
 type cluster struct {
 	client.Client
-	lists   int
-	failing error
+	lists       int
+	failing     error
+	failingList string
+}
+
+func create(t *testing.T, c client.Client, obj client.Object) {
+	t.Helper()
+	if err := c.Create(context.Background(), obj); err != nil {
+		t.Fatalf("create %T %s: %v", obj, obj.GetName(), err)
+	}
 }
 
 func clusterOf(t *testing.T, objs ...client.Object) *cluster {
 	t.Helper()
 	scheme := runtime.NewScheme()
-	if err := corev1.AddToScheme(scheme); err != nil {
-		t.Fatalf("scheme: %v", err)
+	for _, add := range []func(*runtime.Scheme) error{corev1.AddToScheme, storagev1.AddToScheme} {
+		if err := add(scheme); err != nil {
+			t.Fatalf("scheme: %v", err)
+		}
 	}
 	c := &cluster{}
 	c.Client = fake.NewClientBuilder().WithScheme(scheme).WithObjects(objs...).WithInterceptorFuncs(interceptor.Funcs{
 		List: func(ctx context.Context, w client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
 			c.lists++
-			if c.failing != nil {
+			if c.failing != nil && (c.failingList == "" || c.failingList == fmt.Sprintf("%T", list)) {
 				return c.failing
 			}
 			return w.List(ctx, list, opts...)
@@ -234,7 +247,7 @@ func TestCandidates_AreTheNodesAPodCanLandOn(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got := capacity.NodesOf(nodes, pods).Candidates(now.Add(tc.after), tc.pods...)
+			got := capacity.NodesOf(nodes, pods, capacity.Storage{}).Candidates(now.Add(tc.after), tc.pods...)
 
 			var offers []string
 			for _, o := range got.Offers {
@@ -244,6 +257,23 @@ func TestCandidates_AreTheNodesAPodCanLandOn(t *testing.T) {
 				t.Errorf("candidates = %d nodes offering %v, want %d offering %v", got.Nodes, offers, tc.nodes, tc.want)
 			}
 		})
+	}
+}
+
+// One read answers each instant on its own: an answer given before a node
+// had been Ready long enough is not served once it has.
+func TestCandidates_AnswerEachInstantOnItsOwn(t *testing.T) {
+	read := capacity.NodesOf([]corev1.Node{pooled("young", "general", "a", "4", "16Gi", 9*time.Minute)}, nil, capacity.Storage{})
+	ask := capacity.Placement{NodeSelector: map[string]string{"pool": "general"}}
+
+	for _, want := range []int{0, 0, 1, 1} {
+		at := now
+		if want == 1 {
+			at = now.Add(time.Minute)
+		}
+		if got := read.Candidates(at, ask); got.Nodes != want || len(got.Offers) != want {
+			t.Errorf("candidates at %s = %+v, want %d node", at.Sub(now), got, want)
+		}
 	}
 }
 
@@ -261,7 +291,7 @@ func TestCandidates_CountAPodsRequestsAsTheSchedulerDoes(t *testing.T) {
 	nodes := []corev1.Node{*node("a", "8", "64Gi"), *node("full", "2", "4Gi")}
 	pods := []corev1.Pod{*sidecars, *mirror("apiserver", "full", "2", "1Gi")}
 
-	got := capacity.NodesOf(nodes, pods).Candidates(now)
+	got := capacity.NodesOf(nodes, pods, capacity.Storage{}).Candidates(now)
 
 	if got.Nodes != 1 || len(got.Offers) != 1 {
 		t.Fatalf("candidates = %+v, want the one node with room", got)

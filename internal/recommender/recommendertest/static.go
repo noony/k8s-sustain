@@ -227,8 +227,8 @@ func (s *StaticInputs) Requested(id promclient.WorkloadIdentity) bool {
 // StaticCapacity serves every pod, whatever it asks of a node, Offers as the
 // nodes it can land on, or one node offering Capacity when that is set (a
 // resource Capacity lacks is offered without bound). With neither, the
-// candidates are those of Nodes with Pods running on them, as the cluster
-// would answer; they are always the cluster's sizes. Err fails every read.
+// candidates are those of Nodes with Pods running on them and Storage, as the
+// cluster would answer; Nodes and Pods are always the cluster's sizes. Err fails every read.
 // The zero value knows no node, so no identity is fitted to one and the
 // cluster has no node size.
 type StaticCapacity struct {
@@ -236,6 +236,7 @@ type StaticCapacity struct {
 	Offers   []capacity.Offer
 	Nodes    []corev1.Node
 	Pods     []corev1.Pod
+	Storage  capacity.Storage
 	Err      error
 }
 
@@ -257,7 +258,7 @@ func (c StaticCapacity) Candidates(_ context.Context, at time.Time, pods []capac
 		}
 		return capacity.Candidates{Offers: []capacity.Offer{offer}, Nodes: 1}, nil
 	}
-	return capacity.NodesOf(c.Nodes, c.Pods).Candidates(at, pods...), nil
+	return capacity.NodesOf(c.Nodes, c.Pods, c.Storage).Candidates(at, pods...), nil
 }
 
 func (c StaticCapacity) Sizes(context.Context) (capacity.Sizes, error) {

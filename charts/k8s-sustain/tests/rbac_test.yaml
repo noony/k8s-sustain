@@ -114,6 +114,22 @@ tests:
             resources: [limitranges]
             verbs: [get, list, watch]
 
+  - it: lets the controller read claims, volumes and StorageClasses, and nothing more, to count the nodes a pod's volumes can be used from
+    documentIndex: 0
+    asserts:
+      - contains:
+          path: rules
+          content:
+            apiGroups: [""]
+            resources: [persistentvolumeclaims, persistentvolumes]
+            verbs: [get, list, watch]
+      - contains:
+          path: rules
+          content:
+            apiGroups: [storage.k8s.io]
+            resources: [storageclasses]
+            verbs: [get, list, watch]
+
   - it: binds the controller role to the chart service account
     documentIndex: 1
     asserts:
@@ -192,6 +208,20 @@ tests:
           content:
             apiGroups: [""]
             resources: [limitranges]
+            verbs: [get, list, watch]
+        documentIndex: 2
+      - contains:
+          path: rules
+          content:
+            apiGroups: [""]
+            resources: [persistentvolumeclaims, persistentvolumes]
+            verbs: [get, list, watch]
+        documentIndex: 2
+      - contains:
+          path: rules
+          content:
+            apiGroups: [storage.k8s.io]
+            resources: [storageclasses]
             verbs: [get, list, watch]
         documentIndex: 2
       - isKind:
