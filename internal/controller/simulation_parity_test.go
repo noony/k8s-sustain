@@ -78,7 +78,9 @@ func parityDeployment(name, ownerName string, created time.Time) *appsv1.Deploym
 // owner-name identity Deployment/web of members web-blue and web-green, an
 // hour old; and Deployment/fresh, half the minimum age old, Too young. Only
 // web-green runs the init container migrate, and an HPA at 50% CPU targets
-// web-green, never web. Both of web's members select the node pool small.
+// web-green, never web. Neither member's template asks anything of a node:
+// web-blue's one pod selects the node pool small, as admission would have
+// added it.
 func parityCluster(t *testing.T, excludeInit bool) client.Client {
 	t.Helper()
 	ongoing := sustainv1alpha1.UpdateModeOngoing
@@ -93,14 +95,24 @@ func parityCluster(t *testing.T, excludeInit bool) client.Client {
 	resources.Memory.Limits.RequestsLimitsRatio = ptr.To(1.5)
 
 	blue := parityDeployment("web-blue", "web", parityInstant.Add(-time.Hour))
-	blue.Spec.Template.Spec.NodeSelector = map[string]string{"pool": "small"}
 	green := parityDeployment("web-green", "web", parityInstant.Add(-time.Hour))
-	green.Spec.Template.Spec.NodeSelector = map[string]string{"pool": "small"}
 	green.Spec.Template.Spec.InitContainers = []corev1.Container{{Name: "migrate"}}
+	controlled := func(kind, name string, uid types.UID) []metav1.OwnerReference {
+		return []metav1.OwnerReference{{Kind: kind, Name: name, UID: uid, Controller: ptr.To(true)}}
+	}
 	objs := []client.Object{
 		policy,
 		blue,
 		green,
+		&appsv1.ReplicaSet{ObjectMeta: metav1.ObjectMeta{
+			Namespace: "default", Name: "web-blue-1", UID: "web-blue-1-uid", OwnerReferences: controlled("Deployment", blue.Name, blue.UID),
+		}},
+		// Without the labels web-blue selects, so the apply step, which
+		// lists pods by selector, leaves it alone.
+		&corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "web-blue-1-a", OwnerReferences: controlled("ReplicaSet", "web-blue-1", "web-blue-1-uid")},
+			Spec:       corev1.PodSpec{NodeSelector: map[string]string{"pool": "small"}},
+		},
 		parityDeployment("fresh", "", parityInstant.Add(-recommender.MinWorkloadAge/2)),
 	}
 	objs = append(objs, &autoscalingv2.HorizontalPodAutoscaler{
@@ -327,8 +339,15 @@ func TestSimulationRecommendsWhatTheControllerStores(t *testing.T) {
 					names, want["main"])
 			}
 			if want["main"].MemoryRequest != "72Mi" || want["main"].MemoryLimit != "100Mi" {
-				t.Errorf("stored main %+v; want its 77Mi fitted to the 70Mi the node its selector admits holds then raised to the LimitRange's 72Mi, and its limit, 1.5 times that, capped at the LimitRange's 100Mi",
+				t.Errorf("stored main %+v; want its 77Mi fitted to the 70Mi the node its pod's selector admits holds then raised to the LimitRange's 72Mi, and its limit, 1.5 times that, capped at the LimitRange's 100Mi",
 					want["main"])
+			}
+			if memory := stored.Trace["main"].Memory; memory != nil {
+				for _, st := range memory.Request {
+					if st.Stage == "nodeFit" && st.Facts["placement"] != "pods" {
+						t.Errorf("stored main memory node fit = %+v, want it fitted to what web-blue's pod asks of a node, which its template does not", st)
+					}
+				}
 			}
 			if memory := stored.Trace["main"].Memory; memory == nil || !slices.Equal(stageNamesOf(memory.Request), []string{"percentile", "headroom", "clamp", "coordination", "nodeFit", "limitRange"}) ||
 				!slices.Equal(stageNamesOf(memory.Limit), []string{"requestsLimitsRatio", "limitRange"}) {

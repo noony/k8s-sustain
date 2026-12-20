@@ -238,7 +238,11 @@ func TestReconcile_OnCreateCountFailureIsNotAFailure(t *testing.T) {
 	c := fakeClientBuilder(scheme, policy, establishedDeployment(ns, "web", "p"), runningPodAt(ns, "web-pod", "web", "999m")).
 		WithInterceptorFuncs(interceptor.Funcs{
 			List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
-				if _, ok := list.(*corev1.PodList); ok {
+				// The count lists the member's pods by its selector; the
+				// snapshot, which must succeed for a pass to run, lists every
+				// pod.
+				selected := (&client.ListOptions{}).ApplyOptions(opts).LabelSelector != nil
+				if _, ok := list.(*corev1.PodList); ok && selected {
 					return apierrors.NewServiceUnavailable("apiserver unavailable")
 				}
 				return c.List(ctx, list, opts...)

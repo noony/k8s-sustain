@@ -165,9 +165,14 @@ type Member struct {
 	Policy         string
 	Containers     []corev1.Container
 	InitContainers []corev1.Container
-	// Placement is what the member's pod template, or the bare pod itself,
-	// asks of the node its pods land on.
-	Placement capacity.Placement
+	// Placements is what the member's pods ask of the node they land on
+	// (docs/adr/0019): one for each distinct ask among its pods, or its pod
+	// template's when it has no pod. A DaemonSet's is always its template's,
+	// a bare pod's its own.
+	Placements []capacity.Placement
+	// PlacedByPods reports whether Placements was read from the member's pods
+	// rather than from its pod template.
+	PlacedByPods bool
 }
 
 // Take reads every identity in scope through r. Reads go through whatever r
@@ -180,11 +185,12 @@ func Take(ctx context.Context, r client.Reader, opts Options) (*Snapshot, error)
 	}
 	takenAt := opts.Clock.Now()
 	b := &builder{
-		reader:     r,
-		opts:       opts,
-		namespaces: dedupe(opts.Namespaces),
-		byKey:      map[promclient.WorkloadIdentity]*Identity{},
-		nsAnn:      map[string]map[string]string{},
+		reader:      r,
+		opts:        opts,
+		namespaces:  dedupe(opts.Namespaces),
+		byKey:       map[promclient.WorkloadIdentity]*Identity{},
+		nsAnn:       map[string]map[string]string{},
+		controllers: map[types.UID]types.UID{},
 	}
 	if err := b.listPolicies(ctx); err != nil {
 		return nil, err
@@ -205,6 +211,9 @@ func Take(ctx context.Context, r client.Reader, opts Options) (*Snapshot, error)
 	}
 	if err := b.addRecommendations(ctx); err != nil {
 		return nil, fmt.Errorf("listing WorkloadRecommendations: %w", err)
+	}
+	if err := b.place(ctx); err != nil {
+		return nil, fmt.Errorf("reading the members' pods: %w", err)
 	}
 	snap := b.snapshot()
 	snap.TakenAt = takenAt
@@ -245,6 +254,16 @@ type builder struct {
 	// annotations leave the opt-in undecided.
 	nsAnn       map[string]map[string]string
 	nsAnnListed bool
+	// pods memoises the pods in scope, which bare-pod identities and the
+	// members' placements are both read from.
+	pods       []*corev1.Pod
+	podsListed bool
+	// controllers is the controller of each object read that stands between
+	// a pod and its workload, a ReplicaSet or a Job, by that object's UID:
+	// what leads a pod to its member. The Jobs are in it once they were
+	// listed as members (jobsListed).
+	controllers map[types.UID]types.UID
+	jobsListed  bool
 }
 
 func (b *builder) inScope(kind string) bool {
@@ -283,10 +302,14 @@ func (b *builder) list(ctx context.Context, newList func() client.ObjectList, vi
 }
 
 func (b *builder) addWorkloads(ctx context.Context, kind string) error {
-	return b.list(ctx, func() client.ObjectList { return workload.ListForKind(kind) }, func(obj client.Object) error {
-		if job, ok := obj.(*batchv1.Job); ok &&
-			(workload.IsOwnedByKind(job.OwnerReferences, "CronJob") || workload.JobFinished(job)) {
-			return nil
+	err := b.list(ctx, func() client.ObjectList { return workload.ListForKind(kind) }, func(obj client.Object) error {
+		if job, ok := obj.(*batchv1.Job); ok {
+			if ref := metav1.GetControllerOf(job); ref != nil {
+				b.controllers[job.UID] = ref.UID
+			}
+			if workload.IsOwnedByKind(job.OwnerReferences, "CronJob") || workload.JobFinished(job) {
+				return nil
+			}
 		}
 		tmpl, ok := workload.PodTemplateOf(obj)
 		if !ok {
@@ -301,37 +324,61 @@ func (b *builder) addWorkloads(ctx context.Context, kind string) error {
 			Policy:         d.PolicyName(),
 			Containers:     tmpl.Spec.Containers,
 			InitContainers: tmpl.Spec.InitContainers,
-			Placement:      capacity.PlacementOf(&tmpl.Spec),
+			Placements:     []capacity.Placement{capacity.PlacementOf(&tmpl.Spec)},
 		})
 		return nil
 	})
+	if err == nil && kind == "Job" {
+		b.jobsListed = true
+	}
+	return err
 }
 
 // addBarePods adds every pod without a controller owner that names an
 // identity through a valid owner-name annotation. A bare pod has no
 // template: its own annotations are the most specific opt-in level.
 func (b *builder) addBarePods(ctx context.Context) error {
-	return b.list(ctx, func() client.ObjectList { return &corev1.PodList{} }, func(obj client.Object) error {
-		pod := obj.(*corev1.Pod)
+	pods, err := b.podsInScope(ctx)
+	if err != nil {
+		return err
+	}
+	for _, pod := range pods {
 		if metav1.GetControllerOf(pod) != nil {
-			return nil
+			continue
 		}
 		d, err := governance.Decide(ctx, governance.Pod(pod), b)
 		if err != nil {
 			return err
 		}
 		if d.Refusal == governance.NoOwner {
-			return nil
+			continue
 		}
 		b.addMember(d.Identity, Member{
 			Object:         pod,
 			Policy:         d.PolicyName(),
 			Containers:     pod.Spec.Containers,
 			InitContainers: pod.Spec.InitContainers,
-			Placement:      capacity.PlacementOf(&pod.Spec),
+			Placements:     []capacity.Placement{capacity.PlacementOf(&pod.Spec)},
+			PlacedByPods:   true,
 		})
+	}
+	return nil
+}
+
+func (b *builder) podsInScope(ctx context.Context) ([]*corev1.Pod, error) {
+	if b.podsListed {
+		return b.pods, nil
+	}
+	var pods []*corev1.Pod
+	err := b.list(ctx, func() client.ObjectList { return &corev1.PodList{} }, func(obj client.Object) error {
+		pods = append(pods, obj.(*corev1.Pod))
 		return nil
 	})
+	if err != nil {
+		return nil, err
+	}
+	b.pods, b.podsListed = pods, true
+	return pods, nil
 }
 
 // addRecommendations runs after every kind's members are in: only then is an

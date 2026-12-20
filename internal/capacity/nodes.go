@@ -3,6 +3,7 @@ package capacity
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"fmt"
 	"slices"
 	"time"
@@ -16,15 +17,15 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
-// Placement is what a pod template asks of the node its pods land on: the
-// part of a pod spec the node fit reads (docs/adr/0018). Pod affinity and
-// anti-affinity, topology spread, volumes, host ports, extended resources and
-// runtime class overhead are not part of it. It aliases the spec it was read
-// from: never modify it.
+// Placement is what a pod asks of the node it lands on: the part of a pod
+// spec, a pod's own or a pod template's, the node fit reads (docs/adr/0018,
+// 0019). Pod affinity and anti-affinity, topology spread, volumes, host
+// ports, extended resources and runtime class overhead are not part of it. It
+// aliases the spec it was read from: never modify it.
 type Placement struct {
 	NodeSelector map[string]string
 	// Required is the node affinity required during scheduling; nil when the
-	// template has none.
+	// spec has none.
 	Required    *corev1.NodeSelector
 	Tolerations []corev1.Toleration
 }
@@ -36,6 +37,32 @@ func PlacementOf(spec *corev1.PodSpec) Placement {
 		p.Required = spec.Affinity.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution
 	}
 	return p
+}
+
+// Key tells placements apart: two with the same key ask the same of a node.
+// Two that differ only in how they are written, the order of their
+// tolerations say, have different keys and are matched separately.
+func (p Placement) Key() string {
+	key, err := json.Marshal(p)
+	if err != nil {
+		return fmt.Sprintf("%p", &p)
+	}
+	return string(key)
+}
+
+// Distinct is placements without those asking the same of a node as an
+// earlier one, in order.
+func Distinct(placements []Placement) []Placement {
+	seen := make(map[string]struct{}, len(placements))
+	var out []Placement
+	for _, p := range placements {
+		key := p.Key()
+		if _, ok := seen[key]; !ok {
+			seen[key] = struct{}{}
+			out = append(out, p)
+		}
+	}
+	return out
 }
 
 // admits reports whether a pod asking for p can be scheduled on n: n's labels
