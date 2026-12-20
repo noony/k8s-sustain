@@ -2,7 +2,9 @@ package controller
 
 import (
 	"context"
+	"strings"
 
+	"github.com/go-logr/logr"
 	"golang.org/x/sync/errgroup"
 	corev1 "k8s.io/api/core/v1"
 	"sigs.k8s.io/controller-runtime/pkg/log"
@@ -123,8 +125,7 @@ func (r *PolicyReconciler) reconcileWorkload(
 
 	if info, ok := rec.autoscalers.Members[t.Name]; ok && info.Kind != autoscaler.KindNone {
 		r.recorder.Eventf(t.Object, nil, corev1.EventTypeNormal, "AutoscalerDetected", "AutoscalerDetected",
-			"%s %s detected targeting %s/%s (replicas %d–%d)",
-			info.Kind, info.Name, t.Kind, t.Name, info.MinReplicas, info.MaxReplicas)
+			"%s %s detected targeting %s/%s", info.Kind, info.Name, t.Kind, t.Name)
 	}
 
 	if rec.err != nil {
@@ -132,12 +133,7 @@ func (r *PolicyReconciler) reconcileWorkload(
 	}
 
 	res := r.patcher.Apply(ctx, t.Member, target, workload.ApplySettingsFor(policy, t.Kind, r.RecommendOnly))
-	if res.Kind == workload.ResultDone && res.Changed() > 0 {
-		r.recorder.Eventf(t.Object, nil, corev1.EventTypeNormal, "ResourcesUpdated", "ResourcesUpdated",
-			"Updated resources on %d pod(s) (%d resized in place, %d evicted) for containers: %v",
-			res.Changed(), len(res.Resized), len(res.Evicted), res.Containers)
-		logger.Info("workload resources updated", "containers", res.Containers, "resized", res.Resized, "evicted", res.Evicted)
-	}
+	r.reportChanges(logger, t, res)
 	// No event: the pod stays until something else replaces it, and the event
 	// would repeat every pass (docs/adr/0013).
 	if len(res.KeptLastReady) > 0 {
@@ -146,6 +142,34 @@ func (r *PolicyReconciler) reconcileWorkload(
 			"override", "spec.rightSizing.update.eviction.lastReadyPod: Evict")
 	}
 	return resultOf(t, res)
+}
+
+// The recorder counts an event again, under its first note, when only the
+// note differs from one it holds: the two ways a pod is changed are told apart
+// by their action.
+const (
+	actionResize = "Resize"
+	actionEvict  = "Evict"
+)
+
+// reportChanges emits one ResourcesUpdated event per way the pass changed
+// pods of member t, a pass that failed afterwards included: what it did to
+// those pods is done. A note holds nothing that differs from one pass to the
+// next but the containers; the pods are in the log.
+func (r *PolicyReconciler) reportChanges(logger logr.Logger, t *workloadTarget, res workload.Result) {
+	if len(res.Resized) > 0 {
+		r.recorder.Eventf(t.Object, nil, corev1.EventTypeNormal, "ResourcesUpdated", actionResize,
+			"Resized pods in place to the recommended resources for containers: %s", strings.Join(res.ResizedContainers, ", "))
+	}
+	if len(res.Evicted) > 0 {
+		r.recorder.Eventf(t.Object, nil, corev1.EventTypeNormal, "ResourcesUpdated", actionEvict,
+			"Evicted pods to replace them with the recommended resources for containers: %s", strings.Join(res.EvictedContainers, ", "))
+	}
+	if res.Changed() > 0 {
+		logger.Info("workload resources updated",
+			"resized", res.Resized, "resizedContainers", res.ResizedContainers,
+			"evicted", res.Evicted, "evictedContainers", res.EvictedContainers)
+	}
 }
 
 // resultOf is the ledger's view of what Apply did with member t.

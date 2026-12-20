@@ -50,7 +50,9 @@
 # Verify the outcome: one stress pod seconds old and one as old as the
 # scenario, neither restarted, and in the custom-columns command above both
 # with RUNS equal to SPEC and no VERDICT. The Deployment's ResourcesUpdated
-# events tell the same: pods resized in place first, then a single "1 evicted".
+# events tell the same: "Resized pods in place ..." first, then one "Evicted
+# pods ...". A later "Resized pods in place ..." is the recommendation moving
+# with the short window.
 #   kubectl get pods -n scenario-resize-deferred -l app=stress
 #   kubectl get events -n scenario-resize-deferred --field-selector reason=ResourcesUpdated
 # Clean up (the PriorityClass is cluster-scoped; `make test-scenario-clean`

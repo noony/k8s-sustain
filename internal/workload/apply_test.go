@@ -302,12 +302,14 @@ func TestApply_EveryKindUnderEveryMode(t *testing.T) {
 				if !slices.Equal(out.KeptLastReady, mode.kept(kind)) {
 					t.Errorf("result kept %v as the last Ready pod, want %v", out.KeptLastReady, mode.kept(kind))
 				}
-				wantContainers := []string{"app"}
-				if out.Changed() == 0 {
-					wantContainers = nil
+				changedOn := func(pods []string) []string {
+					if len(pods) == 0 {
+						return nil
+					}
+					return []string{"app"}
 				}
-				if !slices.Equal(out.Containers, wantContainers) {
-					t.Errorf("containers = %v, want %v", out.Containers, wantContainers)
+				if !slices.Equal(out.ResizedContainers, changedOn(out.Resized)) || !slices.Equal(out.EvictedContainers, changedOn(out.Evicted)) {
+					t.Errorf("containers resized %v evicted %v, want app where a pod was resized or evicted", out.ResizedContainers, out.EvictedContainers)
 				}
 				if !out.Counted || out.Pods != mode.wantPods(kind) {
 					t.Errorf("pods = %+v (counted %v), want %+v", out.Pods, out.Counted, mode.wantPods(kind))
@@ -673,7 +675,8 @@ func TestApply_FailureNamesItsStep(t *testing.T) {
 
 // The changed containers are what the pass did to each pod, not a guess from
 // the template: a container already at its Recommendation on every pod is not
-// one, and the union runs across pods.
+// one, the union runs across pods, and those of resized pods are told apart
+// from those of evicted ones.
 func TestApply_ContainersAreWhatChangedOnThePods(t *testing.T) {
 	twoContainers := func(name, app, side string) *corev1.Pod {
 		pod := runningPod(name, corev1.ResourceList{corev1.ResourceCPU: resource.MustParse(app)})
@@ -706,8 +709,12 @@ func TestApply_ContainersAreWhatChangedOnThePods(t *testing.T) {
 			if out.Err != nil {
 				t.Fatalf("Apply: %v", out.Err)
 			}
-			if !slices.Equal(out.Containers, tc.want) {
-				t.Errorf("containers = %v, want %v", out.Containers, tc.want)
+			wantResized, wantEvicted := tc.want, []string(nil)
+			if !tc.inPlace {
+				wantResized, wantEvicted = nil, tc.want
+			}
+			if !slices.Equal(out.ResizedContainers, wantResized) || !slices.Equal(out.EvictedContainers, wantEvicted) {
+				t.Errorf("containers resized %v evicted %v, want %v and %v", out.ResizedContainers, out.EvictedContainers, wantResized, wantEvicted)
 			}
 		})
 	}

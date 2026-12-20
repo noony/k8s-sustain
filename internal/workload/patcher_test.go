@@ -575,8 +575,8 @@ func TestApply_InPlace_SidecarResizeRejected_BestEffort(t *testing.T) {
 	if res.Err != nil {
 		t.Fatalf("sidecar rejection should be best-effort, got: %v", res.Err)
 	}
-	if !slices.Equal(res.Containers, []string{"app"}) {
-		t.Errorf("changed containers = %v, want only the regular container the resize changed", res.Containers)
+	if !slices.Equal(res.ResizedContainers, []string{"app"}) {
+		t.Errorf("resized containers = %v, want only the regular container the resize changed", res.ResizedContainers)
 	}
 	if !regularResizeOK {
 		t.Error("regular-container /resize should have succeeded")
@@ -1467,8 +1467,8 @@ func TestApply_InPlace_ResizesSidecarsNotClassicInitContainers(t *testing.T) {
 	if res.Err != nil {
 		t.Fatalf("Apply: %v", res.Err)
 	}
-	if want := []string{"app", "sidecar"}; !slices.Equal(res.Containers, want) {
-		t.Errorf("changed containers = %v, want %v: a classic init container is never resized", res.Containers, want)
+	if want := []string{"app", "sidecar"}; !slices.Equal(res.ResizedContainers, want) {
+		t.Errorf("resized containers = %v, want %v: a classic init container is never resized", res.ResizedContainers, want)
 	}
 	if sidecarPatch == nil {
 		t.Fatal("expected a sidecar /resize patch")

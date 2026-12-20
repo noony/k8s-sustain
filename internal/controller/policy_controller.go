@@ -277,10 +277,14 @@ func (r *PolicyReconciler) warn(ctx context.Context, report passReport, events m
 				continue
 			}
 			t := res.member
-			logger.Error(res.Err, "applying the recommendation failed",
-				"kind", t.Kind, "name", t.Name, "namespace", t.Namespace, "step", res.Step)
-			if ev, ok := events[t.key()]; ok {
-				r.recorder.Eventf(t.Object, nil, corev1.EventTypeWarning, ev.Reason, ev.Reason, "%s", ev.Message)
+			ev, warned := events[t.key()]
+			kv := []any{"kind", t.Kind, "name", t.Name, "namespace", t.Namespace, "step", res.Step}
+			if warned && ev.Attempt > 0 {
+				kv = append(kv, "attempt", ev.Attempt, "retryAt", ev.RetryAt.Format(time.RFC3339))
+			}
+			logger.Error(res.Err, "applying the recommendation failed", kv...)
+			if warned {
+				r.recorder.Eventf(t.Object, nil, corev1.EventTypeWarning, ev.Reason, ev.Action, "%s", ev.Message)
 			}
 		}
 	}

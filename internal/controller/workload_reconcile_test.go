@@ -3,6 +3,7 @@ package controller
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -15,6 +16,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/events"
 	clocktesting "k8s.io/utils/clock/testing"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
@@ -38,14 +40,81 @@ func TestReconcile_ResourcesUpdatedEventOnlyWhenPodsChanged(t *testing.T) {
 
 	reconcileOnce(t, r, "p")
 	evs := drainEvents(rec)
-	want := "Updated resources on 1 pod(s) (1 resized in place, 0 evicted) for containers: [app]"
-	if eventsWith(evs, "ResourcesUpdated") != 1 || !strings.Contains(strings.Join(evs, "\n"), want) {
+	want := "Normal ResourcesUpdated Resize Resized pods in place to the recommended resources for containers: app"
+	if eventsWith(evs, "ResourcesUpdated") != 1 || !slices.Contains(evs, want) {
 		t.Fatalf("want one ResourcesUpdated event %q after the pod was resized, got %v", want, evs)
 	}
 
 	reconcileOnce(t, r, "p")
 	if evs := drainEvents(rec); eventsWith(evs, "ResourcesUpdated") != 0 {
 		t.Fatalf("no pod changed on the second reconcile, got %v", evs)
+	}
+}
+
+// The event recorder counts an event again, under its first note, when only
+// the note differs from one it holds for the object: a pass that resizes one
+// pod and evicts another emits one event per action, or the eviction would
+// only raise the count of an event saying pods were resized. The eviction is
+// reported even when the pass fails after it, on a replacement that never
+// arrives.
+func TestReconcile_ResizingAndEvictingAreTwoEvents(t *testing.T) {
+	const (
+		resized = "Normal ResourcesUpdated Resize Resized pods in place to the recommended resources for containers: app"
+		evicted = "Normal ResourcesUpdated Evict Evicted pods to replace them with the recommended resources for containers: app"
+	)
+	for _, tc := range []struct {
+		name         string
+		replaced     bool
+		wantWarnings int
+	}{
+		{name: "the replacement arrives", replaced: true},
+		{name: "the replacement never arrives", wantWarnings: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const ns = "two-actions"
+			web := establishedDeployment(ns, "web", "p")
+			web.Spec.Replicas = ptr.To[int32](2)
+			ready := []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}
+			running := runningPod(ns, "web-a", "web")
+			running.Status.Conditions = ready
+			pending := runningPod(ns, "web-b", "web")
+			pending.Status.Phase = corev1.PodPending
+			scheme := testFullScheme(t)
+			c := fakeClientBuilder(scheme, ongoingDeployments("p"), web, running, pending).
+				WithInterceptorFuncs(interceptor.Funcs{
+					SubResourceCreate: func(ctx context.Context, c client.Client, sub string, obj, _ client.Object, _ ...client.SubResourceCreateOption) error {
+						if sub != "eviction" {
+							return nil
+						}
+						if err := c.Delete(ctx, obj); err != nil || !tc.replaced {
+							return err
+						}
+						replacement := runningPod(ns, obj.GetName()+"-new", "web")
+						replacement.Status.Conditions = ready
+						return c.Create(ctx, replacement)
+					},
+				}).
+				Build()
+			r := reconcilerOn(c, scheme, usageFor(ns, "Deployment", "web"), true)
+			r.patcher = workload.New(c, true, workload.WithReadyPollInterval(time.Millisecond), workload.WithReadyTimeout(20*time.Millisecond))
+
+			reconcileOnce(t, r, "p")
+
+			evs := drainEvents(r.recorder.(*events.FakeRecorder))
+			if eventsWith(evs, "ResourcesUpdated") != 2 || !slices.Contains(evs, resized) || !slices.Contains(evs, evicted) {
+				t.Errorf("events = %v, want one ResourcesUpdated per action:\n%s\n%s", evs, resized, evicted)
+			}
+			const warning = "Warning ReconciliationRetryScheduled Recycle Pod recycle failed: "
+			warnings := 0
+			for _, e := range evs {
+				if strings.HasPrefix(e, warning) {
+					warnings++
+				}
+			}
+			if warnings != tc.wantWarnings || eventsWith(evs, "ReconciliationRetryScheduled") != tc.wantWarnings {
+				t.Errorf("events = %v, want %d starting with %q", evs, tc.wantWarnings, warning)
+			}
+		})
 	}
 }
 
