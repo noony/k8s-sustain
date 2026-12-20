@@ -377,7 +377,7 @@ function historyNotes(data: SimulationResult): string[] {
     notes.push("Coordinated with today's autoscaler at every instant: it has no history.")
   }
   if (data.effective.nodeFit === 'Largest') {
-    notes.push("Fitted to today's largest node at every instant: node capacity has no history.")
+    notes.push("Fitted to today's nodes at every instant: node capacity has no history.")
   }
   return notes
 }
@@ -750,7 +750,7 @@ onUnmounted(() => {
           data-test="node-fit"
           @change="setNodeFit(($event.target as HTMLInputElement).checked)"
         />
-        Fit requests to the largest node
+        Fit requests to the largest node the pod can land on
       </label>
       <label class="sim-check" :title="integerCPUNeed">
         <input

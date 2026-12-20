@@ -166,30 +166,33 @@ describe('PolicyDetailView', () => {
   it.each([
     ['Largest', 'yes'],
     ['Disabled', 'no'],
-  ])('says whether the policy fits requests to the largest node (%s)', async (nodeFit, want) => {
-    ;(api.api as any).mockImplementation((path: string) => {
-      if (path.startsWith('/api/policies/p/workloads'))
-        return Promise.resolve({ items: [], total: 0, pageSize: 50 })
-      if (path.startsWith('/api/policies/p'))
-        return Promise.resolve({
-          name: 'p',
-          conditions: [],
-          spec: { rightSizing: { nodeFit } },
-          effectivenessSeries: { cpu: [], memory: [] },
-        })
-      return Promise.resolve({})
-    })
-    const router = createRouter({
-      history: createMemoryHistory(),
-      routes: [{ path: '/:catchAll(.*)', component: { template: '<div/>' } }],
-    })
-    const w = mount(PolicyDetailView, {
-      props: { name: 'p' },
-      global: { plugins: [router], stubs: ['router-link', 'StatusBadge', 'TrendChart'] },
-    })
-    await flushPromises()
-    expect(w.find('[data-test="node-fit"]').text()).toBe(want)
-  })
+  ])(
+    'says whether the policy fits requests to the largest node the pod can land on (%s)',
+    async (nodeFit, want) => {
+      ;(api.api as any).mockImplementation((path: string) => {
+        if (path.startsWith('/api/policies/p/workloads'))
+          return Promise.resolve({ items: [], total: 0, pageSize: 50 })
+        if (path.startsWith('/api/policies/p'))
+          return Promise.resolve({
+            name: 'p',
+            conditions: [],
+            spec: { rightSizing: { nodeFit } },
+            effectivenessSeries: { cpu: [], memory: [] },
+          })
+        return Promise.resolve({})
+      })
+      const router = createRouter({
+        history: createMemoryHistory(),
+        routes: [{ path: '/:catchAll(.*)', component: { template: '<div/>' } }],
+      })
+      const w = mount(PolicyDetailView, {
+        props: { name: 'p' },
+        global: { plugins: [router], stubs: ['router-link', 'StatusBadge', 'TrendChart'] },
+      })
+      await flushPromises()
+      expect(w.find('[data-test="node-fit"]').text()).toBe(want)
+    },
+  )
 
   it.each([
     [true, 'yes'],

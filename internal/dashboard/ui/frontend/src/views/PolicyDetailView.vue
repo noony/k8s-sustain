@@ -326,7 +326,7 @@ function renderYaml(p: typeof policy.value): string {
           <span class="value">{{ excludeInit() ? 'yes' : 'no' }}</span>
         </div>
         <div class="rec-row">
-          <span class="label">Fit requests to the largest node</span>
+          <span class="label">Fit requests to the largest node the pod can land on</span>
           <span class="value" data-test="node-fit">{{ fitsLargestNode() ? 'yes' : 'no' }}</span>
         </div>
         <div class="rec-row">

@@ -27,7 +27,7 @@ const stageLabels: Record<string, string> = {
   headroom: 'With headroom',
   clamp: 'Min/max clamp',
   coordination: 'Autoscaler coordination',
-  nodeFit: 'Fit to the largest node',
+  nodeFit: 'Fit to the largest node the pod can land on',
   integerCPU: 'Rounded to integer CPU',
   retained: 'Kept for lack of data',
   ...Object.fromEntries(limitModeOrder.map((m) => [m, limitModes[m].stageLabel])),

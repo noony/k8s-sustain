@@ -56,17 +56,24 @@ describe('RecommendationTrace', () => {
     expect(got['OOM floor']).toBeUndefined()
   })
 
-  it('names the fit to the largest node and shows what it judged', () => {
+  it('names the fit to the largest node the pod can land on and shows what it judged', () => {
     const got = cells({
       cpu: {
         request: [
           { stage: 'clamp', value: '4500m' },
-          { stage: 'nodeFit', value: '4', facts: { capacity: '4', podRequest: '4500m' } },
+          {
+            stage: 'nodeFit',
+            value: '4',
+            facts: { capacity: '4', podRequest: '4500m', candidates: '3' },
+          },
         ],
       },
     })
 
-    expect(got['Fit to the largest node']).toEqual(['4000m · capacity: 4 · podRequest: 4500m', '–'])
+    expect(got['Fit to the largest node the pod can land on']).toEqual([
+      '4000m · candidates: 3 · capacity: 4 · podRequest: 4500m',
+      '–',
+    ])
   })
 
   it('names the rounding to integer CPU and shows what it rounded and what bounded it', () => {
@@ -157,7 +164,7 @@ describe('RecommendationTrace', () => {
   it("names the node fit of a DaemonSet's variant after the node size it is fitted to", () => {
     const trace: ContainerTrace = { cpu: { request: [{ stage: 'nodeFit', value: '2' }] } }
 
-    expect(Object.keys(cells(trace))).toEqual(['Fit to the largest node'])
+    expect(Object.keys(cells(trace))).toEqual(['Fit to the largest node the pod can land on'])
     const w = mount(RecommendationTrace, { props: { trace, nodeSize: '8c-32Gi' } })
     expect(w.find('tbody td').text()).toBe('Fit to the 8c-32Gi nodes')
   })

@@ -3,6 +3,7 @@ package capacity_test
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
@@ -51,6 +52,13 @@ func pod(name, nodeName, ownerKind, cpu, memory string) *corev1.Pod {
 	return p
 }
 
+// mirror is the running mirror pod of a static pod of nodeName.
+func mirror(name, nodeName, cpu, memory string) *corev1.Pod {
+	p := pod(name, nodeName, "Node", cpu, memory)
+	p.Annotations = map[string]string{corev1.MirrorPodAnnotationKey: "0123abcd"}
+	return p
+}
+
 // cluster is a client over objs that counts its Lists and fails them all
 // while failing is set.
 type cluster struct {
@@ -78,16 +86,7 @@ func clusterOf(t *testing.T, objs ...client.Object) *cluster {
 	return c
 }
 
-func largestOf(t *testing.T, objs ...client.Object) capacity.Largest {
-	t.Helper()
-	got, err := capacity.NewReader(clusterOf(t, objs...), nil).Largest(context.Background())
-	if err != nil {
-		t.Fatalf("Largest: %v", err)
-	}
-	return got
-}
-
-func wantCapacity(t *testing.T, got capacity.Largest, cpu, memory string) {
+func wantCapacity(t *testing.T, got capacity.Room, cpu, memory string) {
 	t.Helper()
 	for name, want := range resources(cpu, memory) {
 		if q, ok := got.Of(name); !ok || q.Cmp(want) != 0 {
@@ -96,102 +95,217 @@ func wantCapacity(t *testing.T, got capacity.Largest, cpu, memory string) {
 	}
 }
 
-// The capacity of a resource is the most any node offers once its DaemonSet
-// pods are served, each resource on its own: here the CPU of one node and the
-// memory of another. Pods of other owners, finished pods and pods not bound
-// yet take nothing.
-func TestLargest_IsEachResourcesBestNodeLessItsDaemonSetPods(t *testing.T) {
-	finished := pod("agent-done", "cpu-heavy", "DaemonSet", "4", "4Gi")
+var now = time.Date(2026, 10, 5, 12, 0, 0, 0, time.UTC)
+
+// pooled is a node of the node pool named pool in zone, Ready for readyFor at
+// now, carrying taints.
+func pooled(name, pool, zone, cpu, memory string, readyFor time.Duration, taints ...corev1.Taint) corev1.Node {
+	n := node(name, cpu, memory)
+	n.Labels = map[string]string{"pool": pool, "zone": zone}
+	n.Spec.Taints = taints
+	n.Status.Conditions[0].LastTransitionTime = metav1.NewTime(now.Add(-readyFor))
+	return *n
+}
+
+func taint(key string, effect corev1.TaintEffect) corev1.Taint {
+	return corev1.Taint{Key: key, Value: "true", Effect: effect}
+}
+
+func tolerating(keys ...string) []corev1.Toleration {
+	out := make([]corev1.Toleration, len(keys))
+	for i, key := range keys {
+		out[i] = corev1.Toleration{Key: key, Operator: corev1.TolerationOpExists}
+	}
+	return out
+}
+
+func in(key string, values ...string) corev1.NodeSelectorRequirement {
+	return corev1.NodeSelectorRequirement{Key: key, Operator: corev1.NodeSelectorOpIn, Values: values}
+}
+
+// anyOf is a required node affinity of terms, any one of which admits a node.
+func anyOf(terms ...corev1.NodeSelectorTerm) *corev1.NodeSelector {
+	return &corev1.NodeSelector{NodeSelectorTerms: terms}
+}
+
+// The nodes a pod can land on are those Ready for ten minutes and not
+// cordoned whose labels and name satisfy its node selector and required
+// affinity and whose NoSchedule and NoExecute taints it tolerates. Each
+// offers its allocatable less its DaemonSet and mirror pods, less 1%, and an
+// offer another equals or exceeds on both resources is left out.
+func TestCandidates_AreTheNodesAPodCanLandOn(t *testing.T) {
+	const hour = time.Hour
+	cordoned := pooled("cordoned", "general", "a", "64", "256Gi", hour)
+	cordoned.Spec.Unschedulable = true
+	notReady := pooled("not-ready", "general", "a", "64", "256Gi", hour)
+	notReady.Status.Conditions[0].Status = corev1.ConditionFalse
+	finished := pod("agent-done", "system", "DaemonSet", "4", "4Gi")
 	finished.Status.Phase = corev1.PodSucceeded
-	sidecars := pod("mesh", "memory-heavy", "DaemonSet", "250m", "1Gi")
+	nodes := []corev1.Node{
+		pooled("general", "general", "a", "8", "32Gi", hour),
+		pooled("settled", "general", "b", "2", "4Gi", 11*time.Minute),
+		pooled("young", "general", "c", "64", "256Gi", 9*time.Minute),
+		pooled("spot", "spot", "a", "4", "64Gi", hour, taint("spot", corev1.TaintEffectPreferNoSchedule)),
+		pooled("gpu", "gpu", "a", "16", "64Gi", hour, taint("gpu", corev1.TaintEffectNoSchedule)),
+		pooled("system", "system", "a", "8", "16Gi", hour, taint("control-plane", corev1.TaintEffectNoExecute)),
+		cordoned,
+		notReady,
+	}
+	pods := []corev1.Pod{
+		*mirror("etcd", "system", "2", "4Gi"),
+		*pod("agent", "system", "DaemonSet", "1", "1Gi"),
+		*finished,
+		*pod("web", "general", "ReplicaSet", "6", "16Gi"),
+		*pod("pending", "", "DaemonSet", "8", "16Gi"),
+	}
+	general, settled, young := "7920m/32440Mi", "1980m/4055Mi", "63360m/259522Mi"
+	spot, gpu, system := "3960m/64880Mi", "15840m/64880Mi", "4950m/11151Mi"
+
+	cases := []struct {
+		name  string
+		after time.Duration
+		pods  []capacity.Placement
+		nodes int
+		want  []string
+	}{
+		{name: "a pod asking nothing, kept off tainted nodes only", pods: []capacity.Placement{{}}, nodes: 3, want: []string{general, spot}},
+		{name: "no pod at all", nodes: 5, want: []string{gpu}},
+		{name: "a node selector", pods: []capacity.Placement{{NodeSelector: map[string]string{"pool": "spot"}}}, nodes: 1, want: []string{spot}},
+		{
+			name: "a required affinity of two terms, either of which will do",
+			pods: []capacity.Placement{{Required: anyOf(
+				corev1.NodeSelectorTerm{MatchExpressions: []corev1.NodeSelectorRequirement{in("pool", "spot")}},
+				corev1.NodeSelectorTerm{MatchExpressions: []corev1.NodeSelectorRequirement{in("zone", "b")}},
+			)}},
+			nodes: 2, want: []string{spot},
+		},
+		{
+			name: "a node selector and a required affinity, both of which must hold",
+			pods: []capacity.Placement{{
+				NodeSelector: map[string]string{"pool": "general"},
+				Required:     anyOf(corev1.NodeSelectorTerm{MatchExpressions: []corev1.NodeSelectorRequirement{in("zone", "b", "c")}}),
+			}},
+			nodes: 1, want: []string{settled},
+		},
+		{
+			name: "matchFields on the node's name",
+			pods: []capacity.Placement{{Required: anyOf(
+				corev1.NodeSelectorTerm{MatchFields: []corev1.NodeSelectorRequirement{in("metadata.name", "settled")}},
+			)}},
+			nodes: 1, want: []string{settled},
+		},
+		{name: "a NoSchedule taint not tolerated", pods: []capacity.Placement{{NodeSelector: map[string]string{"pool": "gpu"}}}},
+		{
+			name:  "a NoSchedule taint tolerated",
+			pods:  []capacity.Placement{{NodeSelector: map[string]string{"pool": "gpu"}, Tolerations: tolerating("gpu")}},
+			nodes: 1, want: []string{gpu},
+		},
+		{
+			name:  "a NoExecute taint tolerated, on a node holding a mirror pod and a DaemonSet pod",
+			pods:  []capacity.Placement{{NodeSelector: map[string]string{"pool": "system"}, Tolerations: tolerating("control-plane")}},
+			nodes: 1, want: []string{system},
+		},
+		{
+			name:  "every taint tolerated: the offers another exceeds are left out",
+			pods:  []capacity.Placement{{Tolerations: []corev1.Toleration{{Operator: corev1.TolerationOpExists}}}},
+			nodes: 5, want: []string{gpu},
+		},
+		{
+			name: "two pods: the nodes both can land on",
+			pods: []capacity.Placement{
+				{NodeSelector: map[string]string{"pool": "general"}},
+				{Required: anyOf(corev1.NodeSelectorTerm{MatchExpressions: []corev1.NodeSelectorRequirement{in("zone", "b", "c")}})},
+			},
+			nodes: 1, want: []string{settled},
+		},
+		{name: "a node Ready for 9 minutes", pods: []capacity.Placement{{NodeSelector: map[string]string{"zone": "c"}}}},
+		{
+			name: "the same node a minute later", after: time.Minute,
+			pods:  []capacity.Placement{{NodeSelector: map[string]string{"zone": "c"}}},
+			nodes: 1, want: []string{young},
+		},
+		{name: "a selector no node satisfies", pods: []capacity.Placement{{NodeSelector: map[string]string{"pool": "arm"}}}},
+		{
+			name: "an affinity the scheduler cannot parse",
+			pods: []capacity.Placement{{Required: anyOf(corev1.NodeSelectorTerm{
+				MatchExpressions: []corev1.NodeSelectorRequirement{{Key: "pool", Operator: "Near", Values: []string{"spot"}}},
+			})}},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := capacity.NodesOf(nodes, pods).Candidates(now.Add(tc.after), tc.pods...)
+
+			var offers []string
+			for _, o := range got.Offers {
+				offers = append(offers, o.CPU.String()+"/"+o.Memory.String())
+			}
+			if got.Nodes != tc.nodes || !slices.Equal(offers, tc.want) {
+				t.Errorf("candidates = %d nodes offering %v, want %d offering %v", got.Nodes, offers, tc.nodes, tc.want)
+			}
+		})
+	}
+}
+
+// What a pod is counted as holding on its node is what the scheduler counts:
+// its long-running containers and sidecars together, or an init container
+// beside the sidecars started before it when that is more, plus its overhead.
+// A node with nothing left of one resource holds no pod.
+func TestCandidates_CountAPodsRequestsAsTheSchedulerDoes(t *testing.T) {
+	sidecars := pod("mesh", "a", "DaemonSet", "250m", "1Gi")
 	sidecars.Spec.InitContainers = []corev1.Container{
 		{Name: "proxy", RestartPolicy: ptr.To(corev1.ContainerRestartPolicyAlways), Resources: corev1.ResourceRequirements{Requests: resources("250m", "1Gi")}},
 		{Name: "setup", Resources: corev1.ResourceRequirements{Requests: resources("100m", "3Gi")}},
 	}
 	sidecars.Spec.Overhead = resources("500m", "0")
+	nodes := []corev1.Node{*node("a", "8", "64Gi"), *node("full", "2", "4Gi")}
+	pods := []corev1.Pod{*sidecars, *mirror("apiserver", "full", "2", "1Gi")}
 
-	got := largestOf(t,
-		node("cpu-heavy", "16", "32Gi"),
-		node("memory-heavy", "8", "64Gi"),
-		pod("agent", "cpu-heavy", "DaemonSet", "1", "2Gi"),
-		pod("logs", "cpu-heavy", "DaemonSet", "500m", "1Gi"),
-		finished,
-		pod("web", "cpu-heavy", "ReplicaSet", "8", "16Gi"),
-		pod("pending", "", "DaemonSet", "8", "16Gi"),
-		sidecars,
-	)
+	got := capacity.NodesOf(nodes, pods).Candidates(now)
 
-	wantCapacity(t, got, "14500m", "60Gi")
-}
-
-// A cordoned node and a node that is not Ready hold no new pod, however large.
-func TestLargest_IgnoresCordonedAndNotReadyNodes(t *testing.T) {
-	cordoned := node("cordoned", "64", "256Gi")
-	cordoned.Spec.Unschedulable = true
-	notReady := node("not-ready", "64", "256Gi")
-	notReady.Status.Conditions[0].Status = corev1.ConditionFalse
-	unknown := node("unreported", "64", "256Gi")
-	unknown.Status.Conditions = nil
-
-	got := largestOf(t, node("small", "4", "16Gi"), cordoned, notReady, unknown)
-
-	wantCapacity(t, got, "4", "16Gi")
-}
-
-// With no node to schedule on, or none with room, no capacity is known: a
-// capacity of zero would fit every request down to its floor.
-func TestLargest_KnowsNoCapacityWithoutANodeWithRoom(t *testing.T) {
-	cordoned := node("cordoned", "4", "16Gi")
-	cordoned.Spec.Unschedulable = true
-
-	got := largestOf(t, cordoned, node("full", "2", "4Gi"), pod("agent", "full", "DaemonSet", "2", "1Gi"))
-
-	if q, ok := got.Of(corev1.ResourceCPU); ok {
-		t.Errorf("cpu = %s, want none known: the one schedulable node has none left", q.String())
+	if got.Nodes != 1 || len(got.Offers) != 1 {
+		t.Fatalf("candidates = %+v, want the one node with room", got)
 	}
-	if q, ok := got.Of(corev1.ResourceMemory); !ok || q.Cmp(resource.MustParse("3Gi")) != 0 {
-		t.Errorf("memory = %s (%v), want 3Gi", q.String(), ok)
-	}
+	wantCapacity(t, got.Offers[0].Room(), "6930m", "60825Mi")
 }
 
 // A read is served for a minute, then read again; a failed read is not kept,
 // so the next caller reads again and gets what the cluster now answers.
 func TestReader_ServesAReadForAMinuteAndKeepsNoFailure(t *testing.T) {
 	ctx := context.Background()
-	clk := clocktesting.NewFakePassiveClock(time.Date(2026, 10, 5, 12, 0, 0, 0, time.UTC))
+	clk := clocktesting.NewFakePassiveClock(now)
 	c := clusterOf(t, node("a", "4", "16Gi"))
 	r := capacity.NewReader(c, clk)
 	down := errors.New("apiserver unavailable")
+	largest := func(when string) capacity.Room {
+		t.Helper()
+		got, err := r.Candidates(ctx, clk.Now(), nil)
+		if err != nil {
+			t.Fatalf("Candidates %s: %v", when, err)
+		}
+		if len(got.Offers) != 1 {
+			t.Fatalf("Candidates %s = %+v, want one offer", when, got)
+		}
+		return got.Offers[0].Room()
+	}
 
 	c.failing = down
-	if _, err := r.Largest(ctx); !errors.Is(err, down) {
-		t.Fatalf("Largest = %v, want the read's failure", err)
+	if _, err := r.Candidates(ctx, clk.Now(), nil); !errors.Is(err, down) {
+		t.Fatalf("Candidates = %v, want the read's failure", err)
 	}
 	c.failing = nil
-	first, err := r.Largest(ctx)
-	if err != nil {
-		t.Fatalf("Largest after the failure: %v", err)
-	}
-	wantCapacity(t, first, "4", "16Gi")
+	wantCapacity(t, largest("after the failure"), "3960m", "16220Mi")
 	read := c.lists
 
 	if err := c.Create(ctx, node("b", "8", "32Gi")); err != nil {
 		t.Fatalf("create node: %v", err)
 	}
 	clk.SetTime(clk.Now().Add(59 * time.Second))
-	within, err := r.Largest(ctx)
-	if err != nil {
-		t.Fatalf("Largest within the minute: %v", err)
-	}
-	wantCapacity(t, within, "4", "16Gi")
+	wantCapacity(t, largest("within the minute"), "3960m", "16220Mi")
 	if c.lists != read {
 		t.Errorf("lists = %d, want the %d of the first read: it is served for a minute", c.lists, read)
 	}
 
 	clk.SetTime(clk.Now().Add(2 * time.Second))
-	after, err := r.Largest(ctx)
-	if err != nil {
-		t.Fatalf("Largest after the minute: %v", err)
-	}
-	wantCapacity(t, after, "8", "32Gi")
+	wantCapacity(t, largest("after the minute"), "7920m", "32440Mi")
 }

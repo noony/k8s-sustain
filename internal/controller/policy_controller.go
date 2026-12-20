@@ -54,7 +54,7 @@ type PolicyReconciler struct {
 	// Inputs fetches the recommendation inputs of a Policy's identities,
 	// live OOM kills included when it is decorated by recommender.WithLiveOOMs.
 	Inputs recommender.InputsFetcher
-	// Capacity reads what the largest node can hold, which a Policy's
+	// Capacity reads what the nodes a pod can land on hold, which a Policy's
 	// Recommendations are fitted to. Required: one capacity.Reader for the
 	// process, so every pass within its lifetime shares one read.
 	Capacity recommender.Capacity

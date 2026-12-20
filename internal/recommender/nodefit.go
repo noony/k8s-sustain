@@ -1,8 +1,15 @@
 package recommender
 
 import (
+	"cmp"
 	"context"
+	"encoding/json"
+	"fmt"
+	"math"
 	"math/big"
+	"slices"
+	"strconv"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -24,28 +31,42 @@ const (
 	// factFloor is recorded only when the floor held the container above its
 	// share of the capacity.
 	factFloor = "floor"
+	// factCandidates is how many nodes the pod can land on, the one it was
+	// fitted to among them: those of the member the capacity comes from, for
+	// an identity with several. A DaemonSet's variant, fitted to the nodes of
+	// its size, records none.
+	factCandidates = "candidates"
 )
 
-// daemonSetKind is never fitted to the largest node: a DaemonSet's pods must
-// fit every node the DaemonSet targets (docs/adr/0014). Its all-nodes
-// Recommendation stays unfitted, and each of its variants is fitted to the
-// nodes of its own size (docs/adr/0016).
+// daemonSetKind is never fitted to a node its pod can land on: a DaemonSet's
+// pods must fit every node the DaemonSet targets (docs/adr/0014). Its
+// all-nodes Recommendation stays unfitted, and each of its variants is fitted
+// to the nodes of its own size (docs/adr/0016).
 const daemonSetKind = "DaemonSet"
 
-// Capacity reads what a pod can request on the cluster's nodes now: the most
-// on any node, and the nodes by size. capacity.Reader reads both from the
-// cluster.
+// Capacity reads what a pod can request on the cluster's nodes now: what the
+// nodes a pod can land on offer, and the nodes by size. capacity.Reader reads
+// both from the cluster.
 type Capacity interface {
-	Largest(ctx context.Context) (capacity.Largest, error)
+	// Candidates is the nodes a pod of every one of pods can land on at at.
+	Candidates(ctx context.Context, at time.Time, pods []capacity.Placement) (capacity.Candidates, error)
 	Sizes(ctx context.Context) (capacity.Sizes, error)
 }
 
 // podFit is what the node fit judges a Request's containers against, as one
 // pod.
 type podFit struct {
-	// capacity is what the pod is fitted to: the largest node, or for a
-	// DaemonSet's variant the nodes of its size.
+	// members holds, for each member of the identity that has any, the nodes
+	// its pod can land on; one entry of every node for an identity without a
+	// member. The pod is fitted to the node of each on which it keeps the
+	// most (on). None for a DaemonSet's variant.
+	members []capacity.Candidates
+	// capacity is what the pod is fitted to: for a DaemonSet's variant the
+	// nodes of its size, otherwise what on settled, unset before.
 	capacity capacity.Room
+	// candidates is, per resource of capacity, how many nodes the member it
+	// comes from can land on. Unset for a DaemonSet's variant.
+	candidates map[corev1.ResourceName]int
 	// alone names the Request's classic init containers. Each runs before the
 	// pod's long-running containers, so it is fitted on its own.
 	alone map[string]struct{}
@@ -55,42 +76,91 @@ type podFit struct {
 	unsized []corev1.Container
 }
 
-// readCapacity starts reading the capacity ids are fitted to under spec, and
-// returns what waits for it: nil when the node fit is disabled, no identity is
-// fitted, or the read failed, which is logged once and leaves every identity
-// unfitted, as a failed autoscaler read leaves one uncoordinated.
-func readCapacity(ctx context.Context, nodes Capacity, spec sustainv1alpha1.RightSizingSpec, ids []*inventory.Identity) (wait func() capacity.Largest) {
-	fitted := false
-	for _, id := range ids {
-		fitted = fitted || fits(spec, id)
+// readCandidates starts reading, for each of ids spec fits, the nodes the pod
+// of each of its members can land on at at, and returns what waits for them
+// and answers them in ids' order: nil for an identity that is not fitted.
+// Members asking the same of a node share one answer. A failed read is logged
+// once and leaves every identity unfitted, as a failed autoscaler read leaves
+// one uncoordinated.
+func readCandidates(ctx context.Context, nodes Capacity, at time.Time, spec sustainv1alpha1.RightSizingSpec, ids []*inventory.Identity) (wait func() [][]capacity.Candidates) {
+	out := make([][]capacity.Candidates, len(ids))
+	if !slices.ContainsFunc(ids, func(id *inventory.Identity) bool { return fits(spec, id) }) {
+		return func() [][]capacity.Candidates { return out }
 	}
-	if !fitted {
-		return func() capacity.Largest { return nil }
-	}
-	done := make(chan capacity.Largest, 1)
+	done := make(chan struct{})
 	go func() {
-		largest, err := nodes.Largest(ctx)
-		if err != nil {
-			log.FromContext(ctx).Error(err, "reading the nodes' capacity failed; requests are not fitted to the largest node")
-			largest = nil
+		defer close(done)
+		asked := map[string]capacity.Candidates{}
+		for i, id := range ids {
+			if !fits(spec, id) {
+				continue
+			}
+			for _, pods := range placementsOf(id) {
+				key := placementKey(pods)
+				candidates, ok := asked[key]
+				if !ok {
+					var err error
+					if candidates, err = nodes.Candidates(ctx, at, pods); err != nil {
+						log.FromContext(ctx).Error(err, "reading the nodes' capacity failed; requests are not fitted to a node")
+						clear(out)
+						return
+					}
+					asked[key] = candidates
+				}
+				out[i] = append(out[i], candidates)
+			}
 		}
-		done <- largest
 	}()
-	return func() capacity.Largest { return <-done }
+	return func() [][]capacity.Candidates {
+		<-done
+		return out
+	}
+}
+
+// placementsOf is what to ask the nodes for id: once per member its
+// containers come from, with what that member's pod asks of a node. An
+// identity without a member, Departed or one the inventory has not seen, asks
+// once and nothing of a node, so every node counts.
+func placementsOf(id *inventory.Identity) [][]capacity.Placement {
+	members := id.Contributors()
+	if len(members) == 0 {
+		return [][]capacity.Placement{nil}
+	}
+	out := make([][]capacity.Placement, len(members))
+	for i, m := range members {
+		out[i] = []capacity.Placement{m.Placement}
+	}
+	return out
+}
+
+// placementKey tells sets of placements apart; one that cannot be written is
+// its own.
+func placementKey(pods []capacity.Placement) string {
+	key, err := json.Marshal(pods)
+	if err != nil {
+		return fmt.Sprintf("%p", pods)
+	}
+	return string(key)
 }
 
 func fits(spec sustainv1alpha1.RightSizingSpec, id *inventory.Identity) bool {
 	return spec.NodeFit != sustainv1alpha1.NodeFitDisabled && id.Key.OwnerKind != daemonSetKind
 }
 
-// podFitOf is how id's pod is fitted to largest under spec, nil when it is
-// not. An identity the inventory has not seen is one pod of long-running
-// containers.
-func podFitOf(spec sustainv1alpha1.RightSizingSpec, id *inventory.Identity, largest capacity.Largest, bounds limitrange.Bounds) *podFit {
-	if !fits(spec, id) {
+// podFitOf is how id's pod is fitted under spec to the nodes its members can
+// land on, nil when it is not: an identity spec does not fit, or one none of
+// whose members has a candidate node, for which no capacity is known. A
+// member without a candidate bounds nothing: a pool scaled to zero is not a
+// capacity of zero. An identity the inventory has not seen is one pod of
+// long-running containers.
+func podFitOf(spec sustainv1alpha1.RightSizingSpec, id *inventory.Identity, members []capacity.Candidates, bounds limitrange.Bounds) *podFit {
+	members = slices.DeleteFunc(slices.Clone(members), func(c capacity.Candidates) bool { return len(c.Offers) == 0 })
+	if len(members) == 0 {
 		return nil
 	}
-	return fitTo(spec, id, largest, bounds)
+	fit := fitOf(spec, id, bounds)
+	fit.members = members
+	return fit
 }
 
 // fitTo is how id's pod is fitted to room under spec, nil when no capacity is
@@ -99,7 +169,13 @@ func fitTo(spec sustainv1alpha1.RightSizingSpec, id *inventory.Identity, room ca
 	if len(room) == 0 {
 		return nil
 	}
-	fit := &podFit{capacity: room, alone: map[string]struct{}{}}
+	fit := fitOf(spec, id, bounds)
+	fit.capacity = room
+	return fit
+}
+
+func fitOf(spec sustainv1alpha1.RightSizingSpec, id *inventory.Identity, bounds limitrange.Bounds) *podFit {
+	fit := &podFit{alone: map[string]struct{}{}}
 	for _, c := range id.InitContainers {
 		switch {
 		case !sidecar(c):
@@ -111,13 +187,82 @@ func fitTo(spec sustainv1alpha1.RightSizingSpec, id *inventory.Identity, room ca
 	return fit
 }
 
+// on is fit with its capacity settled for pod, whose request sides ran
+// (docs/adr/0018). For each member it is the candidate node on which pod
+// keeps the most of what it wants: the highest min(1, free CPU / wanted CPU,
+// free memory / wanted memory), then the higher sum of the two ratios, then
+// the larger CPU. One node bounds both resources, so the bound is a node the
+// pod can run on, and a node that holds the pod as it is always wins: nothing
+// is trimmed then. The pod must fit each member, so with several the
+// capacity is, per resource, the tightest of their nodes. fit itself is left
+// as it is: a Request's fit serves every instant of a history.
+func (fit *podFit) on(pod []containerSizing) *podFit {
+	if fit == nil || len(fit.members) == 0 {
+		return fit
+	}
+	cpu, memory := fit.wanted(cpuResource, pod), fit.wanted(memoryResource, pod)
+	out := *fit
+	out.capacity, out.candidates = capacity.Room{}, map[corev1.ResourceName]int{}
+	for _, member := range fit.members {
+		best := slices.MaxFunc(member.Offers, func(a, b capacity.Offer) int {
+			aLeast, aSum := kept(a, cpu, memory)
+			bLeast, bSum := kept(b, cpu, memory)
+			return cmp.Or(cmp.Compare(aLeast, bLeast), cmp.Compare(aSum, bSum), a.CPU.Cmp(b.CPU))
+		})
+		for name, free := range best.Room() {
+			if tightest, ok := out.capacity[name]; !ok || free.Cmp(tightest) < 0 {
+				out.capacity[name], out.candidates[name] = free, member.Nodes
+			}
+		}
+	}
+	return &out
+}
+
+// kept is how much of a pod wanting cpu millicores and memory bytes o holds:
+// the lower of the two parts, at most all of it, and their sum. A resource
+// the pod wants none of is held without end.
+func kept(o capacity.Offer, cpu, memory int64) (least, sum float64) {
+	part := func(free, wanted int64) float64 {
+		if wanted <= 0 {
+			return math.Inf(1)
+		}
+		return float64(free) / float64(wanted)
+	}
+	c, m := part(cpuResource.units(o.CPU), cpu), part(memoryResource.units(o.Memory), memory)
+	return min(1, c, m), c + m
+}
+
+// wanted is what pod asks a node for of res, as fitNodes counts it: the
+// requests of the containers that run together, or of the init container
+// asking the most on its own when that is more.
+func (fit *podFit) wanted(res resourceKind, pod []containerSizing) int64 {
+	var together, alone int64
+	for i := range pod {
+		s := pod[i].resources[res]
+		_, runsAlone := fit.alone[pod[i].container.Name]
+		switch {
+		case runsAlone && s != nil:
+			alone = max(alone, res.units(s.request))
+		case runsAlone:
+		case s != nil:
+			together += res.units(s.request)
+		default:
+			together += res.declared(pod[i].container)
+		}
+	}
+	for _, c := range fit.unsized {
+		together += res.declared(c)
+	}
+	return max(together, alone)
+}
+
 func sidecar(c corev1.Container) bool {
 	return c.RestartPolicy != nil && *c.RestartPolicy == corev1.ContainerRestartPolicyAlways
 }
 
 // fitNodes is the pod-level stage of the request side of res: where
-// the requests of the containers that run together exceed what the largest
-// node can hold, those the Request sizes are lowered by one common factor
+// the requests of the containers that run together exceed what the node fit
+// settled on can hold, those the Request sizes are lowered by one common factor
 // until they fit. No request goes below its floor, so a container its floor
 // holds leaves the others to give up more, and when the floors alone exceed
 // the capacity every request stays at its floor.
@@ -125,7 +270,7 @@ func fitNodes(res resourceKind, fit *podFit, pod []containerSizing) {
 	if fit == nil {
 		return
 	}
-	largest, ok := fit.capacity.Of(corev1.ResourceName(res))
+	bound, ok := fit.capacity.Of(corev1.ResourceName(res))
 	if !ok {
 		return
 	}
@@ -136,7 +281,7 @@ func fitNodes(res resourceKind, fit *podFit, pod []containerSizing) {
 		_, alone := fit.alone[pod[i].container.Name]
 		switch {
 		case alone && s != nil:
-			fitTogether(res, largest, 0, []*sizing{s})
+			fit.together(res, bound, 0, []*sizing{s})
 		case alone:
 		case s != nil:
 			together = append(together, s)
@@ -147,21 +292,21 @@ func fitNodes(res resourceKind, fit *podFit, pod []containerSizing) {
 	for _, c := range fit.unsized {
 		declared += res.declared(c)
 	}
-	fitTogether(res, largest, declared, together)
+	fit.together(res, bound, declared, together)
 }
 
 // room is the most the request of res of pod[i] can be for the containers it
-// runs with to fit the largest node, as fitNodes counts them: negative when
+// runs with to fit the node fit settled on, as fitNodes counts them: negative when
 // the others alone exceed it. False when the pod is not fitted.
 func (fit *podFit) room(res resourceKind, pod []containerSizing, i int) (int64, bool) {
 	if fit == nil {
 		return 0, false
 	}
-	largest, ok := fit.capacity.Of(corev1.ResourceName(res))
+	bound, ok := fit.capacity.Of(corev1.ResourceName(res))
 	if !ok {
 		return 0, false
 	}
-	room := res.units(largest)
+	room := res.units(bound)
 	if _, alone := fit.alone[pod[i].container.Name]; alone {
 		return room, true
 	}
@@ -181,14 +326,14 @@ func (fit *podFit) room(res resourceKind, pod []containerSizing, i int) (int64, 
 	return room, true
 }
 
-// fitTogether fits sized, which run together beside containers declaring
-// declared units of res between them, to largest.
-func fitTogether(res resourceKind, largest resource.Quantity, declared int64, sized []*sizing) {
+// together fits sized, which run together beside containers declaring
+// declared units of res between them, to bound.
+func (fit *podFit) together(res resourceKind, bound resource.Quantity, declared int64, sized []*sizing) {
 	podRequest := declared
 	for _, s := range sized {
 		podRequest += res.units(s.request)
 	}
-	budget := res.units(largest)
+	budget := res.units(bound)
 	if podRequest <= budget {
 		return
 	}
@@ -222,9 +367,12 @@ func fitTogether(res resourceKind, largest resource.Quantity, declared int64, si
 			continue
 		}
 		st := quantityStage(stageNodeFit, fitted)
-		st.Facts = map[string]string{factCapacity: largest.String(), factPodRequest: before.String()}
+		st.Facts = map[string]string{factCapacity: bound.String(), factPodRequest: before.String()}
 		if held[i] {
 			st.Facts[factFloor] = s.floor.String()
+		}
+		if n, ok := fit.candidates[corev1.ResourceName(res)]; ok {
+			st.Facts[factCandidates] = strconv.Itoa(n)
 		}
 		s.request, s.winner = fitted, -1
 		s.stages = append(s.stages, st)

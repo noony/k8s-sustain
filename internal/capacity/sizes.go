@@ -125,9 +125,7 @@ type sizedNode struct {
 	// size is present, but it is no capacity a pod is fitted to.
 	schedulable bool
 	allocatable corev1.ResourceList
-	// reserved is what the node's DaemonSet pods request, by the DaemonSet
-	// controlling them.
-	reserved map[types.UID]corev1.ResourceList
+	reserved    reservation
 }
 
 // Present lists, sorted, the sizes the cluster has a node of, whatever the
@@ -151,21 +149,18 @@ func (s Sizes) Of(name string) (string, bool) {
 // Capacity is, per resource, the most a pod of the DaemonSets own can request
 // on every node of size: over its nodes that are Ready and not cordoned, the
 // lowest allocatable less the requests of the pods the other DaemonSets run
-// there. Each resource is taken on its own, as Largest takes it. A resource
-// it lacks has no capacity known, as when no node of size is schedulable.
+// there and of the node's mirror pods, less the margin. Each resource is
+// taken on its own: the pod must fit every node of the size, so the bound
+// may be no one node. However long a node has been Ready, it counts: a
+// DaemonSet's pod is already on it. A resource it lacks has no capacity
+// known, as when no node of size is schedulable.
 func (s Sizes) Capacity(size string, own ...types.UID) Room {
 	out := Room{}
 	for _, n := range s.bySize[size] {
 		if !n.schedulable {
 			continue
 		}
-		var others corev1.ResourceList
-		for owner, requests := range n.reserved {
-			if !slices.Contains(own, owner) {
-				others = sum(others, requests)
-			}
-		}
-		for name, free := range freeOf(n.allocatable, others) {
+		for name, free := range freeOf(n.allocatable, n.reserved.except(own...)) {
 			if lowest, ok := out[name]; !ok || free.Cmp(lowest) < 0 {
 				out[name] = free
 			}
@@ -180,7 +175,7 @@ func SizesOf(nodes []corev1.Node, pods []corev1.Pod) Sizes {
 	return sizesOf(nodes, reservedOn(pods))
 }
 
-func sizesOf(nodes []corev1.Node, reserved map[string]map[types.UID]corev1.ResourceList) Sizes {
+func sizesOf(nodes []corev1.Node, reserved map[string]reservation) Sizes {
 	out := Sizes{byNode: map[string]string{}, bySize: map[string][]sizedNode{}}
 	for i := range nodes {
 		n := &nodes[i]

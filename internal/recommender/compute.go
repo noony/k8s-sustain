@@ -227,8 +227,9 @@ func sizeContainers(req Request) []containerSizing {
 			}
 		}
 	}
+	fit := req.fit.on(out)
 	for _, res := range resourceKinds {
-		fitNodes(res, req.fit, out)
+		fitNodes(res, fit, out)
 	}
 	each := func(stage func(*sizing, resourceKind)) {
 		for i := range out {
@@ -240,7 +241,7 @@ func sizeContainers(req Request) []containerSizing {
 		}
 	}
 	each((*sizing).boundRequest)
-	keepIntegerCPU(req, out)
+	keepIntegerCPU(req, fit, out)
 	each((*sizing).limitSide)
 	return out
 }

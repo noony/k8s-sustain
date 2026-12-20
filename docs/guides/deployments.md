@@ -74,7 +74,7 @@ spec:
         limits:   { keepLimitRequestRatio: true }
 ```
 
-- `keepIntegerCPU` rounds the CPU request of each container declaring integer CPU up to the next integer CPU: `1870m` becomes `2`, `2100m` becomes `3`, and nothing goes below `1`. It rounds down instead of passing `maxAllowed`, the largest node or a LimitRange's `max`.
+- `keepIntegerCPU` rounds the CPU request of each container declaring integer CPU up to the next integer CPU: `1870m` becomes `2`, `2100m` becomes `3`, and nothing goes below `1`. It rounds down instead of passing `maxAllowed`, the node the pod is fitted to or a LimitRange's `max`.
 - `keepLimitRequestRatio` on both resources keeps every limit equal to its request for a container declared with a ratio of 1, so the pod stays Guaranteed, and leaves the other containers their own ratio. `equalsToRequest` does the same for every container the Policy manages. The Policy is rejected with any other CPU limit strategy.
 - A container with a fractional CPU request, or a request below its limit, is sized as usual: it runs in the shared pool either way.
 

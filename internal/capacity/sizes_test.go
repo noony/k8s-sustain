@@ -117,16 +117,19 @@ func TestCompareSizes_OrdersByCoresThenMemory(t *testing.T) {
 }
 
 // A size's capacity for a DaemonSet is what its tightest schedulable node has
-// left once the other DaemonSets' pods there are served, each resource on its
-// own: the DaemonSet's own pods take nothing from it, and a cordoned node of
-// the size is not counted.
+// left once the other DaemonSets' pods and the mirror pods there are served,
+// less 1%, each resource on its own: the DaemonSet's own pods take nothing
+// from it, and a cordoned node of the size is not counted. A node that only
+// just became Ready counts: the DaemonSet's pod is already on it.
 func TestSizes_CapacityIsTheTightestNodeLessTheOtherDaemonSets(t *testing.T) {
 	cordoned := machine("small-cordoned", "8", "32Gi", "1", "1Gi")
 	cordoned.Spec.Unschedulable = true
+	young := machine("small-b", "8", "32Gi", "7500m", "28Gi")
+	young.Status.Conditions[0].LastTransitionTime = metav1.NewTime(now)
 
 	got := sizesOf(t,
 		machine("small-a", "8", "32Gi", "7", "30Gi"),
-		machine("small-b", "8", "32Gi", "7500m", "28Gi"),
+		young,
 		cordoned,
 		machine("large", "64", "256Gi", "63", "250Gi"),
 		daemon("agent-a", "small-a", "agent", "2", "4Gi"),
@@ -134,14 +137,15 @@ func TestSizes_CapacityIsTheTightestNodeLessTheOtherDaemonSets(t *testing.T) {
 		daemon("logs-a", "small-a", "logs", "1", "1Gi"),
 		daemon("logs-b", "small-b", "logs", "1", "1Gi"),
 		daemon("mesh-a", "small-a", "mesh", "500m", "512Mi"),
+		mirror("etcd", "small-b", "500m", "1Gi"),
 		daemon("agent-l", "large", "agent", "2", "4Gi"),
 	)
 
-	wantCapacity(t, got.Capacity("8c-32Gi", "agent"), "5500m", "27Gi")
-	wantCapacity(t, got.Capacity("8c-32Gi", "logs"), "4500m", "24Gi")
-	wantCapacity(t, got.Capacity("8c-32Gi", "agent", "logs"), "6500m", "28Gi")
-	wantCapacity(t, got.Capacity("8c-32Gi"), "3500m", "23Gi")
-	wantCapacity(t, got.Capacity("64c-256Gi", "agent"), "63", "250Gi")
+	wantCapacity(t, got.Capacity("8c-32Gi", "agent"), "5445m", "26357Mi")
+	wantCapacity(t, got.Capacity("8c-32Gi", "logs"), "4455m", "23316Mi")
+	wantCapacity(t, got.Capacity("8c-32Gi", "agent", "logs"), "6435m", "27371Mi")
+	wantCapacity(t, got.Capacity("8c-32Gi"), "3465m", "22302Mi")
+	wantCapacity(t, got.Capacity("64c-256Gi", "agent"), "62370m", "253440Mi")
 }
 
 // A size with no schedulable node, or one no node has, has no capacity known,
