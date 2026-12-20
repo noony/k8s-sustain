@@ -82,6 +82,17 @@ rules:
   - apiGroups: [""]
     resources: [limitranges]
     verbs: [get, list, watch]
+  # Storage (read-only): a pod can only land on a node its volumes can be used
+  # from, so the node fit reads which volume each claim is bound to, each
+  # volume's node affinity and each StorageClass's allowed topologies. Only
+  # the controller reads them: the webhook, which shares this ClusterRole,
+  # reads none.
+  - apiGroups: [""]
+    resources: [persistentvolumeclaims, persistentvolumes]
+    verbs: [get, list, watch]
+  - apiGroups: [storage.k8s.io]
+    resources: [storageclasses]
+    verbs: [get, list, watch]
   # HPA detection (read-only; listed per namespace for autoscaler coordination)
   - apiGroups: [autoscaling]
     resources: [horizontalpodautoscalers]
@@ -155,6 +166,14 @@ rules:
   # keeps a Recommendation.
   - apiGroups: [""]
     resources: [limitranges]
+    verbs: [get, list, watch]
+  # A Simulation counts only the nodes its pod's volumes can be used from, as
+  # the controller does.
+  - apiGroups: [""]
+    resources: [persistentvolumeclaims, persistentvolumes]
+    verbs: [get, list, watch]
+  - apiGroups: [storage.k8s.io]
+    resources: [storageclasses]
     verbs: [get, list, watch]
   - apiGroups: [""]
     resources: [events]

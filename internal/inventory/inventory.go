@@ -324,7 +324,7 @@ func (b *builder) addWorkloads(ctx context.Context, kind string) error {
 			Policy:         d.PolicyName(),
 			Containers:     tmpl.Spec.Containers,
 			InitContainers: tmpl.Spec.InitContainers,
-			Placements:     []capacity.Placement{capacity.PlacementOf(&tmpl.Spec)},
+			Placements:     []capacity.Placement{capacity.PlacementOf(obj.GetNamespace(), &tmpl.Spec)},
 		})
 		return nil
 	})
@@ -358,7 +358,7 @@ func (b *builder) addBarePods(ctx context.Context) error {
 			Policy:         d.PolicyName(),
 			Containers:     pod.Spec.Containers,
 			InitContainers: pod.Spec.InitContainers,
-			Placements:     []capacity.Placement{capacity.PlacementOf(&pod.Spec)},
+			Placements:     []capacity.Placement{capacity.PlacementOfPod(pod)},
 			PlacedByPods:   true,
 		})
 	}

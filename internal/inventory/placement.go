@@ -87,7 +87,7 @@ func (b *builder) place(ctx context.Context) error {
 			owner = b.controllers[ref.UID]
 		}
 		if _, ok := placed[owner]; ok {
-			placed[owner] = append(placed[owner], capacity.PlacementOf(&pod.Spec))
+			placed[owner] = append(placed[owner], capacity.PlacementOfPod(pod))
 		}
 	}
 
@@ -103,7 +103,7 @@ func (b *builder) place(ctx context.Context) error {
 				return err
 			}
 			if referred != nil {
-				m.Placements = []capacity.Placement{capacity.PlacementOf(&referred.Spec)}
+				m.Placements = []capacity.Placement{capacity.PlacementOf(m.Object.GetNamespace(), &referred.Spec)}
 			}
 		}
 	}

@@ -11,7 +11,7 @@ The project is pre-1.0 and under active development. The earliest tags predate s
 The chart creates two ServiceAccounts, each bound to a ClusterRole (`charts/k8s-sustain/templates/rbac.yaml`):
 
 - **`<fullname>`**, shared by the controller and the webhook.
-- **`<fullname>-dashboard`**, for the dashboard (only when `dashboard.enabled`), with a strictly narrower role: `get`/`list`/`watch` only, no pod patch, resize or eviction, and no writes to any k8s-sustain resource. It reads `nodes` and `limitranges` as the controller does, so a Simulation is fitted to the largest node its pod can land on, assembled per node size for a DaemonSet, and kept within its namespace's LimitRanges as a Recommendation is.
+- **`<fullname>-dashboard`**, for the dashboard (only when `dashboard.enabled`), with a strictly narrower role: `get`/`list`/`watch` only, no pod patch, resize or eviction, and no writes to any k8s-sustain resource. It reads `nodes`, `persistentvolumeclaims`, `persistentvolumes`, `storageclasses` and `limitranges` as the controller does, so a Simulation is fitted to the largest node its pod can land on, assembled per node size for a DaemonSet, and kept within its namespace's LimitRanges as a Recommendation is.
 
 The controller/webhook ClusterRole grants:
 
@@ -27,6 +27,7 @@ The controller/webhook ClusterRole grants:
 | Deployments, StatefulSets, DaemonSets, ReplicaSets, Jobs, CronJobs, Argo Rollouts, Namespaces | get, list, watch | discovery and owner resolution — workload specs are never written |
 | HPAs, KEDA `ScaledObject`s | get, list, watch | [autoscaler coordination](concepts/autoscaler-coordination.md) |
 | `nodes` | get, list, watch | what each node a pod can land on has left (its allocatable, with its labels, taints and `Ready` condition to tell which pods it admits), which requests are [fitted](concepts/recommendation-pipeline.md#node-fit) to, and each node's size, which a DaemonSet's [variants](concepts/recommendation-pipeline.md#variants) are computed and fitted per and which decides the variant each of its pods gets; the webhook caches of each node only its name and its CPU and memory capacity — nodes are never written |
+| `persistentvolumeclaims`, `persistentvolumes`, `storageclasses` | get, list, watch | which nodes a pod's volumes can be used from, so a request is [fitted](concepts/recommendation-pipeline.md#node-fit) only to a node the pod can land on: the volume each claim is bound to and its class, each volume's node affinity, each class's allowed topologies. The controller keeps nothing else of them in memory, the webhook reads none, and none is ever written |
 | `limitranges` | get, list, watch | what a namespace's LimitRanges ask of its containers, which a Recommendation is [kept within](concepts/recommendation-pipeline.md#limitranges) — LimitRanges are never written |
 | `leases` | full | leader election |
 | `events` (core and `events.k8s.io`) | create, patch | reconcile and resize events |

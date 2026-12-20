@@ -91,7 +91,17 @@ A request larger than any node its pod can land on leaves every new pod of the i
 
 - it is `Ready`, and has been for 10 minutes, and it is not cordoned;
 - its labels satisfy the pod's `nodeSelector` and its `requiredDuringSchedulingIgnoredDuringExecution` node affinity, `matchExpressions` and `matchFields` alike, where one matching term is enough, as for the scheduler;
-- the pod tolerates every `NoSchedule` and `NoExecute` taint the node carries. A `PreferNoSchedule` taint keeps no pod away and is ignored.
+- the pod tolerates every `NoSchedule` and `NoExecute` taint the node carries. A `PreferNoSchedule` taint keeps no pod away and is ignored;
+- it has left what the pod requests of every resource besides CPU and memory: an extended resource such as a GPU, huge pages, ephemeral storage. The pod's request is summed as the scheduler sums it (a container that declares only a limit requests its limit), and the node has left its `allocatable` less what its DaemonSet pods and static pods request, with no margin: these are counted in whole units, and 1% off one GPU would leave none. The Policy still sizes CPU and memory only;
+- the pod's volumes can be used from it (see below).
+
+**Volumes.** A pod bound to a zonal disk or to a local volume can only land where that volume is. For each PersistentVolumeClaim the pod mounts:
+
+- a claim bound to a PersistentVolume asks the node to satisfy that volume's node affinity (`spec.nodeAffinity.required`), as the scheduler matches it. A volume pinned to one node leaves that node as the only candidate;
+- a claim not bound yet asks the node to be in one of its StorageClass's `allowedTopologies`, when the class has some; otherwise it asks nothing;
+- a claim that is gone, one bound to a volume that is gone, an unbound one whose class is gone, and a volume without node affinity ask nothing. So does a read of the claims, the volumes or the classes that fails: what it would have asked is not asked, and it never leaves a pod without a candidate.
+
+Volumes belong to a pod, not to a workload: each replica of a StatefulSet has its own, possibly in different zones, and each counts with its own pod. A StatefulSet whose replicas are in two zones is therefore fitted to the zone with the smaller nodes. A workload without a pod is held only to the claims its pod template names (`persistentVolumeClaim.claimName`): the claims a StatefulSet creates from its `volumeClaimTemplates`, and those of generic ephemeral volumes, are known only once a pod mounts them, and are never guessed from their names.
 
 **Where these are read.** From the workload's pods when it has any, from its pod template otherwise, never from both. A pod's spec is the template as admission left it: it also carries the node selector the `PodNodeSelector` admission plugin adds from the namespace, and whatever a mutating webhook adds (a node pool, a zone, a toleration), none of which the template shows. Every pod of the workload counts, whatever its phase (`Pending`, `Running`, `Succeeded`, `Failed`), unless it is terminating; a CronJob's pods are those of its Jobs. A pod belongs to the workload its owner references lead to, not to one whose selector merely matches its labels. The node a pod runs on is never read: where a pod runs is not what it asks for.
 
@@ -125,7 +135,7 @@ The controller and the dashboard each read the cluster's Nodes and Pods at most 
 
 A request the fit lowered was set by no signal: the `determined` fact of an `oomFloor` stage is `false` then, as after a clamp.
 
-**What the fit does not model.** Pod affinity and anti-affinity, topology spread constraints, the node affinity of a volume, host ports, extended resources (GPUs, for instance) and the overhead of a runtime class. A pod held to a node by one of these can still get a request that node cannot hold.
+**What the fit does not model.** Pod affinity and anti-affinity, topology spread constraints, host ports, the overhead of a runtime class, the number of volumes a node can attach, and the zone labels of a PersistentVolume that carries no node affinity. A pod held to a node by one of these can still get a request that node cannot hold: every rule left out adds candidates, so the bound is looser than the truth, never tighter.
 
 A DaemonSet's pods must fit every node the DaemonSet targets rather than the largest one, so a DaemonSet's value over all nodes is left as computed; each of its [variants](#variants) is fitted to the nodes of its own size instead.
 

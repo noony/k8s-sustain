@@ -12,6 +12,7 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	storagev1 "k8s.io/api/storage/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/runtime"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -109,11 +110,28 @@ func sizedOnly(obj any) (any, error) {
 
 // ManagerCache is how the controller's manager caches what it reads. Nodes are
 // kept without status.images, the list of every image a node has pulled: it
-// is most of a Node's size and nothing reads it.
+// is most of a Node's size and nothing reads it. PersistentVolumeClaims,
+// PersistentVolumes and StorageClasses are read only for the nodes they tie a
+// pod to (docs/adr/0019), and kept reduced to that.
 func ManagerCache() cache.Options {
 	return cache.Options{ByObject: map[client.Object]cache.ByObject{
-		&corev1.Node{}: {Transform: withoutImages},
+		&corev1.Node{}:                  {Transform: withoutImages},
+		&corev1.PersistentVolumeClaim{}: {Transform: storageOnly},
+		&corev1.PersistentVolume{}:      {Transform: storageOnly},
+		&storagev1.StorageClass{}:       {Transform: storageOnly},
 	}}
+}
+
+func storageOnly(obj any) (any, error) {
+	switch o := obj.(type) {
+	case *corev1.PersistentVolumeClaim:
+		return capacity.ClaimBindingOnly(o), nil
+	case *corev1.PersistentVolume:
+		return capacity.VolumeAffinityOnly(o), nil
+	case *storagev1.StorageClass:
+		return capacity.ClassTopologiesOnly(o), nil
+	}
+	return obj, nil
 }
 
 func withoutImages(obj any) (any, error) {

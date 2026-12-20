@@ -549,6 +549,78 @@ func TestNodeFit_SeveralPlacementsFitTheTightestOfTheirNodes(t *testing.T) {
 	}
 }
 
+// A pod is fitted only to nodes its volumes can be used from. Each replica of
+// a StatefulSet mounts volumes of its own, so one whose replicas are in zones
+// of different node sizes is fitted to the zone with the smaller nodes. A
+// member without a pod is held to the claims its template names, and a
+// StatefulSet without a pod, whose claims are not known, to none.
+func TestNodeFit_CountsOnlyTheNodesThePodsVolumesCanBeUsedFrom(t *testing.T) {
+	volumeIn := func(name, pool string) corev1.PersistentVolume {
+		pv := corev1.PersistentVolume{ObjectMeta: metav1.ObjectMeta{Name: name}}
+		pv.Spec.NodeAffinity = &corev1.VolumeNodeAffinity{Required: selecting(pool).Required}
+		return pv
+	}
+	bound := func(name, volume string) corev1.PersistentVolumeClaim {
+		c := corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Namespace: fitKey.Namespace, Name: name}}
+		c.Spec.VolumeName = volume
+		return c
+	}
+	nodes := recommendertest.StaticCapacity{
+		Nodes: []corev1.Node{pool("medium", "4", "64Gi"), pool("large", "16", "64Gi")},
+		Storage: capacity.Storage{
+			Claims:  []corev1.PersistentVolumeClaim{bound("data-db-0", "pv-large"), bound("data-db-1", "pv-medium"), bound("shared", "pv-medium")},
+			Volumes: []corev1.PersistentVolume{volumeIn("pv-large", "large"), volumeIn("pv-medium", "medium")},
+		},
+	}
+	mounting := func(claim string) capacity.Placement {
+		return capacity.Placement{Namespace: fitKey.Namespace, Claims: []string{claim}}
+	}
+	member := func(fromPods bool, placements ...capacity.Placement) []inventory.Member {
+		return []inventory.Member{{
+			Object:     &appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{Name: "db"}},
+			Placements: placements, PlacedByPods: fromPods,
+		}}
+	}
+	cases := []struct {
+		name    string
+		members []inventory.Member
+		want    map[string]string
+	}{
+		{
+			"replicas whose volumes are in zones of different node sizes",
+			member(true, mounting("data-db-0"), mounting("data-db-1")),
+			map[string]string{"capacity": "3960m", "candidates": "1", "placement": "pods"},
+		},
+		{"one replica, its volume in the zone of the large nodes", member(true, mounting("data-db-0")), nil},
+		{
+			"no pod, and a template naming a claim",
+			member(false, mounting("shared")),
+			map[string]string{"capacity": "3960m", "candidates": "1", "placement": "template"},
+		},
+		{"no pod, and a template naming no claim", member(false, capacity.Placement{}), nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			id := &inventory.Identity{Key: fitKey, Members: tc.members, Containers: named("app")}
+
+			res := computeOn(t, nodes, headroom(50), id, recommender.WithCPUUsage(promclient.ContainerValues{"app": 3}))
+
+			if tc.want == nil {
+				wantQuantity(t, "cpu request", res.Recs["app"].CPURequest, "4500m")
+				wantNoFit(t, res)
+				return
+			}
+			wantQuantity(t, "cpu request", res.Recs["app"].CPURequest, "3960m")
+			stages := res.Traces["app"].CPU.Request
+			last := stages[len(stages)-1]
+			tc.want["podRequest"] = "4500m"
+			if last.Stage != "nodeFit" || !maps.Equal(last.Facts, tc.want) {
+				t.Errorf("cpu last stage = %+v, want the node fit with %v", last, tc.want)
+			}
+		})
+	}
+}
+
 // A history is fitted to today's capacity at every instant: capacity has no
 // history, and the last instant computes what Compute does.
 func TestNodeFit_AHistoryIsFittedToTodaysCapacity(t *testing.T) {

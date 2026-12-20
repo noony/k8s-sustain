@@ -1,7 +1,8 @@
 // Package capacity reads how much a pod can request on the cluster's nodes,
 // and which of them a pod can land on.
-// It only reads Nodes and Pods: k8s-sustain never creates, cordons or drains a
-// node.
+// It only reads: Nodes and Pods, and the PersistentVolumeClaims,
+// PersistentVolumes and StorageClasses that tie a pod to some nodes.
+// k8s-sustain never creates, cordons or drains a node.
 package capacity
 
 import (
@@ -9,6 +10,7 @@ import (
 	"fmt"
 	"math/big"
 	"slices"
+	"sync"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -61,7 +63,8 @@ const (
 	// ttl is how long a read is served: node capacity moves with node
 	// rotations and DaemonSet rollouts, not within a pass.
 	ttl = time.Minute
-	// readDeadline bounds one read, which Lists every Node and every Pod.
+	// readDeadline bounds one read, which Lists every Node and every Pod,
+	// and the cluster's storage alongside.
 	readDeadline = 30 * time.Second
 	// ReadyFor is how long a node must have been Ready before a pod is fitted
 	// to it: a node that lives a few minutes would raise Recommendations that
@@ -75,8 +78,8 @@ const (
 	mebibyte = 1 << 20
 )
 
-// Reader reads the cluster's nodes and the DaemonSet and mirror pods on them,
-// and serves what it read for a minute. A process keeps one, so every pass
+// Reader reads the cluster's nodes, the DaemonSet and mirror pods on them
+// and its storage, and serves what it read for a minute. A process keeps one, so every pass
 // and every Simulation within the minute share one read, and concurrent
 // callers one fetch. A failed read is not kept: the next caller reads again.
 type Reader struct {
@@ -118,6 +121,20 @@ func (r *Reader) Sizes(ctx context.Context) (Sizes, error) {
 }
 
 func read(ctx context.Context, r client.Reader) (snapshot, error) {
+	// Alongside the Nodes and the Pods and on a deadline of its own, so the
+	// storage neither waits for them nor holds the read: through an informer,
+	// a list that cannot sync, one the ClusterRole does not grant say, fails
+	// only when its deadline expires. A read that fails before it needs the
+	// storage gives it up and waits for it, leaving nothing running behind.
+	storageCtx, cancel := context.WithTimeout(ctx, storageDeadline)
+	stored := make(chan Storage, 1)
+	go func() { stored <- readStorage(storageCtx, r) }()
+	storage := sync.OnceValue(func() Storage { return <-stored })
+	defer func() {
+		cancel()
+		storage()
+	}()
+
 	var nodes corev1.NodeList
 	if err := r.List(ctx, &nodes); err != nil {
 		return snapshot{}, fmt.Errorf("listing nodes: %w", err)
@@ -127,7 +144,10 @@ func read(ctx context.Context, r client.Reader) (snapshot, error) {
 		return snapshot{}, fmt.Errorf("listing pods: %w", err)
 	}
 	reserved := reservedOn(pods.Items)
-	return snapshot{nodes: nodesOf(nodes.Items, reserved), sizes: sizesOf(nodes.Items, reserved)}, nil
+	return snapshot{
+		nodes: nodesOf(nodes.Items, reserved, storageOf(storage())),
+		sizes: sizesOf(nodes.Items, reserved),
+	}, nil
 }
 
 // reservation is what a node holds for pods that run nowhere else.
@@ -241,23 +261,41 @@ func live(p *corev1.Pod) bool {
 	return p.Status.Phase != corev1.PodSucceeded && p.Status.Phase != corev1.PodFailed
 }
 
-// podRequests is what the scheduler counts p as requesting: its long-running
-// containers together, sidecars included, or the most an init container needs
-// while it runs beside the sidecars started before it, whichever is higher,
-// plus the pod's overhead.
+// podRequests is what the scheduler counts p as requesting.
 func podRequests(p *corev1.Pod) corev1.ResourceList {
+	return specRequests(&p.Spec)
+}
+
+// specRequests is what the scheduler counts a pod of spec as requesting: its
+// long-running containers together, sidecars included, or the most an init
+// container needs while it runs beside the sidecars started before it,
+// whichever is higher, plus the pod's overhead.
+func specRequests(spec *corev1.PodSpec) corev1.ResourceList {
 	var running, sidecars, peak corev1.ResourceList
-	for _, c := range p.Spec.Containers {
-		running = sum(running, c.Resources.Requests)
+	for _, c := range spec.Containers {
+		running = sum(running, requested(c))
 	}
-	for _, c := range p.Spec.InitContainers {
+	for _, c := range spec.InitContainers {
 		if c.RestartPolicy != nil && *c.RestartPolicy == corev1.ContainerRestartPolicyAlways {
-			sidecars = sum(sidecars, c.Resources.Requests)
+			sidecars = sum(sidecars, requested(c))
 			continue
 		}
-		peak = highest(peak, sum(sidecars, c.Resources.Requests))
+		peak = highest(peak, sum(sidecars, requested(c)))
 	}
-	return sum(highest(sum(running, sidecars), peak), p.Spec.Overhead)
+	return sum(highest(sum(running, sidecars), peak), spec.Overhead)
+}
+
+// requested is the requests c runs with: those it declares, and its limit for
+// a resource it declares no request of, which the apiserver gives a pod as
+// its request and leaves out of a pod template.
+func requested(c corev1.Container) corev1.ResourceList {
+	out := c.Resources.Requests
+	for name, limit := range c.Resources.Limits {
+		if _, ok := out[name]; !ok {
+			out = sum(out, corev1.ResourceList{name: limit})
+		}
+	}
+	return out
 }
 
 func sum(a, b corev1.ResourceList) corev1.ResourceList {
