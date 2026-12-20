@@ -29,6 +29,7 @@ const stageLabels: Record<string, string> = {
   coordination: 'Autoscaler coordination',
   nodeFit: 'Fit to the largest node',
   integerCPU: 'Rounded to integer CPU',
+  retained: 'Kept for lack of data',
   ...Object.fromEntries(limitModeOrder.map((m) => [m, limitModes[m].stageLabel])),
   guard: 'Limit raised to the request',
 }

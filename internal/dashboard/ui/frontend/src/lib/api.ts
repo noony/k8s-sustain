@@ -314,8 +314,16 @@ export interface StoredRecommendation {
   containers?: Record<string, RecommendationContainer>
   /** How each container's values were derived, stage by stage. */
   trace?: Record<string, ContainerTrace>
+  /** Per container, the resources that kept their value because the last pass had no data for them. */
+  retained?: Record<string, RetainedResources>
   /** What a DaemonSet holds per node size beside `containers`, its all-nodes value; absent for an identity that holds none. */
   variants?: NodeSizeVariant[]
+}
+
+/** Since when each resource of a container has kept its stored value for lack of data; a computed one is absent. */
+export interface RetainedResources {
+  cpu?: string
+  memory?: string
 }
 
 /** A DaemonSet's variant for one node size: stored on the detail page, computed in a Simulation. */
@@ -331,6 +339,8 @@ export interface NodeSizeVariant {
   /** Set only for a trusted size. */
   containers?: Record<string, RecommendationContainer>
   trace?: Record<string, ContainerTrace>
+  /** As `StoredRecommendation.retained`, for a stored variant; a Simulation retains nothing. */
+  retained?: Record<string, RetainedResources>
 }
 
 /** Which node a pod's requests are fitted to. */

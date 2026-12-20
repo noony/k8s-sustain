@@ -96,7 +96,9 @@ resourcesConfigs:
     window: 720h   # 30 days
 ```
 
-When the window holds no usable samples, no recommendation is written and resources stay unchanged until a later reconcile finds data.
+When the window holds no usable samples, nothing new is computed. An identity that never had a Recommendation gets none, and its runs start on their template resources until a later reconcile finds data. One that has a Recommendation keeps it, with the outcome `NoData`, and its runs are injected with it until its [`servableUntil`](../concepts/workload-recommendations.md#how-long-a-recommendation-is-served).
+
+The samples of a finished run do not leave the window together: its CPU samples end a few minutes before its memory samples. A reconcile in between has data for memory alone. It recomputes memory and [keeps the stored CPU request and limit](../concepts/workload-recommendations.md#a-resource-without-data), marked `retained` in the trace, so a run admitted then gets both. The same holds for a multi-container Job when only some containers still have samples.
 
 ## Guaranteed QoS for batch jobs
 

@@ -145,6 +145,9 @@ spec:
                       type: boolean
                   type: object
                 description: Containers maps container name to recommended resources.
+                  A resource a Computed pass had no data for keeps the request and
+                  limit it held, when the same Policy computed them and they are still
+                  servable.
                 type: object
               departed:
                 description: Departed marks a recommendation retained for a workload
@@ -220,7 +223,7 @@ spec:
                   description: |-
                     ContainerTrace is the record of how one container's recommendation was
                     derived. A resource whose request is kept, or that had nothing to recommend
-                    from, has none.
+                    from and no stored value to retain, has none.
                   properties:
                     cpu:
                       description: |-
@@ -255,8 +258,8 @@ spec:
                                 description: 'Stage names the stage: percentile, oomFloor,
                                   headroom, clamp, coordination, the limit strategy
                                   (keepLimit, noLimit, equalsToRequest, requestsLimitsRatio,
-                                  keepLimitRequestRatio), guard, or another signal''s
-                                  name.'
+                                  keepLimitRequestRatio), guard, retained, or another
+                                  signal''s name.'
                                 type: string
                               value:
                                 anyOf:
@@ -276,7 +279,9 @@ spec:
                           description: 'Request lists the stages that shaped the request:
                             each signal''s contribution, then headroom, the min/max
                             clamp and autoscaler coordination. The last stage holds
-                            the request.'
+                            the request. A resource retained for lack of data keeps
+                            the stages of its last computation, followed by a retained
+                            stage whose since fact is when it was first retained.'
                           items:
                             description: |-
                               TraceStage is one stage of a resource's computation. A stage that did not
@@ -297,8 +302,8 @@ spec:
                                 description: 'Stage names the stage: percentile, oomFloor,
                                   headroom, clamp, coordination, the limit strategy
                                   (keepLimit, noLimit, equalsToRequest, requestsLimitsRatio,
-                                  keepLimitRequestRatio), guard, or another signal''s
-                                  name.'
+                                  keepLimitRequestRatio), guard, retained, or another
+                                  signal''s name.'
                                 type: string
                               value:
                                 anyOf:
@@ -348,8 +353,8 @@ spec:
                                 description: 'Stage names the stage: percentile, oomFloor,
                                   headroom, clamp, coordination, the limit strategy
                                   (keepLimit, noLimit, equalsToRequest, requestsLimitsRatio,
-                                  keepLimitRequestRatio), guard, or another signal''s
-                                  name.'
+                                  keepLimitRequestRatio), guard, retained, or another
+                                  signal''s name.'
                                 type: string
                               value:
                                 anyOf:
@@ -369,7 +374,9 @@ spec:
                           description: 'Request lists the stages that shaped the request:
                             each signal''s contribution, then headroom, the min/max
                             clamp and autoscaler coordination. The last stage holds
-                            the request.'
+                            the request. A resource retained for lack of data keeps
+                            the stages of its last computation, followed by a retained
+                            stage whose since fact is when it was first retained.'
                           items:
                             description: |-
                               TraceStage is one stage of a resource's computation. A stage that did not
@@ -390,8 +397,8 @@ spec:
                                 description: 'Stage names the stage: percentile, oomFloor,
                                   headroom, clamp, coordination, the limit strategy
                                   (keepLimit, noLimit, equalsToRequest, requestsLimitsRatio,
-                                  keepLimitRequestRatio), guard, or another signal''s
-                                  name.'
+                                  keepLimitRequestRatio), guard, retained, or another
+                                  signal''s name.'
                                 type: string
                               value:
                                 anyOf:
@@ -411,7 +418,8 @@ spec:
                   type: object
                 description: Trace maps container name to how its recommended resources
                   were derived, stage by stage, request then limit. Written with containers;
-                  a trace-only change does not cause a write.
+                  a trace-only change does not cause a write, except a resource starting
+                  or ceasing to be retained.
                 type: object
               variants:
                 additionalProperties:
@@ -480,7 +488,7 @@ spec:
                         description: |-
                           ContainerTrace is the record of how one container's recommendation was
                           derived. A resource whose request is kept, or that had nothing to recommend
-                          from, has none.
+                          from and no stored value to retain, has none.
                         properties:
                           cpu:
                             description: |-
@@ -517,7 +525,7 @@ spec:
                                         oomFloor, headroom, clamp, coordination, the
                                         limit strategy (keepLimit, noLimit, equalsToRequest,
                                         requestsLimitsRatio, keepLimitRequestRatio),
-                                        guard, or another signal''s name.'
+                                        guard, retained, or another signal''s name.'
                                       type: string
                                     value:
                                       anyOf:
@@ -538,7 +546,10 @@ spec:
                                 description: 'Request lists the stages that shaped
                                   the request: each signal''s contribution, then headroom,
                                   the min/max clamp and autoscaler coordination. The
-                                  last stage holds the request.'
+                                  last stage holds the request. A resource retained
+                                  for lack of data keeps the stages of its last computation,
+                                  followed by a retained stage whose since fact is
+                                  when it was first retained.'
                                 items:
                                   description: |-
                                     TraceStage is one stage of a resource's computation. A stage that did not
@@ -560,7 +571,7 @@ spec:
                                         oomFloor, headroom, clamp, coordination, the
                                         limit strategy (keepLimit, noLimit, equalsToRequest,
                                         requestsLimitsRatio, keepLimitRequestRatio),
-                                        guard, or another signal''s name.'
+                                        guard, retained, or another signal''s name.'
                                       type: string
                                     value:
                                       anyOf:
@@ -613,7 +624,7 @@ spec:
                                         oomFloor, headroom, clamp, coordination, the
                                         limit strategy (keepLimit, noLimit, equalsToRequest,
                                         requestsLimitsRatio, keepLimitRequestRatio),
-                                        guard, or another signal''s name.'
+                                        guard, retained, or another signal''s name.'
                                       type: string
                                     value:
                                       anyOf:
@@ -634,7 +645,10 @@ spec:
                                 description: 'Request lists the stages that shaped
                                   the request: each signal''s contribution, then headroom,
                                   the min/max clamp and autoscaler coordination. The
-                                  last stage holds the request.'
+                                  last stage holds the request. A resource retained
+                                  for lack of data keeps the stages of its last computation,
+                                  followed by a retained stage whose since fact is
+                                  when it was first retained.'
                                 items:
                                   description: |-
                                     TraceStage is one stage of a resource's computation. A stage that did not
@@ -656,7 +670,7 @@ spec:
                                         oomFloor, headroom, clamp, coordination, the
                                         limit strategy (keepLimit, noLimit, equalsToRequest,
                                         requestsLimitsRatio, keepLimitRequestRatio),
-                                        guard, or another signal''s name.'
+                                        guard, retained, or another signal''s name.'
                                       type: string
                                     value:
                                       anyOf:

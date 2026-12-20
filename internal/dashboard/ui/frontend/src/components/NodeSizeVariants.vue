@@ -2,6 +2,7 @@
 import type { NodeSizeVariant, RecommendationContainer } from '../lib/api'
 import { timeAgo } from '../lib/format'
 import RecommendationTrace from './RecommendationTrace.vue'
+import RetainedMark from './RetainedMark.vue'
 
 const props = defineProps<{
   variants: NodeSizeVariant[]
@@ -74,9 +75,13 @@ function limit(value: string | undefined, removed: boolean | undefined): string 
                 {{ cname }}
                 <span v-if="isInit(cname)" class="badge">init</span>
               </td>
-              <td class="text-mono">{{ rec.cpuRequest ?? '–' }}</td>
+              <td class="text-mono">
+                {{ rec.cpuRequest ?? '–' }} <RetainedMark :since="v.retained?.[cname]?.cpu" />
+              </td>
               <td class="text-mono">{{ limit(rec.cpuLimit, rec.cpuLimitRemoved) }}</td>
-              <td class="text-mono">{{ rec.memoryRequest ?? '–' }}</td>
+              <td class="text-mono">
+                {{ rec.memoryRequest ?? '–' }} <RetainedMark :since="v.retained?.[cname]?.memory" />
+              </td>
               <td class="text-mono">{{ limit(rec.memoryLimit, rec.memoryLimitRemoved) }}</td>
             </tr>
             <tr v-if="v.trace?.[cname]" class="variant-trace">

@@ -287,7 +287,17 @@ The last `request` stage holds the request. The last `limit` stage need not hold
 
 The controller stores the trace in `status.trace` of the identity's `WorkloadRecommendation` together with the values, never on its own (see [Schema](workload-recommendations.md#schema)), and reads the `oomFloor` stage for its own metrics, so nothing re-derives a stage after the fact. The dashboard shows it per container on the workload detail page and reads the **Coordinated** factors of its list rows from the `coordination` stage.
 
-A [Simulation](../guides/dashboard.md#policy-simulator) computes a trace of its own, which the Simulator shows with its values; the workload detail page shows only the stored one, since what explains the applied values is what the controller stored.
+One stage is not `Compute`'s. When a pass has no data for a resource, no signal justifying a request for it, `Compute` returns no value and no trace for it, and says so; the controller's record then keeps what the `WorkloadRecommendation` holds for that resource and closes its stored trace with a stage of its own:
+
+| Stage | Side | Value | Facts |
+|-------|------|-------|-------|
+| `retained` | request | the request kept from the resource's last computation | `since` (the time of the first pass that kept it) |
+
+The stages before it are those of that last computation, the limit's included. See [A resource without data](workload-recommendations.md#a-resource-without-data) for when a value is kept.
+
+**Pod-level stages ignore retained values.** The [node fit](#node-fit) and its floor, and the capacity the rounding to [integer CPU](#integer-cpu) stays within, sum what the pass computed. A resource the pass had no data for is counted like one the Policy does not recommend, at what its container declares, even when the `WorkloadRecommendation` retains another value for it.
+
+A [Simulation](../guides/dashboard.md#policy-simulator) computes a trace of its own, which the Simulator shows with its values, and never has a `retained` stage: a resource without data has no value there. The workload detail page shows only the stored trace, since what explains the applied values is what the controller stored.
 
 ## History
 
