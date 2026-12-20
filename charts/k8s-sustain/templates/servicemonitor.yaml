@@ -6,13 +6,14 @@ metadata:
   namespace: {{ .Release.Namespace }}
   labels:
     {{- include "k8s-sustain.labels" . | nindent 4 }}
+    app.kubernetes.io/component: controller
     {{- with .Values.controller.serviceMonitor.additionalLabels }}
     {{- toYaml . | nindent 4 }}
     {{- end }}
 spec:
   selector:
     matchLabels:
-      {{- include "k8s-sustain.selectorLabels" . | nindent 6 }}
+      {{- include "k8s-sustain.controllerSelectorLabels" . | nindent 6 }}
   endpoints:
     - port: metrics
       interval: {{ .Values.controller.serviceMonitor.interval }}

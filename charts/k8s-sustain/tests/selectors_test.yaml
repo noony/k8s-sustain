@@ -1,0 +1,215 @@
+suite: component selectors
+templates:
+  - templates/deployment.yaml
+  - templates/webhook-deployment.yaml
+  - templates/dashboard-deployment.yaml
+  - templates/service.yaml
+  - templates/webhook-service.yaml
+  - templates/dashboard-service.yaml
+  - templates/pdb.yaml
+  - templates/servicemonitor.yaml
+release:
+  name: k8s-sustain
+  namespace: k8s-sustain
+# Every component is scaled out and monitored so pdb.yaml and
+# servicemonitor.yaml render one document per component, in template order:
+# controller, webhook, dashboard.
+set:
+  controller.replicaCount: 2
+  webhook.replicaCount: 2
+  dashboard.replicaCount: 2
+  controller.serviceMonitor.enabled: true
+  webhook.serviceMonitor.enabled: true
+  dashboard.serviceMonitor.enabled: true
+tests:
+  - it: labels the controller pods with their component and selects them with exactly those labels
+    template: templates/deployment.yaml
+    asserts:
+      - equal:
+          path: spec.template.metadata.labels
+          value:
+            app.kubernetes.io/name: k8s-sustain
+            app.kubernetes.io/instance: k8s-sustain
+            app.kubernetes.io/component: controller
+      - equal:
+          path: spec.selector.matchLabels
+          value:
+            app.kubernetes.io/name: k8s-sustain
+            app.kubernetes.io/instance: k8s-sustain
+            app.kubernetes.io/component: controller
+
+  - it: selects only the controller pods from the controller Service
+    template: templates/service.yaml
+    asserts:
+      - equal:
+          path: spec.selector
+          value:
+            app.kubernetes.io/name: k8s-sustain
+            app.kubernetes.io/instance: k8s-sustain
+            app.kubernetes.io/component: controller
+
+  - it: selects only the controller pods from the controller PodDisruptionBudget
+    template: templates/pdb.yaml
+    documentIndex: 0
+    asserts:
+      - equal:
+          path: metadata.name
+          value: k8s-sustain
+      - equal:
+          path: spec.selector.matchLabels
+          value:
+            app.kubernetes.io/name: k8s-sustain
+            app.kubernetes.io/instance: k8s-sustain
+            app.kubernetes.io/component: controller
+
+  - it: selects only the controller Service from the controller ServiceMonitor
+    template: templates/servicemonitor.yaml
+    documentIndex: 0
+    asserts:
+      - equal:
+          path: metadata.name
+          value: k8s-sustain
+      - equal:
+          path: spec.selector.matchLabels
+          value:
+            app.kubernetes.io/name: k8s-sustain
+            app.kubernetes.io/instance: k8s-sustain
+            app.kubernetes.io/component: controller
+
+  - it: labels the controller Service with the component its ServiceMonitor selects
+    template: templates/service.yaml
+    asserts:
+      - isSubset:
+          path: metadata.labels
+          content:
+            app.kubernetes.io/name: k8s-sustain
+            app.kubernetes.io/instance: k8s-sustain
+            app.kubernetes.io/component: controller
+
+  - it: labels the webhook pods with their component and selects them with exactly those labels
+    template: templates/webhook-deployment.yaml
+    asserts:
+      - equal:
+          path: spec.template.metadata.labels
+          value:
+            app.kubernetes.io/name: k8s-sustain
+            app.kubernetes.io/instance: k8s-sustain
+            app.kubernetes.io/component: webhook
+      - equal:
+          path: spec.selector.matchLabels
+          value:
+            app.kubernetes.io/name: k8s-sustain
+            app.kubernetes.io/instance: k8s-sustain
+            app.kubernetes.io/component: webhook
+
+  - it: selects only the webhook pods from the webhook Service
+    template: templates/webhook-service.yaml
+    asserts:
+      - equal:
+          path: spec.selector
+          value:
+            app.kubernetes.io/name: k8s-sustain
+            app.kubernetes.io/instance: k8s-sustain
+            app.kubernetes.io/component: webhook
+
+  - it: selects only the webhook pods from the webhook PodDisruptionBudget
+    template: templates/pdb.yaml
+    documentIndex: 1
+    asserts:
+      - equal:
+          path: metadata.name
+          value: k8s-sustain-webhook
+      - equal:
+          path: spec.selector.matchLabels
+          value:
+            app.kubernetes.io/name: k8s-sustain
+            app.kubernetes.io/instance: k8s-sustain
+            app.kubernetes.io/component: webhook
+
+  - it: selects only the webhook Service from the webhook ServiceMonitor
+    template: templates/servicemonitor.yaml
+    documentIndex: 1
+    asserts:
+      - equal:
+          path: metadata.name
+          value: k8s-sustain-webhook
+      - equal:
+          path: spec.selector.matchLabels
+          value:
+            app.kubernetes.io/name: k8s-sustain
+            app.kubernetes.io/instance: k8s-sustain
+            app.kubernetes.io/component: webhook
+
+  - it: labels the webhook Service with the component its ServiceMonitor selects
+    template: templates/webhook-service.yaml
+    asserts:
+      - isSubset:
+          path: metadata.labels
+          content:
+            app.kubernetes.io/name: k8s-sustain
+            app.kubernetes.io/instance: k8s-sustain
+            app.kubernetes.io/component: webhook
+
+  - it: labels the dashboard pods with their component and selects them with exactly those labels
+    template: templates/dashboard-deployment.yaml
+    asserts:
+      - equal:
+          path: spec.template.metadata.labels
+          value:
+            app.kubernetes.io/name: k8s-sustain
+            app.kubernetes.io/instance: k8s-sustain
+            app.kubernetes.io/component: dashboard
+      - equal:
+          path: spec.selector.matchLabels
+          value:
+            app.kubernetes.io/name: k8s-sustain
+            app.kubernetes.io/instance: k8s-sustain
+            app.kubernetes.io/component: dashboard
+
+  - it: selects only the dashboard pods from the dashboard Service
+    template: templates/dashboard-service.yaml
+    asserts:
+      - equal:
+          path: spec.selector
+          value:
+            app.kubernetes.io/name: k8s-sustain
+            app.kubernetes.io/instance: k8s-sustain
+            app.kubernetes.io/component: dashboard
+
+  - it: selects only the dashboard pods from the dashboard PodDisruptionBudget
+    template: templates/pdb.yaml
+    documentIndex: 2
+    asserts:
+      - equal:
+          path: metadata.name
+          value: k8s-sustain-dashboard
+      - equal:
+          path: spec.selector.matchLabels
+          value:
+            app.kubernetes.io/name: k8s-sustain
+            app.kubernetes.io/instance: k8s-sustain
+            app.kubernetes.io/component: dashboard
+
+  - it: selects only the dashboard Service from the dashboard ServiceMonitor
+    template: templates/servicemonitor.yaml
+    documentIndex: 2
+    asserts:
+      - equal:
+          path: metadata.name
+          value: k8s-sustain-dashboard
+      - equal:
+          path: spec.selector.matchLabels
+          value:
+            app.kubernetes.io/name: k8s-sustain
+            app.kubernetes.io/instance: k8s-sustain
+            app.kubernetes.io/component: dashboard
+
+  - it: labels the dashboard Service with the component its ServiceMonitor selects
+    template: templates/dashboard-service.yaml
+    asserts:
+      - isSubset:
+          path: metadata.labels
+          content:
+            app.kubernetes.io/name: k8s-sustain
+            app.kubernetes.io/instance: k8s-sustain
+            app.kubernetes.io/component: dashboard

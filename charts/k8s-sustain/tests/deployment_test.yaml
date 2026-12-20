@@ -25,19 +25,10 @@ tests:
             app.kubernetes.io/instance: k8s-sustain
             app.kubernetes.io/version: "0.1.0"
             app.kubernetes.io/managed-by: Helm
+            app.kubernetes.io/component: controller
       - equal:
           path: spec.replicas
           value: 1
-      - equal:
-          path: spec.selector.matchLabels
-          value:
-            app.kubernetes.io/name: k8s-sustain
-            app.kubernetes.io/instance: k8s-sustain
-      - equal:
-          path: spec.template.metadata.labels
-          value:
-            app.kubernetes.io/name: k8s-sustain
-            app.kubernetes.io/instance: k8s-sustain
 
   - it: wires service account, grace period and image defaults
     asserts:

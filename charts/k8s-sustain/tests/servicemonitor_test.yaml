@@ -22,11 +22,6 @@ tests:
           path: metadata.name
           value: k8s-sustain
       - equal:
-          path: spec.selector.matchLabels
-          value:
-            app.kubernetes.io/name: k8s-sustain
-            app.kubernetes.io/instance: k8s-sustain
-      - equal:
           path: spec.endpoints
           value:
             - port: metrics
@@ -56,12 +51,6 @@ tests:
       - isSubset:
           path: metadata.labels
           content:
-            app.kubernetes.io/component: webhook
-      - equal:
-          path: spec.selector.matchLabels
-          value:
-            app.kubernetes.io/name: k8s-sustain
-            app.kubernetes.io/instance: k8s-sustain
             app.kubernetes.io/component: webhook
       - equal:
           path: spec.endpoints
@@ -110,12 +99,6 @@ tests:
       - isSubset:
           path: metadata.labels
           content:
-            app.kubernetes.io/component: dashboard
-      - equal:
-          path: spec.selector.matchLabels
-          value:
-            app.kubernetes.io/name: k8s-sustain
-            app.kubernetes.io/instance: k8s-sustain
             app.kubernetes.io/component: dashboard
       - equal:
           path: spec.endpoints
