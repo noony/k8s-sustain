@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"math/big"
 	"slices"
+	"sync"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -63,7 +64,7 @@ const (
 	// rotations and DaemonSet rollouts, not within a pass.
 	ttl = time.Minute
 	// readDeadline bounds one read, which Lists every Node and every Pod,
-	// then the cluster's storage.
+	// and the cluster's storage alongside.
 	readDeadline = 30 * time.Second
 	// ReadyFor is how long a node must have been Ready before a pod is fitted
 	// to it: a node that lives a few minutes would raise Recommendations that
@@ -120,6 +121,20 @@ func (r *Reader) Sizes(ctx context.Context) (Sizes, error) {
 }
 
 func read(ctx context.Context, r client.Reader) (snapshot, error) {
+	// Alongside the Nodes and the Pods and on a deadline of its own, so the
+	// storage neither waits for them nor holds the read: through an informer,
+	// a list that cannot sync, one the ClusterRole does not grant say, fails
+	// only when its deadline expires. A read that fails before it needs the
+	// storage gives it up and waits for it, leaving nothing running behind.
+	storageCtx, cancel := context.WithTimeout(ctx, storageDeadline)
+	stored := make(chan Storage, 1)
+	go func() { stored <- readStorage(storageCtx, r) }()
+	storage := sync.OnceValue(func() Storage { return <-stored })
+	defer func() {
+		cancel()
+		storage()
+	}()
+
 	var nodes corev1.NodeList
 	if err := r.List(ctx, &nodes); err != nil {
 		return snapshot{}, fmt.Errorf("listing nodes: %w", err)
@@ -130,7 +145,7 @@ func read(ctx context.Context, r client.Reader) (snapshot, error) {
 	}
 	reserved := reservedOn(pods.Items)
 	return snapshot{
-		nodes: nodesOf(nodes.Items, reserved, storageOf(readStorage(ctx, r))),
+		nodes: nodesOf(nodes.Items, reserved, storageOf(storage())),
 		sizes: sizesOf(nodes.Items, reserved),
 	}, nil
 }

@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"slices"
+	"sync"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	storagev1 "k8s.io/api/storage/v1"
@@ -23,24 +25,33 @@ type Storage struct {
 	Classes []storagev1.StorageClass
 }
 
-// readStorage reads the cluster's storage through r. A list that fails is
-// logged and left empty: what it would have asked of a node is then not
-// asked, as a rule the node fit does not model is not, and never leaves a pod
-// without a candidate (docs/adr/0019).
+// storageDeadline bounds the read of the cluster's storage, its three lists
+// together. A variable only for the tests, which cannot wait for it.
+var storageDeadline = 10 * time.Second
+
+// readStorage reads the cluster's storage through r, its three lists at once
+// so that one that hangs does not keep the others from answering. A list that
+// fails is logged and left empty: what it would have asked of a node is then
+// not asked, as a rule the node fit does not model is not, and never leaves a
+// pod without a candidate (docs/adr/0019).
 func readStorage(ctx context.Context, r client.Reader) Storage {
 	var claims corev1.PersistentVolumeClaimList
 	var volumes corev1.PersistentVolumeList
 	var classes storagev1.StorageClassList
+	var reads sync.WaitGroup
 	for _, list := range []struct {
 		into client.ObjectList
 		what string
 	}{
 		{&claims, "persistentvolumeclaims"}, {&volumes, "persistentvolumes"}, {&classes, "storageclasses"},
 	} {
-		if err := r.List(ctx, list.into); err != nil {
-			log.FromContext(ctx).Error(err, "listing storage failed; the node fit counts nodes without what it would have asked of them", "resource", list.what)
-		}
+		reads.Go(func() {
+			if err := r.List(ctx, list.into); err != nil {
+				log.FromContext(ctx).Error(err, "listing storage failed; the node fit counts nodes without what it would have asked of them", "resource", list.what)
+			}
+		})
 	}
+	reads.Wait()
 	return Storage{Claims: claims.Items, Volumes: volumes.Items, Classes: classes.Items}
 }
 

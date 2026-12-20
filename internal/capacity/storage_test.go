@@ -270,6 +270,49 @@ func TestReader_AFailedStorageListAsksNothing(t *testing.T) {
 	}
 }
 
+// A storage list that hangs, as one through an informer that cannot sync
+// does, holds the read only for the storage's own deadline, and keeps neither
+// the nodes nor the other two lists from answering.
+func TestReader_AHangingStorageListHoldsNeitherTheReadNorTheOtherLists(t *testing.T) {
+	defer capacity.SetStorageDeadline(50 * time.Millisecond)()
+	nodes, _ := storageNodes()
+	fixture := storageFixture()
+	c := clusterOf(t)
+	for i := range nodes {
+		create(t, c, &nodes[i])
+	}
+	for i := range fixture.Claims {
+		create(t, c, &fixture.Claims[i])
+	}
+	for i := range fixture.Volumes {
+		create(t, c, &fixture.Volumes[i])
+	}
+	for i := range fixture.Classes {
+		create(t, c, &fixture.Classes[i])
+	}
+	c.hangingList = "*v1.StorageClassList"
+	r := capacity.NewReader(c, clocktesting.NewFakePassiveClock(now))
+
+	began := time.Now()
+	pinned, err := r.Candidates(context.Background(), now, []capacity.Placement{mounting("data")})
+	if err != nil {
+		t.Fatalf("Candidates: %v", err)
+	}
+	if took := time.Since(began); took > 10*time.Second {
+		t.Errorf("the read took %s, want it held for the storage's deadline only", took)
+	}
+	if offers := offeredCPU(pinned); !slices.Equal(offers, []string{cpuB, cpuHeld}) {
+		t.Errorf("candidates of a pod mounting a bound claim = %v CPU, want the claims and the volumes read: %v", offers, []string{cpuB, cpuHeld})
+	}
+	waiting, err := r.Candidates(context.Background(), now, []capacity.Placement{mounting("waiting-zonal")})
+	if err != nil {
+		t.Fatalf("Candidates: %v", err)
+	}
+	if offers := offeredCPU(waiting); len(offers) != 4 {
+		t.Errorf("candidates of a pod whose claim waits for a volume = %v CPU, want every node: the classes were not read", offers)
+	}
+}
+
 // What an informer keeps of the storage is all the candidates read of it.
 func TestStorageReducedToWhatIsReadAnswersTheSame(t *testing.T) {
 	nodes, pods := storageNodes()

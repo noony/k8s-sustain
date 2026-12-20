@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -63,12 +64,14 @@ func mirror(name, nodeName, cpu, memory string) *corev1.Pod {
 
 // cluster is a client over objs that counts its Lists and fails them while
 // failing is set: all of them, or only those into a list of the type named
-// failingList.
+// failingList. A List into a list of the type named hangingList answers only
+// once its caller gave up.
 type cluster struct {
 	client.Client
-	lists       int
+	lists       atomic.Int64
 	failing     error
 	failingList string
+	hangingList string
 }
 
 func create(t *testing.T, c client.Client, obj client.Object) {
@@ -89,7 +92,11 @@ func clusterOf(t *testing.T, objs ...client.Object) *cluster {
 	c := &cluster{}
 	c.Client = fake.NewClientBuilder().WithScheme(scheme).WithObjects(objs...).WithInterceptorFuncs(interceptor.Funcs{
 		List: func(ctx context.Context, w client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
-			c.lists++
+			c.lists.Add(1)
+			if c.hangingList == fmt.Sprintf("%T", list) {
+				<-ctx.Done()
+				return ctx.Err()
+			}
 			if c.failing != nil && (c.failingList == "" || c.failingList == fmt.Sprintf("%T", list)) {
 				return c.failing
 			}
@@ -325,15 +332,15 @@ func TestReader_ServesAReadForAMinuteAndKeepsNoFailure(t *testing.T) {
 	}
 	c.failing = nil
 	wantCapacity(t, largest("after the failure"), "3960m", "16220Mi")
-	read := c.lists
+	read := c.lists.Load()
 
 	if err := c.Create(ctx, node("b", "8", "32Gi")); err != nil {
 		t.Fatalf("create node: %v", err)
 	}
 	clk.SetTime(clk.Now().Add(59 * time.Second))
 	wantCapacity(t, largest("within the minute"), "3960m", "16220Mi")
-	if c.lists != read {
-		t.Errorf("lists = %d, want the %d of the first read: it is served for a minute", c.lists, read)
+	if got := c.lists.Load(); got != read {
+		t.Errorf("lists = %d, want the %d of the first read: it is served for a minute", got, read)
 	}
 
 	clk.SetTime(clk.Now().Add(2 * time.Second))
