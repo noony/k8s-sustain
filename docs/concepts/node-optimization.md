@@ -46,7 +46,10 @@ have been `Ready` for 10 minutes and are not cordoned: a workload pinned to a
 pool of small nodes is fitted to that pool, not to the largest node of the
 cluster. These are read from the pods themselves, so a constraint added to
 them at admission counts, and from the pod template only while the workload
-has no pod. A
+has no pod. A node also counts only when it has left what the pod requests of
+every other resource (GPUs, huge pages, ephemeral storage) and when the pod's
+volumes can be used from it: a pod bound to a disk of one zone is fitted to
+the nodes of that zone. A
 node offers its `allocatable` less the requests of its DaemonSet pods and
 static pods, less a margin of 1%. Nodes an autoscaler could add are not
 counted, and a pool scaled to zero leaves its pods unfitted rather than fitted
@@ -59,7 +62,10 @@ fitted to them, and each of its pods runs the one of its own node's size (see
 node no longer reserves what the largest node's pod needs.
 
 It needs only `get`/`list`/`watch` on `nodes` for that, in the controller and
-in the webhook, which sizes the node a DaemonSet's pod is created for. It still does not
+in the webhook, which sizes the node a DaemonSet's pod is created for, and the
+same on `persistentvolumeclaims`, `persistentvolumes` and `storageclasses`, in
+the controller and the dashboard, to tell which nodes a pod's volumes can be
+used from. It still does not
 manage nodes: it never creates, resizes, cordons, drains or deletes one, and it
 does not choose instance types or node pools. A node's size is read, never
 chosen. A cluster whose large nodes are provisioned on demand is not sized down
