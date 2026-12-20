@@ -145,6 +145,46 @@ func TestRunSimulation_FitsTheLargestNodeUnlessTheOverrideDisablesIt(t *testing.
 	}
 }
 
+// A Simulation keeps integer CPU once the override asks for it, with a
+// CPU limit that follows the request, and refuses the setting without one.
+func TestRunSimulation_KeepsIntegerCPUWhenTheOverrideAsks(t *testing.T) {
+	srv := newCoordinatedSimulateServer(t)
+	two := corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("2")}
+	d := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "db"}}
+	d.Spec.Template.Annotations = map[string]string{sustainv1alpha1.PolicyAnnotation: "p"}
+	d.Spec.Template.Spec.Containers = []corev1.Container{{Name: "main", Resources: corev1.ResourceRequirements{Requests: two, Limits: two}}}
+	if err := srv.K8sClient.Create(context.Background(), d); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	srv.Inputs.(*recommendertest.StaticInputs).Set(
+		promclient.WorkloadIdentity{Namespace: "default", OwnerKind: "Deployment", OwnerName: "db"},
+		recommender.WithCPUUsage(promclient.ContainerValues{"main": 1.2}))
+	db := simulateRequest{Namespace: "default", OwnerKind: "Deployment", OwnerName: "db"}
+
+	asIs, err := srv.runSimulation(context.Background(), db)
+	if err != nil {
+		t.Fatalf("runSimulation: %v", err)
+	}
+	if got := asIs.Containers["main"].CPURequest; got != "1200m" || asIs.Effective.KeepIntegerCPU {
+		t.Errorf("cpu = %q, keepIntegerCPU %v; want the Policy's unrounded 1200m", got, asIs.Effective.KeepIntegerCPU)
+	}
+
+	db.Override = json.RawMessage(`{"keepIntegerCPU":true,"resourcesConfigs":{"cpu":{"limits":{"equalsToRequest":true}}}}`)
+	rounded, err := srv.runSimulation(context.Background(), db)
+	if err != nil {
+		t.Fatalf("runSimulation keeping integer CPU: %v", err)
+	}
+	if got := rounded.Containers["main"]; got.CPURequest != "2" || got.CPULimit != "2" || !rounded.Effective.KeepIntegerCPU {
+		t.Errorf("cpu = %q, limit %q, keepIntegerCPU %v; want 2 CPUs for both", got.CPURequest, got.CPULimit, rounded.Effective.KeepIntegerCPU)
+	}
+
+	db.Override = json.RawMessage(`{"keepIntegerCPU":true}`)
+	var invalid *settingsError
+	if _, err := srv.runSimulation(context.Background(), db); !errors.As(err, &invalid) || invalid.field != "keepIntegerCPU" {
+		t.Errorf("keepIntegerCPU over the Policy's kept CPU limit = %v, want it refused on keepIntegerCPU", err)
+	}
+}
+
 var webKey = promclient.WorkloadIdentity{Namespace: "default", OwnerKind: "Deployment", OwnerName: "web"}
 
 // A Simulation's history is its computation at each instant of its chart

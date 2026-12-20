@@ -69,6 +69,7 @@ func TestOverrideRejectsWhatTheCRDRejects(t *testing.T) {
 		"autoscalerCoordination.replicaBudgetAnchor:minimum": `{"autoscalerCoordination":{"replicaBudgetAnchor":-0.1}}`,
 		"autoscalerCoordination.replicaBudgetAnchor:maximum": `{"autoscalerCoordination":{"replicaBudgetAnchor":1.5}}`,
 		"nodeFit:enum": `{"nodeFit":"Smallest"}`,
+		"keepIntegerCPU:keepIntegerCPU requires the CPU limit strategy to be equalsToRequest or keepLimitRequestRatio": `{"keepIntegerCPU":true}`,
 	}
 	for _, r := range []string{"cpu", "memory"} {
 		for _, c := range invalidOverrides {
@@ -115,14 +116,30 @@ func TestOverrideRulesCoverTheCRD(t *testing.T) {
 		rightSizing = rightSizing["properties"].(map[string]any)[p].(map[string]any)
 	}
 	declared := map[string]bool{}
-	for _, field := range []string{"resourcesConfigs", "autoscalerCoordination", "excludeInitContainers", "nodeFit"} {
+	settings := []string{"resourcesConfigs", "autoscalerCoordination", "excludeInitContainers", "nodeFit", "keepIntegerCPU"}
+	for _, field := range settings {
 		schemaRules(t, field, rightSizing["properties"].(map[string]any)[field].(map[string]any), declared)
+	}
+	// A rule spanning settings is declared on the right-sizing spec itself,
+	// and belongs to the setting its fieldPath names.
+	for _, rule := range rightSizing["x-kubernetes-validations"].([]any) {
+		r := rule.(map[string]any)
+		path, ok := r["fieldPath"].(string)
+		if !ok {
+			t.Errorf("the right-sizing spec declares %q on no field: give the rule a fieldPath", r["message"])
+			continue
+		}
+		path = strings.TrimPrefix(path, ".")
+		if setting, _, _ := strings.Cut(path, "."); slices.Contains(settings, setting) {
+			declared[path+":"+r["message"].(string)] = true
+		}
 	}
 
 	covered := map[string]bool{
 		"autoscalerCoordination.replicaBudgetAnchor:minimum": true,
 		"autoscalerCoordination.replicaBudgetAnchor:maximum": true,
 		"nodeFit:enum": true,
+		"keepIntegerCPU:keepIntegerCPU requires the CPU limit strategy to be equalsToRequest or keepLimitRequestRatio": true,
 	}
 	for _, r := range []string{"cpu", "memory"} {
 		for _, c := range invalidOverrides {

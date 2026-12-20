@@ -193,6 +193,7 @@ type AutoscalerCoordination struct {
 }
 
 // RightSizingSpec defines how resource recommendations are computed and applied.
+// +kubebuilder:validation:XValidation:rule="!has(self.keepIntegerCPU) || !self.keepIntegerCPU || (has(self.resourcesConfigs) && has(self.resourcesConfigs.cpu) && has(self.resourcesConfigs.cpu.limits) && ((has(self.resourcesConfigs.cpu.limits.equalsToRequest) && self.resourcesConfigs.cpu.limits.equalsToRequest) || (has(self.resourcesConfigs.cpu.limits.keepLimitRequestRatio) && self.resourcesConfigs.cpu.limits.keepLimitRequestRatio)))",message="keepIntegerCPU requires the CPU limit strategy to be equalsToRequest or keepLimitRequestRatio",fieldPath=".keepIntegerCPU"
 type RightSizingSpec struct {
 	// Update configures which workload types are reconciled and how.
 	// +optional
@@ -213,6 +214,9 @@ type RightSizingSpec struct {
 	// +optional
 	// +kubebuilder:default=Largest
 	NodeFit NodeFit `json:"nodeFit,omitempty"`
+	// KeepIntegerCPU rounds to an integer CPU the CPU request of every container declaring one whole number of CPUs, at least 1, as its CPU request and limit: up, or down where maxAllowed, the node fit or a LimitRange stops it. For pods the kubelet's static CPU manager gives exclusive cores.
+	// +optional
+	KeepIntegerCPU bool `json:"keepIntegerCPU,omitempty"`
 }
 
 // NodeFit says which node a Recommendation's requests are fitted to.

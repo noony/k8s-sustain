@@ -84,6 +84,7 @@ const form = reactive({
   anchor: '',
   excludeInit: false,
   nodeFit: false,
+  keepIntegerCPU: false,
 })
 
 // The user's edits, sent as a merge patch onto the starting Policy's
@@ -121,6 +122,7 @@ const workloadSetting = {
   anchor: ['autoscalerCoordination', 'replicaBudgetAnchor'],
   excludeInit: ['excludeInitContainers'],
   nodeFit: ['nodeFit'],
+  keepIntegerCPU: ['keepIntegerCPU'],
 } as const satisfies Record<string, SettingPath>
 
 function edit<P extends SettingPath>(path: P, value: ValueAt<SimulationOverride, P>) {
@@ -172,6 +174,12 @@ function setNodeFit(v: boolean) {
   form.nodeFit = v
   edit(workloadSetting.nodeFit, v ? 'Largest' : 'Disabled')
 }
+// The server refuses the setting under any other CPU limit strategy.
+const integerCPUNeed = `Needs the CPU limit strategy "${limitModes.equalsToRequest.label}" or "${limitModes.keepLimitRequestRatio.label}"`
+function setKeepIntegerCPU(v: boolean) {
+  form.keepIntegerCPU = v
+  edit(workloadSetting.keepIntegerCPU, v)
+}
 
 // Never over a control the user edited: the response may predate the edit.
 function fill(eff: SimulationSettings) {
@@ -199,6 +207,7 @@ function fill(eff: SimulationSettings) {
   take(workloadSetting.anchor, (v) => (form.anchor = v == null ? '' : String(v)))
   take(workloadSetting.excludeInit, (v) => (form.excludeInit = !!v))
   take(workloadSetting.nodeFit, (v) => (form.nodeFit = v === 'Largest'))
+  take(workloadSetting.keepIntegerCPU, (v) => (form.keepIntegerCPU = !!v))
 }
 
 const startingPoint = computed(() => {
@@ -741,6 +750,15 @@ onUnmounted(() => {
           @change="setNodeFit(($event.target as HTMLInputElement).checked)"
         />
         Fit requests to the largest node
+      </label>
+      <label class="sim-check" :title="integerCPUNeed">
+        <input
+          type="checkbox"
+          :checked="form.keepIntegerCPU"
+          data-test="integer-cpu"
+          @change="setKeepIntegerCPU(($event.target as HTMLInputElement).checked)"
+        />
+        Keep integer CPU
       </label>
     </div>
   </div>

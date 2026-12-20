@@ -100,7 +100,7 @@ func sidecar(c corev1.Container) bool {
 	return c.RestartPolicy != nil && *c.RestartPolicy == corev1.ContainerRestartPolicyAlways
 }
 
-// fitNodes is the pod-level stage that closes the request side of res: where
+// fitNodes is the pod-level stage of the request side of res: where
 // the requests of the containers that run together exceed what the largest
 // node can hold, those the Request sizes are lowered by one common factor
 // until they fit. No request goes below its floor, so a container its floor
@@ -133,6 +133,37 @@ func fitNodes(res resourceKind, fit *podFit, pod []containerSizing) {
 		declared += res.declared(c)
 	}
 	fitTogether(res, largest, declared, together)
+}
+
+// room is the most the request of res of pod[i] can be for the containers it
+// runs with to fit the largest node, as fitNodes counts them: negative when
+// the others alone exceed it. False when the pod is not fitted.
+func (fit *podFit) room(res resourceKind, pod []containerSizing, i int) (int64, bool) {
+	if fit == nil {
+		return 0, false
+	}
+	largest, ok := fit.capacity.Of(corev1.ResourceName(res))
+	if !ok {
+		return 0, false
+	}
+	room := res.units(largest)
+	if _, alone := fit.alone[pod[i].container.Name]; alone {
+		return room, true
+	}
+	for j := range pod {
+		if _, alone := fit.alone[pod[j].container.Name]; alone || j == i {
+			continue
+		}
+		if s := pod[j].resources[res]; s != nil {
+			room -= res.units(s.request)
+		} else {
+			room -= res.declared(pod[j].container)
+		}
+	}
+	for _, c := range fit.unsized {
+		room -= res.declared(c)
+	}
+	return room, true
 }
 
 // fitTogether fits sized, which run together beside containers declaring

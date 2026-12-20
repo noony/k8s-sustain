@@ -401,8 +401,8 @@ no field to any shared type.
 the caller gives (`FetchInputs`) or at every instant of a span
 (`FetchHistory`), and `Compute` runs
 one chain per resource in a fixed order: on the request side base signals,
-adjusters, headroom, clamp, coordination, the node fit and the namespace's
-LimitRanges; on the limit side the Policy's limit strategy, limit adjusters,
+adjusters, headroom, clamp, coordination, the node fit, the namespace's
+LimitRanges and, for CPU, the rounding to integer CPU; on the limit side the Policy's limit strategy, limit adjusters,
 the namespace's LimitRanges and the guard (`limit.go`, whose
 `limitStrategies` is the one list of limit strategies, which `WithDefaults`
 reads too). Both sides run their signals alike (`contributionsTo`, then
@@ -574,7 +574,7 @@ controller's computation of one identity under what-if settings. It reads the
 identity from the inventory (one it does not hold is simulated from what
 Prometheus reports), starts from the settings of its governing Policy or of
 the Policy the request names (`simulationSettings`: `resourcesConfigs`,
-`autoscalerCoordination`, `excludeInitContainers`, `nodeFit`), merges the request's
+`autoscalerCoordination`, `excludeInitContainers`, `nodeFit`, `keepIntegerCPU`), merges the request's
 `override` onto them as a JSON merge patch, and hands the result to the same
 [assembly](#the-request-assembly) the controller uses. Without an override it
 is the controller's Request, the live OOM kills aside: the dashboard's inputs
@@ -626,7 +626,10 @@ controller computes with. The rules are a copy of the CRD's markers in
 fails for a rule (a minimum, maximum, pattern, quantity or CEL message on
 these settings) that no case of `TestOverrideRejectsWhatTheCRDRejects` breaks,
 and for any schema keyword it cannot read, so a rule added to the API types
-needs its copy here.
+needs its copy here. A rule spanning several settings is declared on
+`RightSizingSpec` itself and must name the setting it belongs to with a
+`fieldPath` (`keepIntegerCPU` and the CPU limit strategy): the walk reads it
+under that setting, and fails for one without.
 
 Batch simulate is a Simulation of every live identity a Policy governs with no
 override, in one assembly: it reports each identity's outcome, and counts only
@@ -940,7 +943,7 @@ The computation unit is the identity, not the workload object: a group of worklo
 
 The controller and the dashboard each hold one `Reader` for the life of the process (`PolicyReconciler.Capacity`, `Server.Capacity`, both required: `Reconcile` and the dashboard's `NewHTTPServer` return an error without one), served through `cache.ReadThrough` for one minute: every pass and every Simulation within the minute share one read, concurrent ones one fetch, and a failed read is not kept. The controller reads through its manager's informers, whose Node informer drops `status.images` (`k8s.ManagerCache`); the dashboard's client is uncached, so its read is two Lists a minute at most, and only while Simulations run.
 
-The stage that uses it, `fitNodes` in `internal/recommender/nodefit.go`, is not a signal: it reads nothing from Prometheus and judges the pod, not a container. `Compute` therefore sizes in three passes (`sizeContainers`): `requestSide` for every container and resource, `fitNodes` per resource over all of them, then per container `boundRequest`, the [LimitRange bound](#limitrange-bounds) on the request, and `limitSide`, which closes each request trace and runs the limit chain on the final request. A stage that must see several containers at once goes between the first and the last pass; one that judges a container alone stays in `requestSide` or the limit chain. A history (`ComputeRange`) runs the same three passes at each instant, with the capacity the Request was assembled with.
+The stage that uses it, `fitNodes` in `internal/recommender/nodefit.go`, is not a signal: it reads nothing from Prometheus and judges the pod, not a container. `Compute` therefore sizes in passes (`sizeContainers`): `requestSide` for every container and resource, `fitNodes` per resource over all of them, `boundRequest`, the [LimitRange bound](#limitrange-bounds) on every request, `keepIntegerCPU`, the [rounding to integer CPU](#integer-cpu) over all of them again, then `limitSide` for every container, which closes each request trace and runs the limit chain on the final request. A stage that must see several containers at once goes between the first and the last pass; one that judges a container alone stays in `requestSide` or the limit chain. A history (`ComputeRange`) runs the same passes at each instant, with the capacity the Request was assembled with.
 
 #### LimitRange bounds
 
@@ -948,9 +951,19 @@ The stage that uses it, `fitNodes` in `internal/recommender/nodefit.go`, is not 
 
 The controller and the dashboard each hold one reader (`PolicyReconciler.Bounds`, `Server.Bounds`, both required: `Reconcile` and the dashboard's `NewHTTPServer` return an error without one). The controller reads through its manager's LimitRange informer; the dashboard's client is uncached, so a Simulation costs one List of its namespace and a batch simulation one per namespace. The webhook holds none.
 
-The stages are in `internal/recommender/limitrange.go`, and like the node fit they are not signals. `boundRequest` closes the request side after `fitNodes`: `min`, then the request a kept limit needs under the ratio (`keptLimit` asks the limit strategy, whose kept limit does not depend on the request), then `max`, which wins. `boundLimit` runs in `limitChain` after the limit adjusters and before the guard, on whatever limit the strategy left: a value is clamped to `min`, `max` and what the ratio admits over the final request, and a missing one (removed by `noLimit`, or never declared) is set where the namespace asks for a limit or defaults one. A kept limit that nothing defines (`Bounds.LimitUndefined`: the container declares none and the defaults differ, carried to the stage as `stageContext.limitUndefined`) is set too, to the lowest default the container was completed with, so no order of the LimitRanges gives the pod another one. Each stage is traced only when it changed the value or set such a limit, with the bounds that moved it, and then no signal determined the value. Quantities are rounded to a whole millicore or byte in the resource's own format (`atLeast`, `atMost`), since `scaleByRatio` tells memory from CPU by the format.
+The stages are in `internal/recommender/limitrange.go`, and like the node fit they are not signals. `boundRequest` runs on the request side after `fitNodes`: `min`, then the request a kept limit needs under the ratio (`keptLimit` asks the limit strategy, whose kept limit does not depend on the request), then `max`, which wins. `boundLimit` runs in `limitChain` after the limit adjusters and before the guard, on whatever limit the strategy left: a value is clamped to `min`, `max` and what the ratio admits over the final request, and a missing one (removed by `noLimit`, or never declared) is set where the namespace asks for a limit or defaults one. A kept limit that nothing defines (`Bounds.LimitUndefined`: the container declares none and the defaults differ, carried to the stage as `stageContext.limitUndefined`) is set too, to the lowest default the container was completed with, so no order of the LimitRanges gives the pod another one. Each stage is traced only when it changed the value or set such a limit, with the bounds that moved it, and then no signal determined the value. Quantities are rounded to a whole millicore or byte in the resource's own format (`atLeast`, `atMost`), since `scaleByRatio` tells memory from CPU by the format.
 
 `limitrange_test.go` in `internal/recommender` holds the property the stages exist for: `namespaceRanges` re-implements the apiserver's defaulting and `type: Container` validation on its own, `admit` runs a container through what happens around the webhook (defaults, `workload.Inject`, defaults again, validation), and every row of the strategy × constraint table, plus a sweep over every combination of constraints, declared resources and usage, with and without a second LimitRange defaulting other values, must be admitted in every order the apiserver may list the LimitRanges in. A change to either stage keeps that test green.
+
+#### Integer CPU
+
+`keepIntegerCPU` in `internal/recommender/integercpu.go` is the last stage of the CPU request side, and runs only for a Request whose Policy sets `keepIntegerCPU` (`Request.integerCPU`). It is a pod-level pass like the node fit, placed after `boundRequest` because it must round within every bound the earlier stages enforce, and it reads each of them where its owner keeps it rather than from the request it receives:
+
+- `maxAllowed` and `minAllowed` from the resource's config in the container's `stageContext`;
+- the LimitRange's `min` and `max` from `stageContext.bound`;
+- the capacity from `podFit.room` (`nodefit.go`), which counts the containers running beside one exactly as `fitNodes` does (a classic init container alone, an unsized container with the request it declares, excluded sidecars included) and answers the most that container's request can be for the pod to fit. It is asked per container, in order, after the previous ones were rounded, so the pod never passes the capacity because two containers each rounded up. A Request without a fit (`nodeFit: Disabled`, a DaemonSet, an unread capacity) has no such bound.
+
+`declaresIntegerCPU` decides which containers qualify, from the container the chain sizes: the copy completed with the namespace's defaults. The rounding goes up, down when up passes the lowest of the upper bounds, and nowhere when down would go below 1 CPU or a lower bound the request currently satisfies. The stage is traced whenever the request was not an integer already, with `from` and, unless it rounded up, `bounded` naming the bound that stopped it. `integercpu_test.go` holds the table at `Compute`, and a sweep through the admission checker of `limitrange_test.go`: a rounded request and its limit pass every LimitRange. The CRD rule tying the field to `equalsToRequest` or `keepLimitRequestRatio` on CPU is what makes the limit side follow with no code of its own: both strategies derive the limit from the final request.
 
 #### The Policy pass
 

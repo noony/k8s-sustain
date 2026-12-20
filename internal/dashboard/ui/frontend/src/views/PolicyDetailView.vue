@@ -134,6 +134,10 @@ function fitsLargestNode(): boolean {
   return policy.value?.spec?.rightSizing?.nodeFit !== 'Disabled'
 }
 
+function keepsIntegerCPU(): boolean {
+  return policy.value?.spec?.rightSizing?.keepIntegerCPU === true
+}
+
 function updateTypes() {
   return policy.value?.spec?.rightSizing?.update?.types || policy.value?.update
 }
@@ -320,6 +324,10 @@ function renderYaml(p: typeof policy.value): string {
         <div class="rec-row">
           <span class="label">Fit requests to the largest node</span>
           <span class="value" data-test="node-fit">{{ fitsLargestNode() ? 'yes' : 'no' }}</span>
+        </div>
+        <div class="rec-row">
+          <span class="label">Keep integer CPU</span>
+          <span class="value" data-test="integer-cpu">{{ keepsIntegerCPU() ? 'yes' : 'no' }}</span>
         </div>
         <div class="rec-row">
           <span class="label">Autoscaler coordination</span>

@@ -22,6 +22,7 @@ type simulationSettings struct {
 	AutoscalerCoordination sustainv1alpha1.AutoscalerCoordination `json:"autoscalerCoordination"`
 	ExcludeInitContainers  bool                                   `json:"excludeInitContainers"`
 	NodeFit                sustainv1alpha1.NodeFit                `json:"nodeFit"`
+	KeepIntegerCPU         bool                                   `json:"keepIntegerCPU"`
 }
 
 func settingsOf(spec sustainv1alpha1.RightSizingSpec) simulationSettings {
@@ -30,6 +31,7 @@ func settingsOf(spec sustainv1alpha1.RightSizingSpec) simulationSettings {
 		AutoscalerCoordination: spec.AutoscalerCoordination,
 		ExcludeInitContainers:  spec.ExcludeInitContainers,
 		NodeFit:                cmp.Or(spec.NodeFit, sustainv1alpha1.NodeFitLargest),
+		KeepIntegerCPU:         spec.KeepIntegerCPU,
 	}
 }
 
@@ -39,6 +41,7 @@ func (s simulationSettings) rightSizing() sustainv1alpha1.RightSizingSpec {
 		AutoscalerCoordination: s.AutoscalerCoordination,
 		ExcludeInitContainers:  s.ExcludeInitContainers,
 		NodeFit:                s.NodeFit,
+		KeepIntegerCPU:         s.KeepIntegerCPU,
 	}
 }
 
@@ -135,6 +138,9 @@ func (s simulationSettings) violations() []settingsError {
 	}
 	if f := s.NodeFit; f != "" && f != sustainv1alpha1.NodeFitLargest && f != sustainv1alpha1.NodeFitDisabled {
 		out = append(out, settingsError{field: "nodeFit", msg: fmt.Sprintf("%q must be Largest or Disabled", f)})
+	}
+	if l := s.ResourcesConfigs.CPU.Limits; s.KeepIntegerCPU && !l.EqualsToRequest && !l.KeepLimitRequestRatio {
+		out = append(out, settingsError{field: "keepIntegerCPU", msg: "keepIntegerCPU requires the CPU limit strategy to be equalsToRequest or keepLimitRequestRatio"})
 	}
 	return out
 }

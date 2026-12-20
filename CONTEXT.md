@@ -46,7 +46,7 @@ An observed input that contributes one stage to a Recommendation: the CPU and me
 _Avoid_: metric, input (when one source is meant)
 
 **Trace**:
-The record of how a Recommendation was derived: for each container and resource, the stages that ran, in order, each with its value and its own facts — on the request (each signal's contribution, headroom, min/max clamp, autoscaler coordination and its factors, the fit to the largest node, the bound of the namespace's LimitRanges), then on the limit (the Policy's limit strategy, any signal that raises the limit, the bound of the namespace's LimitRanges, and the guard that raises a limit below the request to the request). Stored in the WorkloadRecommendation with the Recommendation it explains, never on its own.
+The record of how a Recommendation was derived: for each container and resource, the stages that ran, in order, each with its value and its own facts — on the request (each signal's contribution, headroom, min/max clamp, autoscaler coordination and its factors, the fit to the largest node, the bound of the namespace's LimitRanges, the rounding to integer CPU a Policy asks for), then on the limit (the Policy's limit strategy, any signal that raises the limit, the bound of the namespace's LimitRanges, and the guard that raises a limit below the request to the request). Stored in the WorkloadRecommendation with the Recommendation it explains, never on its own.
 _Avoid_: breakdown, explanation, debug info
 
 **Running resources**:

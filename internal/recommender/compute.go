@@ -127,6 +127,8 @@ type Request struct {
 	// fit is what the node fit judges the containers against as one pod; nil
 	// when the stage does not run.
 	fit *podFit
+	// integerCPU says the Policy keeps integer CPU; see keepIntegerCPU.
+	integerCPU bool
 }
 
 func (r Request) Now() time.Time { return r.now }
@@ -186,11 +188,12 @@ type containerSizing struct {
 	justified bool
 }
 
-// sizeContainers runs req's containers through their chain, in three steps
-// over the whole pod: the request side of every container (requestSide), the
-// node fit, which judges the requests together, then for every container the
-// namespace's bounds on its request (boundRequest) and its limit side
-// (limitChain), so each limit derives from the final request.
+// sizeContainers runs req's containers through their chain, in steps over the
+// whole pod: the request side of every container (requestSide), the node fit,
+// which judges the requests together, the namespace's bounds on every request
+// (boundRequest), the rounding to integer CPU, which judges them together
+// again (keepIntegerCPU), then every container's limit side (limitChain), so
+// each limit derives from the final request.
 func sizeContainers(req Request) []containerSizing {
 	out := make([]containerSizing, len(req.containers))
 	for i, c := range req.containers {
@@ -206,14 +209,18 @@ func sizeContainers(req Request) []containerSizing {
 	for _, res := range resourceKinds {
 		fitNodes(res, req.fit, out)
 	}
-	for i := range out {
-		for _, res := range resourceKinds {
-			if s := out[i].resources[res]; s != nil {
-				s.boundRequest(res)
-				s.limitSide(res)
+	each := func(stage func(*sizing, resourceKind)) {
+		for i := range out {
+			for _, res := range resourceKinds {
+				if s := out[i].resources[res]; s != nil {
+					stage(s, res)
+				}
 			}
 		}
 	}
+	each((*sizing).boundRequest)
+	keepIntegerCPU(req, out)
+	each((*sizing).limitSide)
 	return out
 }
 
@@ -242,8 +249,8 @@ func (cs containerSizing) recommendation() (workload.ContainerRecommendation, su
 }
 
 // sizing is one resource of one container on its way through the chain: its
-// request, final once the node fit and the namespace's bounds ran, then its
-// limit and trace.
+// request, final once the node fit, the namespace's bounds and the rounding
+// to integer CPU ran, then its limit and trace.
 type sizing struct {
 	request resource.Quantity
 	limit   limit
@@ -252,7 +259,8 @@ type sizing struct {
 	sc            stageContext
 	contributions []contributed
 	// winner is the contribution that set the request, -1 once an operator
-	// bound, the node fit or a LimitRange replaced it.
+	// bound, the node fit, a LimitRange or the rounding to integer CPU
+	// replaced it.
 	winner int
 	// stages are the request side's stages after the signals', in order.
 	stages []sustainv1alpha1.TraceStage

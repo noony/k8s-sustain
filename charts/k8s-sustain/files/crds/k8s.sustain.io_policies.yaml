@@ -66,6 +66,13 @@ spec:
                     description: ExcludeInitContainers skips init containers, including
                       restartable sidecars, for every workload this policy targets.
                     type: boolean
+                  keepIntegerCPU:
+                    description: 'KeepIntegerCPU rounds to an integer CPU the CPU
+                      request of every container declaring one whole number of CPUs,
+                      at least 1, as its CPU request and limit: up, or down where
+                      maxAllowed, the node fit or a LimitRange stops it. For pods
+                      the kubelet''s static CPU manager gives exclusive cores.'
+                    type: boolean
                   nodeFit:
                     default: Largest
                     description: NodeFit keeps a pod's requests within what the largest
@@ -448,6 +455,15 @@ spec:
                         type: object
                     type: object
                 type: object
+                x-kubernetes-validations:
+                - fieldPath: .keepIntegerCPU
+                  message: keepIntegerCPU requires the CPU limit strategy to be equalsToRequest
+                    or keepLimitRequestRatio
+                  rule: '!has(self.keepIntegerCPU) || !self.keepIntegerCPU || (has(self.resourcesConfigs)
+                    && has(self.resourcesConfigs.cpu) && has(self.resourcesConfigs.cpu.limits)
+                    && ((has(self.resourcesConfigs.cpu.limits.equalsToRequest) &&
+                    self.resourcesConfigs.cpu.limits.equalsToRequest) || (has(self.resourcesConfigs.cpu.limits.keepLimitRequestRatio)
+                    && self.resourcesConfigs.cpu.limits.keepLimitRequestRatio)))'
               selector:
                 description: Selector defines which namespaces and workloads this
                   policy applies to.
