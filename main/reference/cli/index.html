@@ -2425,7 +2425,7 @@ line, since a public-CA ingress on the same address would then fail with
 <tr>
 <td><code>--recycle-replacement-timeout</code></td>
 <td><code>5m</code></td>
-<td>In the eviction-fallback recycle path, how long to wait for a replacement pod to become Ready before aborting the loop. Increase on clusters where node autoscaling (Karpenter / cluster-autoscaler) regularly takes longer than the default.</td>
+<td>How long a replacement pod may take to arrive in the eviction path: how long to wait after an eviction for the workload to have its pods back and Ready before aborting the loop, and how long a pod already running the recommendation may stay unschedulable before the workload is Blocked. Increase on clusters where node autoscaling (Karpenter / cluster-autoscaler) regularly takes longer than the default.</td>
 </tr>
 <tr>
 <td><code>--recommendation-retention</code></td>
