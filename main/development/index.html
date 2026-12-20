@@ -2197,6 +2197,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#limitrange-bounds" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        LimitRange bounds
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#the-policy-pass" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2979,6 +2990,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#limitrange-bounds" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        LimitRange bounds
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#the-policy-pass" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -3364,7 +3386,11 @@ requests, <code>HistoryCalls()</code> every history fetch and its span, and
 assert what was fetched and how. The assembly's capacity port has its fake
 there too: <code>recommendertest.StaticCapacity{Capacity: capacity.Largest{…}}</code>
 serves one capacity to every read, <code>StaticCapacity{Err: …}</code> fails every read,
-and the zero value knows no capacity, so nothing is fitted to a node. Prefer
+and the zero value knows no capacity, so nothing is fitted to a node. So has
+its LimitRange port: <code>recommendertest.StaticBounds{ByNamespace: …}</code> serves each
+namespace the <code>limitrange.Bounds</code> it holds for it (build them with
+<code>limitrange.Of</code> from LimitRange objects), <code>StaticBounds{Err: …}</code> fails every
+read, and the zero value bounds nothing. Prefer
 driving
 <code>PolicyReconciler.Reconcile</code> end to end with the fake client and
 <code>StaticInputs</code>. The Prometheus adapter, <code>recommender.PromInputs</code>, is the only
@@ -3420,28 +3446,29 @@ runs. The full posture and the verification commands are documented in
 <a id="__codelineno-5-16" name="__codelineno-5-16" href="#__codelineno-5-16"></a>│   ├── inventory/         # Workload objects → identities (members, containers, age, Departed, governing Policy or Conflicted)
 <a id="__codelineno-5-17" name="__codelineno-5-17" href="#__codelineno-5-17"></a>│   ├── k8s/               # client.New helper used by webhook + dashboard, and the cache options of the controller's manager
 <a id="__codelineno-5-18" name="__codelineno-5-18" href="#__codelineno-5-18"></a>│   ├── ledger/            # Member health: retry backoff, Blocked, Warnings, identity health over its members, the requeue
-<a id="__codelineno-5-19" name="__codelineno-5-19" href="#__codelineno-5-19"></a>│   ├── logging/           # Shared zap logger setup
-<a id="__codelineno-5-20" name="__codelineno-5-20" href="#__codelineno-5-20"></a>│   ├── oomwatch/          # Live OOMKilled detection, re-triggers reconciles
-<a id="__codelineno-5-21" name="__codelineno-5-21" href="#__codelineno-5-21"></a>│   ├── prometheus/        # Prometheus HTTP API client + metric name constants
-<a id="__codelineno-5-22" name="__codelineno-5-22" href="#__codelineno-5-22"></a>│   ├── recommender/       # The one Request assembly per identity, recommendation signals (one module each), Compute composing their stages, and the batch-inputs port with its Prometheus adapter
-<a id="__codelineno-5-23" name="__codelineno-5-23" href="#__codelineno-5-23"></a>│   │   └── recommendertest/  # In-memory inputs and capacity adapters for tests
-<a id="__codelineno-5-24" name="__codelineno-5-24" href="#__codelineno-5-24"></a>│   ├── version/           # Build version
-<a id="__codelineno-5-25" name="__codelineno-5-25" href="#__codelineno-5-25"></a>│   ├── webhook/           # Admission webhook HTTP handler
-<a id="__codelineno-5-26" name="__codelineno-5-26" href="#__codelineno-5-26"></a>│   ├── wlrcache/          # WorkloadRecommendation lifecycle: every write (Request, Ensure, Record), verdict (Read, Held, Expired) and delete (Sweep, Release, Reap)
-<a id="__codelineno-5-27" name="__codelineno-5-27" href="#__codelineno-5-27"></a>│   └── workload/          # Applying a Recommendation: the Policy's apply choices, the classified apply result, container injection (requests never above limits), the patcher (one rule per kind), template/owner-ref helpers
-<a id="__codelineno-5-28" name="__codelineno-5-28" href="#__codelineno-5-28"></a>├── charts/
-<a id="__codelineno-5-29" name="__codelineno-5-29" href="#__codelineno-5-29"></a>│   ├── k8s-sustain/          # Operator chart
-<a id="__codelineno-5-30" name="__codelineno-5-30" href="#__codelineno-5-30"></a>│   └── k8s-sustain-policies/ # Policy objects chart
-<a id="__codelineno-5-31" name="__codelineno-5-31" href="#__codelineno-5-31"></a>├── hack/
-<a id="__codelineno-5-32" name="__codelineno-5-32" href="#__codelineno-5-32"></a>│   ├── docscheck/         # Docs drift guards (run by go test)
-<a id="__codelineno-5-33" name="__codelineno-5-33" href="#__codelineno-5-33"></a>│   ├── kindcontract/      # Every place a workload kind is registered in, checked against workload.SupportedKinds (run by go test)
-<a id="__codelineno-5-34" name="__codelineno-5-34" href="#__codelineno-5-34"></a>│   ├── signalcontract/    # The chart checked against every recommendation signal's Prometheus contract (run by go test)
-<a id="__codelineno-5-35" name="__codelineno-5-35" href="#__codelineno-5-35"></a>│   └── scenarios/         # kind end-to-end scenarios
-<a id="__codelineno-5-36" name="__codelineno-5-36" href="#__codelineno-5-36"></a>├── docs/                  # This documentation
-<a id="__codelineno-5-37" name="__codelineno-5-37" href="#__codelineno-5-37"></a>├── Dockerfile
-<a id="__codelineno-5-38" name="__codelineno-5-38" href="#__codelineno-5-38"></a>├── Makefile
-<a id="__codelineno-5-39" name="__codelineno-5-39" href="#__codelineno-5-39"></a>├── Makefile.scenarios     # kind end-to-end harness
-<a id="__codelineno-5-40" name="__codelineno-5-40" href="#__codelineno-5-40"></a>└── main.go
+<a id="__codelineno-5-19" name="__codelineno-5-19" href="#__codelineno-5-19"></a>│   ├── limitrange/        # What a namespace's LimitRanges ask of a container: bounds and defaults
+<a id="__codelineno-5-20" name="__codelineno-5-20" href="#__codelineno-5-20"></a>│   ├── logging/           # Shared zap logger setup
+<a id="__codelineno-5-21" name="__codelineno-5-21" href="#__codelineno-5-21"></a>│   ├── oomwatch/          # Live OOMKilled detection, re-triggers reconciles
+<a id="__codelineno-5-22" name="__codelineno-5-22" href="#__codelineno-5-22"></a>│   ├── prometheus/        # Prometheus HTTP API client + metric name constants
+<a id="__codelineno-5-23" name="__codelineno-5-23" href="#__codelineno-5-23"></a>│   ├── recommender/       # The one Request assembly per identity, recommendation signals (one module each), Compute composing their stages, and the batch-inputs port with its Prometheus adapter
+<a id="__codelineno-5-24" name="__codelineno-5-24" href="#__codelineno-5-24"></a>│   │   └── recommendertest/  # In-memory inputs, capacity and LimitRange adapters for tests
+<a id="__codelineno-5-25" name="__codelineno-5-25" href="#__codelineno-5-25"></a>│   ├── version/           # Build version
+<a id="__codelineno-5-26" name="__codelineno-5-26" href="#__codelineno-5-26"></a>│   ├── webhook/           # Admission webhook HTTP handler
+<a id="__codelineno-5-27" name="__codelineno-5-27" href="#__codelineno-5-27"></a>│   ├── wlrcache/          # WorkloadRecommendation lifecycle: every write (Request, Ensure, Record), verdict (Read, Held, Expired) and delete (Sweep, Release, Reap)
+<a id="__codelineno-5-28" name="__codelineno-5-28" href="#__codelineno-5-28"></a>│   └── workload/          # Applying a Recommendation: the Policy's apply choices, the classified apply result, container injection (requests never above limits), the patcher (one rule per kind), template/owner-ref helpers
+<a id="__codelineno-5-29" name="__codelineno-5-29" href="#__codelineno-5-29"></a>├── charts/
+<a id="__codelineno-5-30" name="__codelineno-5-30" href="#__codelineno-5-30"></a>│   ├── k8s-sustain/          # Operator chart
+<a id="__codelineno-5-31" name="__codelineno-5-31" href="#__codelineno-5-31"></a>│   └── k8s-sustain-policies/ # Policy objects chart
+<a id="__codelineno-5-32" name="__codelineno-5-32" href="#__codelineno-5-32"></a>├── hack/
+<a id="__codelineno-5-33" name="__codelineno-5-33" href="#__codelineno-5-33"></a>│   ├── docscheck/         # Docs drift guards (run by go test)
+<a id="__codelineno-5-34" name="__codelineno-5-34" href="#__codelineno-5-34"></a>│   ├── kindcontract/      # Every place a workload kind is registered in, checked against workload.SupportedKinds (run by go test)
+<a id="__codelineno-5-35" name="__codelineno-5-35" href="#__codelineno-5-35"></a>│   ├── signalcontract/    # The chart checked against every recommendation signal's Prometheus contract (run by go test)
+<a id="__codelineno-5-36" name="__codelineno-5-36" href="#__codelineno-5-36"></a>│   └── scenarios/         # kind end-to-end scenarios
+<a id="__codelineno-5-37" name="__codelineno-5-37" href="#__codelineno-5-37"></a>├── docs/                  # This documentation
+<a id="__codelineno-5-38" name="__codelineno-5-38" href="#__codelineno-5-38"></a>├── Dockerfile
+<a id="__codelineno-5-39" name="__codelineno-5-39" href="#__codelineno-5-39"></a>├── Makefile
+<a id="__codelineno-5-40" name="__codelineno-5-40" href="#__codelineno-5-40"></a>├── Makefile.scenarios     # kind end-to-end harness
+<a id="__codelineno-5-41" name="__codelineno-5-41" href="#__codelineno-5-41"></a>└── main.go
 </code></pre></div>
 <h2 id="running-locally-against-a-cluster">Running locally against a cluster<a class="headerlink" href="#running-locally-against-a-cluster" title="Permanent link">&para;</a></h2>
 <h3 id="start-the-controller">Start the controller<a class="headerlink" href="#start-the-controller" title="Permanent link">&para;</a></h3>
@@ -3645,16 +3672,18 @@ no field to any shared type.</p>
 the caller gives (<code>FetchInputs</code>) or at every instant of a span
 (<code>FetchHistory</code>), and <code>Compute</code> runs
 one chain per resource in a fixed order: on the request side base signals,
-adjusters, headroom, clamp, coordination and the node fit; on the limit side
-the Policy's limit strategy, limit adjusters and the guard (<code>limit.go</code>, whose
+adjusters, headroom, clamp, coordination, the node fit and the namespace's
+LimitRanges; on the limit side the Policy's limit strategy, limit adjusters,
+the namespace's LimitRanges and the guard (<code>limit.go</code>, whose
 <code>limitStrategies</code> is the one list of limit strategies, which <code>WithDefaults</code>
 reads too). Both sides run their signals alike (<code>contributionsTo</code>, then
 <code>stagesOf</code> for their trace stages), and every stage of a signal, its
 contribution and its trace entry, sizes with one <code>stageContext</code>: the
 identity's inputs, the resource's Policy config, the container as the
 identity holds it (the union of its members', with the requests and limits it
-declares, not a live pod's), the instant the Request computes as of, and on
-the limit side the final request. Each role combines its contributions its
+declares, completed with its namespace's defaults, not a live pod's), what its
+namespace's LimitRanges ask of the resource, the instant the Request computes
+as of, and on the limit side the final request. Each role combines its contributions its
 own way: base contributions by taking the highest, a tie going to the first in
 <code>signals</code> order (<code>requestOf</code>); an adjuster's only when it is above the value
 so far; a limit adjuster's only when, rounded up to a whole millicore or MiB,
@@ -4122,11 +4151,12 @@ size and a TTL, not a new mechanism.</p>
 <h4 id="per-identity-computation-under-owner-name-grouping">Per-identity computation under owner-name grouping<a class="headerlink" href="#per-identity-computation-under-owner-name-grouping" title="Permanent link">&para;</a></h4>
 <p>The computation unit is the identity, not the workload object: a group of workloads sharing an owner-name produces exactly one computation and one write, against the union of the members' containers. Computing per member would give the single shared <code>WorkloadRecommendation</code> several competing answers, with the survivor decided by whichever member's goroutine finished last. Retry backoff is also per member: an identity is withheld from the fetch only when every member is backed off, so one failing member cannot deny its healthy siblings their inputs.</p>
 <h4 id="the-request-assembly">The Request assembly<a class="headerlink" href="#the-request-assembly" title="Permanent link">&para;</a></h4>
-<p><code>recommender.Assemble(ctx, inputs, autoscalers, nodes, now, spec, identities)</code> is the one place an identity becomes what <code>recommender.Compute</code> takes, for the controller's pass, a <a href="#dashboard-simulations">Simulation</a> and a batch simulation alike. In: a Policy's right-sizing spec, <code>inventory.Identity</code> values, the inputs port, an <code>Autoscalers</code> port (<code>autoscaler.NamespacedSnapshot</code>, which lists each namespace's HPAs and ScaledObjects once), a <code>Capacity</code> port (<code>capacity.Reader</code>, the <a href="#node-capacity">node capacity</a>) and a clock. Out, per identity: its <code>Request</code>, the <code>autoscaler.Group</code> of its members, or the error that made its inputs unreadable. Behind it:</p>
+<p><code>recommender.Assemble(ctx, inputs, autoscalers, nodes, bounds, now, spec, identities)</code> is the one place an identity becomes what <code>recommender.Compute</code> takes, for the controller's pass, a <a href="#dashboard-simulations">Simulation</a> and a batch simulation alike. In: a Policy's right-sizing spec, <code>inventory.Identity</code> values, the inputs port, an <code>Autoscalers</code> port (<code>autoscaler.NamespacedSnapshot</code>, which lists each namespace's HPAs and ScaledObjects once), a <code>Capacity</code> port (<code>capacity.Reader</code>, the <a href="#node-capacity">node capacity</a>), a <code>Bounds</code> port (<code>limitrange.Reader</code>, the <a href="#limitrange-bounds">LimitRange bounds</a>) and a clock. Out, per identity: its <code>Request</code>, the <code>autoscaler.Group</code> of its members, or the error that made its inputs unreadable. Behind it:</p>
 <ul>
 <li>the containers recommended (<code>ContainersOf</code>, where the controller and Simulations apply <code>excludeInitContainers</code>): the identity's, its init containers too unless the spec excludes them, which also sizes the fetch; an identity with no containers at all (one the inventory has not seen) is recommended for every container its inputs report;</li>
 <li>the autoscaler: each member the identity's containers come from (<code>Identity.Contributors</code>) is looked up under its own name, and the first in name order that has one shapes the Recommendation (<code>ForIdentity</code>); a departed identity has none. The reads run while the inputs are fetched, each namespace's in order in a goroutine of its own, a few namespaces at once (<code>autoscalerReadConcurrency</code>), and the assembly waits for them before it returns. <code>NamespacedSnapshot</code> caches no failed read, so the assembly stops reading a namespace once a read of it failed: every identity of that namespace is recommended uncoordinated, at the cost of one failed read and one log line per namespace;</li>
 <li>the node fit: what the largest node can hold, read from the <code>Capacity</code> port once per assembly, while the inputs are fetched, and only when the spec fits an identity of the batch (<code>nodeFit</code> is not <code>Disabled</code> and one is not a DaemonSet's). Each fitted identity's Request then carries the capacity with how its containers share a pod: which are classic init containers, fitted alone, and which sidecars the spec excludes, counted with the requests they declare. A failed read is logged once and leaves every identity of the batch unfitted;</li>
+<li>the LimitRange bounds: what each identity's namespace asks, read from the <code>Bounds</code> port once per namespace per assembly, a few namespaces at once (<code>boundsReadConcurrency</code>), while the inputs are fetched. Each Request carries its namespace's bounds, and its containers as the apiserver completes them with the namespace's defaults (<code>defaulted</code>): copies, because the inventory's containers are shared with the informer cache. An excluded sidecar counts in the node fit with its defaulted request too. A failed read is logged once for its namespace and leaves that namespace's identities unbounded;</li>
 <li>the spec's resources with every default explicit (<code>WithDefaults</code>: the window, the percentile and headroom unless the request is kept, <code>keepLimit</code> when no strategy is set), which the fetch and the computation both use and a Simulation returns as its effective settings;</li>
 <li>one instant per batch, read from <code>now</code> once, before the fetch, and handed to it: every query is evaluated as of it, and the live decorator merges only the kills at or before it, so the age gate, the inputs and the live OOM window are judged as of one instant. The caller owns the clock: the controller passes <code>PolicyReconciler.Clock</code>, the dashboard <code>Server.Clock</code>. Both readers must hold one, and a test fixes the instant with a fake one.</li>
 </ul>
@@ -4134,7 +4164,12 @@ size and a TTL, not a new mechanism.</p>
 <h4 id="node-capacity">Node capacity<a class="headerlink" href="#node-capacity" title="Permanent link">&para;</a></h4>
 <p><code>internal/capacity</code> answers one question: per resource, the most a pod can request on any node now (<code>capacity.Largest</code>). <code>capacity.Reader</code> lists the Nodes and the Pods, keeps the nodes that are <code>Ready</code> and not cordoned, subtracts from each one's <code>allocatable</code> what its live DaemonSet-owned pods request (as the scheduler counts a pod: its long-running containers together, or its hungriest init container beside the sidecars started before it, plus overhead), and keeps the highest CPU and the highest memory independently. A node with nothing left is no capacity rather than a capacity of zero, so a cluster with no schedulable node fits nothing.</p>
 <p>The controller and the dashboard each hold one <code>Reader</code> for the life of the process (<code>PolicyReconciler.Capacity</code>, <code>Server.Capacity</code>, both required: <code>Reconcile</code> and the dashboard's <code>NewHTTPServer</code> return an error without one), served through <code>cache.ReadThrough</code> for one minute: every pass and every Simulation within the minute share one read, concurrent ones one fetch, and a failed read is not kept. The controller reads through its manager's informers, whose Node informer drops <code>status.images</code> (<code>k8s.ManagerCache</code>); the dashboard's client is uncached, so its read is two Lists a minute at most, and only while Simulations run.</p>
-<p>The stage that uses it, <code>fitNodes</code> in <code>internal/recommender/nodefit.go</code>, is not a signal: it reads nothing from Prometheus and judges the pod, not a container. <code>Compute</code> therefore sizes in three passes (<code>sizeContainers</code>): <code>requestSide</code> for every container and resource, <code>fitNodes</code> per resource over all of them, then <code>limitSide</code>, which closes each request trace and runs the limit chain on the fitted request. A stage that must see several containers at once goes between the first and the last pass; one that judges a container alone stays in <code>requestSide</code> or the limit chain. A history (<code>ComputeRange</code>) runs the same three passes at each instant, with the capacity the Request was assembled with.</p>
+<p>The stage that uses it, <code>fitNodes</code> in <code>internal/recommender/nodefit.go</code>, is not a signal: it reads nothing from Prometheus and judges the pod, not a container. <code>Compute</code> therefore sizes in three passes (<code>sizeContainers</code>): <code>requestSide</code> for every container and resource, <code>fitNodes</code> per resource over all of them, then per container <code>boundRequest</code>, the <a href="#limitrange-bounds">LimitRange bound</a> on the request, and <code>limitSide</code>, which closes each request trace and runs the limit chain on the final request. A stage that must see several containers at once goes between the first and the last pass; one that judges a container alone stays in <code>requestSide</code> or the limit chain. A history (<code>ComputeRange</code>) runs the same three passes at each instant, with the capacity the Request was assembled with.</p>
+<h4 id="limitrange-bounds">LimitRange bounds<a class="headerlink" href="#limitrange-bounds" title="Permanent link">&para;</a></h4>
+<p><code>internal/limitrange</code> answers what a namespace's LimitRanges ask of a container. <code>limitrange.Of</code> reduces the LimitRanges of one namespace to <code>Bounds</code>, one <code>Bound</code> per resource a Recommendation sizes: from their <code>type: Container</code> items alone, the highest <code>min</code>, the lowest <code>max</code>, the lowest <code>maxLimitRequestRatio</code>, the lowest default limit and the highest default request, with <code>DefaultLimitDiffers</code> set when two LimitRanges default different limits (within one LimitRange a later item's default replaces an earlier one's, as the apiserver applies them). It reads the defaults as stored, since the apiserver completes a LimitRange when it is written (a missing default limit with the <code>max</code>, a missing default request with the default limit or the <code>min</code>). <code>Bounds.Defaulted</code> completes a container as the apiserver does before anything validates it, on a copy; <code>Bound.AdmitsRatio</code> repeats the apiserver's own ratio arithmetic, float64 on milli-values, because that rounding is what admits or rejects a pod. <code>limitrange.Reader</code> Lists a namespace at every read and keeps nothing: the assembly reads each namespace once, and a LimitRange is honoured by the first assembly after it changed.</p>
+<p>The controller and the dashboard each hold one reader (<code>PolicyReconciler.Bounds</code>, <code>Server.Bounds</code>, both required: <code>Reconcile</code> and the dashboard's <code>NewHTTPServer</code> return an error without one). The controller reads through its manager's LimitRange informer; the dashboard's client is uncached, so a Simulation costs one List of its namespace and a batch simulation one per namespace. The webhook holds none.</p>
+<p>The stages are in <code>internal/recommender/limitrange.go</code>, and like the node fit they are not signals. <code>boundRequest</code> closes the request side after <code>fitNodes</code>: <code>min</code>, then the request a kept limit needs under the ratio (<code>keptLimit</code> asks the limit strategy, whose kept limit does not depend on the request), then <code>max</code>, which wins. <code>boundLimit</code> runs in <code>limitChain</code> after the limit adjusters and before the guard, on whatever limit the strategy left: a value is clamped to <code>min</code>, <code>max</code> and what the ratio admits over the final request, and a missing one (removed by <code>noLimit</code>, or never declared) is set where the namespace asks for a limit or defaults one. A kept limit that nothing defines (<code>Bounds.LimitUndefined</code>: the container declares none and the defaults differ, carried to the stage as <code>stageContext.limitUndefined</code>) is set too, to the lowest default the container was completed with, so no order of the LimitRanges gives the pod another one. Each stage is traced only when it changed the value or set such a limit, with the bounds that moved it, and then no signal determined the value. Quantities are rounded to a whole millicore or byte in the resource's own format (<code>atLeast</code>, <code>atMost</code>), since <code>scaleByRatio</code> tells memory from CPU by the format.</p>
+<p><code>limitrange_test.go</code> in <code>internal/recommender</code> holds the property the stages exist for: <code>namespaceRanges</code> re-implements the apiserver's defaulting and <code>type: Container</code> validation on its own, <code>admit</code> runs a container through what happens around the webhook (defaults, <code>workload.Inject</code>, defaults again, validation), and every row of the strategy × constraint table, plus a sweep over every combination of constraints, declared resources and usage, with and without a second LimitRange defaulting other values, must be admitted in every order the apiserver may list the LimitRanges in. A change to either stage keeps that test green.</p>
 <h4 id="the-policy-pass">The Policy pass<a class="headerlink" href="#the-policy-pass" title="Permanent link">&para;</a></h4>
 <p><code>Reconcile</code> reads the Policy, handles deletion and the finalizer, takes the <code>inventory.TakeForPolicy</code> snapshot, and runs one pass over it (<code>runPass</code> in <code>internal/controller/pass.go</code>). Everything after the pass consumes the <strong>report</strong> it returns, one entry per identity on the work-list (its key, whether it is departed, whether it was fetched and, if so, its outcome, whether its fetch resolved, whether a departed identity failed, one <code>applyResult</code> per live member, the Recommendation a live identity holds for the Policy after the pass, and what computing it found: its autoscaler, whether its members disagree on it, and the containers the OOM floor determined): the <a href="#apply-results-and-the-ledger">ledger</a> settles the member results (<code>Ledger.Settle</code>) and answers each live identity's health, its failed members and the Warnings to emit, which <code>warn</code> emits, the <a href="#metric-series">series publisher</a> publishes what the report and that answer describe, the <a href="#sweep-grace">sweep</a> runs against the snapshot, as of its <code>TakenAt</code>, <code>passCondition</code> derives the <code>Ready</code> condition from the identities that failed (<code>passReport.failed</code>) and those Blocked, and the ledger schedules the requeue. The pass keeps no state between passes, and no step reads another's struct fields: each takes what it needs from the earlier steps' return values, in the order the pass calls them.</p>
 <ul>

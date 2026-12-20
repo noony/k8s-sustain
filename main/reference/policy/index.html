@@ -2677,13 +2677,13 @@ actively right-size. Inspect the resulting recommendations with
 <td><code>minAllowed</code></td>
 <td>Quantity</td>
 <td>—</td>
-<td>Floor value for the computed request. Must be <code>&lt;= maxAllowed</code> if both are set.</td>
+<td>Floor value for the computed request. Must be <code>&lt;= maxAllowed</code> if both are set. The <code>max</code> of a <a href="../../concepts/recommendation-pipeline/#limitranges">LimitRange</a> in the workload's namespace wins over it.</td>
 </tr>
 <tr>
 <td><code>maxAllowed</code></td>
 <td>Quantity</td>
 <td>—</td>
-<td>Cap value for the computed request. Must be <code>&gt;= minAllowed</code> if both are set.</td>
+<td>Cap value for the computed request. Must be <code>&gt;= minAllowed</code> if both are set. The <code>min</code> of a <a href="../../concepts/recommendation-pipeline/#limitranges">LimitRange</a> in the workload's namespace wins over it, and so does the request a kept limit needs under the LimitRange's <code>maxLimitRequestRatio</code>.</td>
 </tr>
 </tbody>
 </table>
@@ -2716,7 +2716,7 @@ actively right-size. Inspect the resulting recommendations with
 <tr>
 <td><code>noLimit</code></td>
 <td>bool</td>
-<td>Remove the limit entirely</td>
+<td>Remove the limit entirely. Where a <a href="../../concepts/recommendation-pipeline/#limitranges">LimitRange</a> in the workload's namespace sets a <code>max</code> or a <code>maxLimitRequestRatio</code> for the resource, or defaults a limit, the limit cannot be removed: it is set to the most permissive value the namespace admits instead</td>
 </tr>
 <tr>
 <td><code>requestsLimitsRatio</code></td>
@@ -2726,6 +2726,7 @@ actively right-size. Inspect the resulting recommendations with
 </tbody>
 </table>
 <p>Whatever the strategy, a limit never ends below the request: the API server rejects such a pod and such a resize, so a kept limit the new request outgrows (an OOM floor, headroom, <code>minAllowed</code> or autoscaler coordination can each push it there) is raised to the request. The request is never lowered to fit the limit. The <code>WorkloadRecommendation</code>'s trace records the raise as its <code>guard</code> stage. The webhook and the in-place resize hold the same line when they write a container: when the limit it would end up with is below its request — a limit kept from a pod whose running limit differs from its template, or a limit decrease applied while the <a href="#downsize-threshold">downsize threshold</a> withholds the request's — they raise that limit to the request.</p>
+<p>Whatever the strategy too, the request and the limit stay within the LimitRanges of the workload's namespace, which the API server enforces on every pod and every resize: a derived limit above the namespace's <code>max</code> or <code>maxLimitRequestRatio</code> is lowered, a kept limit above the <code>max</code> is set to the <code>max</code>, and the request rises to meet a kept limit the ratio applies to. In a namespace whose LimitRanges default different limits, a container that declares none has the lowest of them set explicitly, even under <code>keepLimit</code>, so its pods do not depend on which default the API server applies. The trace records each as a <code>limitRange</code> stage. See <a href="../../concepts/recommendation-pipeline/#limitranges">LimitRanges</a>.</p>
 <p>A change to a container's limits alone, its requests already matching within the <a href="#downsize-threshold">downsize</a> and <a href="#upsize-threshold">upsize</a> thresholds, never evicts a pod: it is resized in place where the cluster supports it, and otherwise waits for the pod's replacement, which the webhook gives the new limits. Such a pod is not counted as drift. A limit raised because the request rose is part of that request change. See <a href="../../concepts/in-place-updates/#changes-that-never-evict-a-pod">Changes that never evict a pod</a>.</p>
 <h4 id="downsize-threshold"><code>cpu.downsizeThreshold</code> / <code>memory.downsizeThreshold</code><a class="headerlink" href="#downsize-threshold" title="Permanent link">&para;</a></h4>
 <p>Suppresses pod recycling for resource <strong>decreases</strong> that are too small to be

@@ -805,6 +805,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#limitranges" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        LimitRanges
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#diagram" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1936,6 +1947,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#limitranges" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        LimitRanges
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#diagram" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2127,9 +2149,9 @@ requests apply on next pod creation via webhook injection.</p>
 </tbody>
 </table>
 <p>A signal's stage sits on the request side (base or adjuster) or on the limit side (limit adjuster: can only raise the limit the strategy set). No built-in signal is a limit adjuster yet. Base signals combine by max: when several contribute to one resource, the highest contribution sets the request, a tie going to the first in their fixed order, and the trace marks it as the determining stage. An adjuster only replaces the value the base signals set when it is higher. Today each resource has one base signal, its usage.</p>
-<p>Every stage of a signal works from the same context: the resource's Policy settings, the container as the identity declares it (the union of its members' containers, with the requests and limits they declare, not a live pod's), the instant the computation runs as of, and, on the limit side, the final request.</p>
-<p>Every resource goes through the same fixed chain. Request side: base signals, adjusters, headroom, the min/max clamp, autoscaler coordination, then the fit to the largest node. Limit side: the Policy's limit strategy applied to the final request, limit adjusters, then the guard. The order is not configurable.</p>
-<p>The chain runs in three passes over the identity's containers: the request side of every container up to coordination, the node fit, which judges the pod as a whole, then the limit side of every container, so each limit derives from the fitted request.</p>
+<p>Every stage of a signal works from the same context: the resource's Policy settings, the container as the identity declares it (the union of its members' containers, with the requests and limits they declare, not a live pod's), completed with the defaults of its namespace's <a href="#limitranges">LimitRanges</a>, the instant the computation runs as of, and, on the limit side, the final request.</p>
+<p>Every resource goes through the same fixed chain. Request side: base signals, adjusters, headroom, the min/max clamp, autoscaler coordination, the fit to the largest node, then the namespace's LimitRanges. Limit side: the Policy's limit strategy applied to the final request, limit adjusters, the namespace's LimitRanges, then the guard. The order is not configurable.</p>
+<p>The chain runs in three passes over the identity's containers: the request side of every container up to coordination, the node fit, which judges the pod as a whole, then for every container the LimitRange bound on its request and its limit side, so each limit derives from the final request.</p>
 <h2 id="stages">Stages<a class="headerlink" href="#stages" title="Permanent link">&para;</a></h2>
 <p>The recommender runs each container through the following stages, in order:</p>
 <ol>
@@ -2145,7 +2167,7 @@ requests apply on next pod creation via webhook injection.</p>
 <li><strong>Keep request.</strong> When <code>requests.keepRequest: true</code> is set for a resource, its request and limit are left unchanged and the remaining stages are skipped for that resource.</li>
 <li><strong>Query.</strong> Read the percentile-of-usage from a recording rule over the configured window (<code>spec.rightSizing.resourcesConfigs.&lt;cpu|memory&gt;.window</code>). The signal is a genuine per-pod percentile: <code>quantile_over_time(p, …[window])</code> over the <code>k8s_sustain:workload_max_pod_&lt;cpu|memory&gt;</code> recording rule, which at each instant is the <strong>busiest replica</strong> (<code>max by</code> across pods, per container). The query reads that rule as a plain range vector at the rule's own 1m evaluation interval; raising that interval to cut Prometheus load would coarsen every recommendation percentile. Collapsing across pods in the recording rule (rather than at query time) keeps this scan cheap — one series per workload×container — and immune to pod-name churn, since dead pods drop out of the <code>max</code>. Because the percentile already covers the hottest replica, there is <strong>no replica division and no separate per-pod floor</strong>.</li>
 <li>
-<p><strong>OOM floor (memory only, per container).</strong> When THIS container OOM'd in the last 24 h (<code>k8s_sustain:workload_oom_24h</code> keeps the <code>container</code> label, so the recency check is per-container, and counts each <a href="../../reference/recording-rules/#k8s_sustaincontainer_oom_kills">kill</a> once, for 24 h after it happened), its memory recommendation is floored at <code>max(peak_working_set_24h, oom_time_limit × 1.20)</code> before headroom. The floor never applies to innocent siblings: if container A OOMs, a sidecar B in the same pod keeps its pure percentile recommendation — even though the (non-OOM-scoped) peak rule reports a 24h high-water mark for B — and B gets no memory recommendation via the OOM bypass if it has no usage data. Two anchors are combined so the floor degrades gracefully: the peak working-set is precise when cAdvisor observes it, while the OOM-time limit bump is the safety net when peak is unreliable (cgroup v2 / sub-scrape OOM kills can hide the real high-water). The bump factor (<code>1.20</code>, matching VPA's <code>MemoryBumpUpRatio</code>) lifts the recommendation above the limit the kernel killed at, breaking the OOM loop. The OOM-time limit is the last limit the killed container instance ran at (<a href="../../reference/recording-rules/#k8s_sustaincontainer_oom_kill_limitbytes"><code>container_oom_kill_limit:bytes</code></a>), so neither k8s-sustain's response to the kill nor a limit from before a raise that preceded it is taken for it. It only refreshes when a new OOM kill is recorded, so once the workload fits after a bump, the recorded limit stays at its pre-bump value and stops growing. The metric <code>k8s_sustain_oom_floor_applied_total{container}</code> increments when the floor determined the final request: it beat the percentile and neither a min/max clamp, before or after coordination, nor the node fit replaced the value (the <code>determined</code> fact of the trace's <code>oomFloor</code> stage).</p>
+<p><strong>OOM floor (memory only, per container).</strong> When THIS container OOM'd in the last 24 h (<code>k8s_sustain:workload_oom_24h</code> keeps the <code>container</code> label, so the recency check is per-container, and counts each <a href="../../reference/recording-rules/#k8s_sustaincontainer_oom_kills">kill</a> once, for 24 h after it happened), its memory recommendation is floored at <code>max(peak_working_set_24h, oom_time_limit × 1.20)</code> before headroom. The floor never applies to innocent siblings: if container A OOMs, a sidecar B in the same pod keeps its pure percentile recommendation — even though the (non-OOM-scoped) peak rule reports a 24h high-water mark for B — and B gets no memory recommendation via the OOM bypass if it has no usage data. Two anchors are combined so the floor degrades gracefully: the peak working-set is precise when cAdvisor observes it, while the OOM-time limit bump is the safety net when peak is unreliable (cgroup v2 / sub-scrape OOM kills can hide the real high-water). The bump factor (<code>1.20</code>, matching VPA's <code>MemoryBumpUpRatio</code>) lifts the recommendation above the limit the kernel killed at, breaking the OOM loop. The OOM-time limit is the last limit the killed container instance ran at (<a href="../../reference/recording-rules/#k8s_sustaincontainer_oom_kill_limitbytes"><code>container_oom_kill_limit:bytes</code></a>), so neither k8s-sustain's response to the kill nor a limit from before a raise that preceded it is taken for it. It only refreshes when a new OOM kill is recorded, so once the workload fits after a bump, the recorded limit stays at its pre-bump value and stops growing. The metric <code>k8s_sustain_oom_floor_applied_total{container}</code> increments when the floor determined the final request: it beat the percentile and no min/max clamp, before or after coordination, node fit or LimitRange replaced the value (the <code>determined</code> fact of the trace's <code>oomFloor</code> stage).</p>
 <p>The floor also fires when the in-memory <a href="../architecture/#pod-oom-watcher">Pod OOM watcher</a> saw this container killed in the last 30 minutes, before the recording rule surfaces it; that kill also bypasses the age gate. The controller's inputs fetcher merges the watcher's kills into each identity's OOM inputs as of the pass's instant (a kill after it waits for the next pass), so the floor treats both sources alike; the dashboard's simulations have no watcher and see the Prometheus kills only. Its anchor is the memory limit the kubelet had actually applied at the kill (<code>ContainerStatus.Resources</code>), combined with the Prometheus anchor by <code>max()</code>: Prometheus survives a controller restart but records a kill's limit minutes after the kill, while the live record is immediate but in-memory only. Reading the <em>applied</em> limit rather than the spec keeps the anchor from compounding on the pipeline's own previous output.
 5. <strong>Headroom.</strong> Multiply by <code>(1 + headroom/100)</code> to add a safety buffer.
 6. <strong>Clamp.</strong> Floor to <code>minAllowed</code>, cap at <code>maxAllowed</code> (when set). <code>maxAllowed</code> always wins, including over the OOM floor.
@@ -2154,9 +2176,11 @@ requests apply on next pod creation via webhook injection.</p>
 - <strong>Replica-budget correction (CPU only).</strong> When <code>autoscalerCoordination.replicaBudgetAnchor</code> is set, multiply the CPU request by <code>clamp(current_replicas / target_replicas, 0.5, 2.0)</code>, where <code>target_replicas = round(min + anchor × (max - min))</code> — see <a href="../autoscaler-coordination/#replica-budget-correction-opt-in">Autoscaler Coordination</a>.
 - <strong>Clamp again.</strong> The clamps from step 6 are re-applied so explicit policy caps survive coordination.
 8. <strong>Node fit.</strong> Unless the Policy sets <code>nodeFit: Disabled</code>, the pod's requests are kept within what the largest node can hold — see <a href="#node-fit">Node fit</a>. DaemonSets are never fitted.
-9. <strong>Limit strategy.</strong> Apply the <code>limits</code> strategy to the final request: <code>equalsToRequest</code>, <code>requestsLimitsRatio</code> (request × ratio) and <code>keepLimitRequestRatio</code> (request × the container's current limit-to-request ratio) derive a limit; <code>noLimit</code> removes it; <code>keepLimit</code>, the default, keeps the container's own limit. <code>keepLimitRequestRatio</code> keeps the container's limit when it has no request or no limit to take a ratio from.
-10. <strong>Limit adjusters.</strong> Each limit-side signal may raise the limit, never remove it or give one to a container without. No built-in signal runs here yet.
-11. <strong>Guard.</strong> When a limit results, derived or kept, and it is below the final request, it is raised to the request: the apiserver rejects a pod whose limit is below its request, and the request may carry the OOM floor, so the limit gives way, never the request. In practice this concerns kept limits (<code>keepLimit</code> or no strategy, and <code>keepLimitRequestRatio</code> without a ratio): the OOM floor, headroom, <code>minAllowed</code> or coordination can each push a request above the limit the container runs. A removed limit needs no guard.</p>
+9. <strong>LimitRange, on the request.</strong> The request is raised to the <code>min</code> and capped at the <code>max</code> of the namespace's LimitRanges, and raised to meet a kept limit their ratio applies to — see <a href="#limitranges">LimitRanges</a>. This bound wins over every stage before it.
+10. <strong>Limit strategy.</strong> Apply the <code>limits</code> strategy to the final request: <code>equalsToRequest</code>, <code>requestsLimitsRatio</code> (request × ratio) and <code>keepLimitRequestRatio</code> (request × the container's current limit-to-request ratio) derive a limit; <code>noLimit</code> removes it; <code>keepLimit</code>, the default, keeps the container's own limit. <code>keepLimitRequestRatio</code> keeps the container's limit when it has no request or no limit to take a ratio from.
+11. <strong>Limit adjusters.</strong> Each limit-side signal may raise the limit, never remove it or give one to a container without. No built-in signal runs here yet.
+12. <strong>LimitRange, on the limit.</strong> The limit is kept within the <code>max</code> and the ratio of the namespace's LimitRanges, and a limit the Policy removes is set where the namespace would hand a default one back — see <a href="#limitranges">LimitRanges</a>.
+13. <strong>Guard.</strong> When a limit results, derived or kept, and it is below the final request, it is raised to the request: the apiserver rejects a pod whose limit is below its request, and the request may carry the OOM floor, so the limit gives way, never the request. In practice this concerns kept limits (<code>keepLimit</code> or no strategy, and <code>keepLimitRequestRatio</code> without a ratio): the OOM floor, headroom, <code>minAllowed</code> or coordination can each push a request above the limit the container runs. A removed limit needs no guard. The guard breaks no LimitRange: the request is within the namespace's <code>max</code>, and a limit equal to its request passes every ratio.</p>
 </li>
 </ol>
 <p>Every stage that runs is recorded in the identity's <code>WorkloadRecommendation</code> as the <a href="#trace">trace</a>.</p>
@@ -2168,6 +2192,55 @@ requests apply on next pod creation via webhook injection.</p>
 <p><strong>The floor.</strong> A request is never lowered below what its signals read — the highest of the usage percentile and the OOM floor, before headroom — nor below <code>minAllowed</code>. The fit therefore trims only headroom and coordination. Observed usage is itself proof that a node held the container, which keeps a cluster whose large nodes exist only on demand (node auto-provisioning, a pool scaled to zero) from being sized down to the small nodes present when the pass ran. A container its floor holds leaves the others to give up more; when the floors alone exceed the capacity, every request stays at its floor.</p>
 <p>A request the fit lowered was set by no signal: the <code>determined</code> fact of an <code>oomFloor</code> stage is <code>false</code> then, as after a clamp.</p>
 <p>What the fit does not model: node selectors, taints, tolerations and affinity. A pod restricted to a node pool smaller than the cluster's largest node can still get a request that pool cannot hold. A DaemonSet's pods must fit every node the DaemonSet targets rather than the largest one, so DaemonSet identities are left as computed.</p>
+<h2 id="limitranges">LimitRanges<a class="headerlink" href="#limitranges" title="Permanent link">&para;</a></h2>
+<p>The apiserver rejects a pod whose containers break a LimitRange of its namespace, and refuses a resize toward such values. It validates the pod after the webhook has injected into it, so the webhook failing open does not help: it did not fail. A Recommendation therefore satisfies the LimitRanges of its namespace, whatever the Policy asks.</p>
+<p><strong>What is read.</strong> The controller and the dashboard read a namespace's LimitRanges when they assemble its identities, once per namespace per pass or Simulation. Only <code>type: Container</code> items count. A container must satisfy every LimitRange of its namespace, so the bounds of a resource are the highest <code>min</code>, the lowest <code>max</code> and the lowest <code>maxLimitRequestRatio</code> across them. When the read fails, the namespace's identities are computed without bounds and the failure is logged once for the namespace. The webhook reads no LimitRange: one created or changed between two passes is honoured from the next pass on.</p>
+<p><strong>Defaults.</strong> The apiserver completes a pod's missing requests and limits with the namespace's <code>defaultRequest</code> and <code>default</code> before the webhook sees it. The chain sizes each container as completed that way, so <code>keepLimit</code>, <code>keepLimitRequestRatio</code> and the guard work from the limit the pod is admitted with rather than from none. A container declaring a limit and no request is not given the default request: the apiserver has already set its request to its limit.</p>
+<p><strong>Differing defaults.</strong> When several LimitRanges default different limits for a resource, which one a container gets depends on the order the apiserver lists them in, which nothing fixes. The chain sizes a container that declares no limit with the lowest of them, and the Recommendation sets that limit explicitly, even under <code>keepLimit</code>, so the pod is the same whichever LimitRange is applied first. Where the defaults agree, or one LimitRange alone defaults a limit, the limit is left to the default. Differing default requests need no such rule, since the Recommendation sets the request of every resource it recommends; the chain reads the highest of them where it reads a declared request (the ratio <code>keepLimitRequestRatio</code> keeps, and a container the node fit counts without sizing).</p>
+<p><strong>The request.</strong> The last stage of the request side raises the request to the <code>min</code> and caps it at the <code>max</code>. When the container keeps its limit (<code>keepLimit</code>, or <code>keepLimitRequestRatio</code> without a ratio to keep) and a <code>maxLimitRequestRatio</code> applies, the stage also raises the request to the lowest value the ratio admits under that limit: the limit holds and the request rises to meet it, so the container gets no less than it had.</p>
+<p><strong>The limit.</strong> After the limit strategy and the limit adjusters, and before the guard:</p>
+<ul>
+<li>a limit is capped at the <code>max</code> and at what the ratio admits over the request, and raised to the <code>min</code>. So a derived limit above the ratio is lowered to request × ratio, and a kept limit above the <code>max</code> is set to the <code>max</code>;</li>
+<li>a container cannot stay without a limit where the namespace sets a <code>max</code> or a ratio for the resource, or defaults a limit: the apiserver would reject the pod, or run again after the webhook and hand the default back. <code>noLimit</code> therefore removes the limit only where the namespace asks for none and defaults none. Elsewhere the limit is set to the most permissive value the namespace admits: the <code>max</code> when there is one, otherwise the larger of the default limit and the request, and with a ratio never more than request × ratio;</li>
+<li>a kept limit that came from differing defaults is set, as described above.</li>
+</ul>
+<p><strong>Precedence of bounds.</strong> Bounds apply in the order of the chain, and a later one wins:</p>
+<table>
+<thead>
+<tr>
+<th>Bound</th>
+<th>Gives way to</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>OOM floor</td>
+<td><code>maxAllowed</code>; the LimitRange's <code>max</code></td>
+</tr>
+<tr>
+<td><code>minAllowed</code></td>
+<td><code>maxAllowed</code>; the LimitRange's <code>max</code></td>
+</tr>
+<tr>
+<td><code>maxAllowed</code></td>
+<td>the LimitRange's <code>min</code>, and the request a kept limit needs under the LimitRange's ratio</td>
+</tr>
+<tr>
+<td>Node fit</td>
+<td>its own floor (what the signals read, <code>minAllowed</code>); the LimitRange's <code>min</code> and ratio</td>
+</tr>
+<tr>
+<td>The node fit's floor</td>
+<td>the LimitRange's <code>max</code></td>
+</tr>
+<tr>
+<td>LimitRange</td>
+<td>nothing: the apiserver would reject the pod</td>
+</tr>
+</tbody>
+</table>
+<p>A request a LimitRange moved was set by no signal: the <code>determined</code> fact of an <code>oomFloor</code> stage is <code>false</code> then, as after a clamp.</p>
+<p>What the bound does not model: <code>type: Pod</code> items, which bound the sum of a pod's containers, and <code>PersistentVolumeClaim</code> items. A pod a <code>Pod</code> item rejects is not prevented here. A resource the Recommendation does not size (<code>keepRequest</code>, or no usage to recommend from) is left as the pod declares it and as the namespace defaults it, whatever the namespace then makes of it.</p>
 <h2 id="diagram">Diagram<a class="headerlink" href="#diagram" title="Permanent link">&para;</a></h2>
 <pre class="mermaid"><code>flowchart LR
     G[workload-age gate&lt;br/&gt;≥10 min, bypassed on OOM] --&gt; K[keepRequest&lt;br/&gt;skip resource] --&gt; Q[Prometheus query&lt;br/&gt;percentile over window]
@@ -2178,9 +2251,11 @@ requests apply on next pod creation via webhook injection.</p>
     O --&gt; R[replica anchor&lt;br/&gt;CPU only]
     R --&gt; C2[clamp min/max again]
     C2 --&gt; NF[node fit&lt;br/&gt;whole pod]
-    NF --&gt; L[limit strategy]
+    NF --&gt; LRQ[LimitRange&lt;br/&gt;min, max, ratio]
+    LRQ --&gt; L[limit strategy]
     L --&gt; LA[limit adjusters]
-    LA --&gt; GU[guard&lt;br/&gt;limit ≥ request]
+    LA --&gt; LRL[LimitRange&lt;br/&gt;max, ratio, default]
+    LRL --&gt; GU[guard&lt;br/&gt;limit ≥ request]
     GU --&gt; OUT[ContainerRecommendation]</code></pre>
 <h2 id="worked-example">Worked example<a class="headerlink" href="#worked-example" title="Permanent link">&para;</a></h2>
 <p>Configuration:</p>
@@ -2274,6 +2349,12 @@ requests apply on next pod creation via webhook injection.</p>
 <td><code>capacity</code> (what the largest node can hold), <code>podRequest</code> (the requests judged against it, before the fit: the pod's, or a classic init container's own), <code>floor</code> (set when the floor held this container above its share)</td>
 </tr>
 <tr>
+<td><code>limitRange</code></td>
+<td>request</td>
+<td>the request within the namespace's LimitRanges</td>
+<td>the bounds that moved it: <code>min</code>, <code>max</code>, <code>ratio</code> (it was raised to meet a kept limit)</td>
+</tr>
+<tr>
 <td><code>keepLimit</code>, <code>noLimit</code>, <code>equalsToRequest</code>, <code>requestsLimitsRatio</code>, <code>keepLimitRequestRatio</code></td>
 <td>limit</td>
 <td>the limit the strategy set; for a kept limit the container's own, absent when it has none</td>
@@ -2286,6 +2367,12 @@ requests apply on next pod creation via webhook injection.</p>
 <td>its own</td>
 </tr>
 <tr>
+<td><code>limitRange</code></td>
+<td>limit</td>
+<td>the limit within the namespace's LimitRanges</td>
+<td>the bounds that moved it: <code>min</code>, <code>max</code>, <code>ratio</code>, <code>default</code> (the default limit a missing limit was set from), <code>lowestDefault</code> (the lowest of the namespace's differing default limits, which a kept limit was set to)</td>
+</tr>
+<tr>
 <td><code>guard</code></td>
 <td>limit</td>
 <td>the request the limit was raised to</td>
@@ -2293,11 +2380,11 @@ requests apply on next pod creation via webhook injection.</p>
 </tr>
 </tbody>
 </table>
-<p>The last <code>request</code> stage holds the request. The last <code>limit</code> stage need not hold the limit: a limit-side signal's stage records what it contributed even when that stayed below the limit the strategy set. The Recommendation holds both. The <code>nodeFit</code> stage appears exactly when it lowered the request, and the <code>guard</code> stage exactly when it changed the limit. A new signal brings its own stage and facts, with no change to the <code>WorkloadRecommendation</code> schema or the dashboard, which shows a stage it does not know under its own name.</p>
+<p>The last <code>request</code> stage holds the request. The last <code>limit</code> stage need not hold the limit: a limit-side signal's stage records what it contributed even when that stayed below the limit the strategy set. The Recommendation holds both. The <code>nodeFit</code> stage appears exactly when it lowered the request, a <code>limitRange</code> stage exactly when it changed the request or the limit, or set a limit the namespace's differing defaults would otherwise decide, and the <code>guard</code> stage exactly when it changed the limit. A new signal brings its own stage and facts, with no change to the <code>WorkloadRecommendation</code> schema or the dashboard, which shows a stage it does not know under its own name.</p>
 <p>The controller stores the trace in <code>status.trace</code> of the identity's <code>WorkloadRecommendation</code> together with the values, never on its own (see <a href="../workload-recommendations/#schema">Schema</a>), and reads the <code>oomFloor</code> stage for its own metrics, so nothing re-derives a stage after the fact. The dashboard shows it per container on the workload detail page and reads the <strong>Coordinated</strong> factors of its list rows from the <code>coordination</code> stage.</p>
 <p>A <a href="../../guides/dashboard/#policy-simulator">Simulation</a> computes a trace of its own, which the Simulator shows with its values; the workload detail page shows only the stored one, since what explains the applied values is what the controller stored.</p>
 <h2 id="history">History<a class="headerlink" href="#history" title="Permanent link">&para;</a></h2>
-<p>A Simulation's history is the recommendation it would have computed at each past instant of a chart range. A point at an instant is the full chain — request side and limit side, every stage above — run on what every signal read as of that instant: the usage percentile over the window ending then, and the OOM floor as it stood then, so a kill raises the history from its instant on and no earlier. The instant is also what the stages compute as of. Three things are today's rather than the instant's, because none has a history: the autoscaler a coordinated identity is scaled against, the capacity of the largest node every instant is <a href="#node-fit">fitted</a> to, and the containers' own requests and limits, which <code>keepLimit</code> and <code>keepLimitRequestRatio</code> derive the limit from and which a container the Policy does not recommend counts with in the node fit. Over a range back from now, the history's last instant is the instant the Simulation computes as of, so its last point is the Simulation's own value; over an absolute range (<code>fromTs</code>/<code>toTs</code>), its last instant is the range's end.</p>
+<p>A Simulation's history is the recommendation it would have computed at each past instant of a chart range. A point at an instant is the full chain — request side and limit side, every stage above — run on what every signal read as of that instant: the usage percentile over the window ending then, and the OOM floor as it stood then, so a kill raises the history from its instant on and no earlier. The instant is also what the stages compute as of. Four things are today's rather than the instant's, because none has a history: the autoscaler a coordinated identity is scaled against, the capacity of the largest node every instant is <a href="#node-fit">fitted</a> to, the <a href="#limitranges">LimitRanges</a> of the namespace, which bound every instant and whose defaults complete the containers, and the containers' own requests and limits, which <code>keepLimit</code> and <code>keepLimitRequestRatio</code> derive the limit from and which a container the Policy does not recommend counts with in the node fit. Over a range back from now, the history's last instant is the instant the Simulation computes as of, so its last point is the Simulation's own value; over an absolute range (<code>fromTs</code>/<code>toTs</code>), its last instant is the range's end.</p>
 <p>The history is read in one range read per signal: each signal's own shard query, the one the batch above runs, evaluated by Prometheus as a range query over the chart range, under the same sharding, retries and fallback. A shard costs the signal's samples per container at every instant of the range, against the same budget. The OOM signal's range read also carries the kills the chart marks, read from the <a href="../../reference/recording-rules/#k8s_sustaincontainer_oom_kills"><code>k8s_sustain:container_oom_kills</code></a> rule. The step between instants is derived from the range so a history holds at most about 300 instants; the step the dashboard asks for is only the finest it gets. Running the chain at each instant reads nothing more: no stage of it queries Prometheus.</p>
 <p>A history that cannot be read, for instance a range that loads more samples than Prometheus allows, costs the Simulation its charts, never its values.</p>
 <p>The workload detail page reads the same history, under the governing policy's settings, for one line only: what the usage signal read at each instant, drawn next to the replica average (see <a href="../../guides/dashboard/#two-usage-lines">Two usage lines</a>). Nothing is computed from it there; the page shows the stored recommendation.</p>
@@ -2350,6 +2437,7 @@ requests apply on next pod creation via webhook injection.</p>
 <li>Percentile, headroom, clamps: <a href="../../reference/policy/#cpurequests-memoryrequests"><code>spec.rightSizing.resourcesConfigs</code></a>.</li>
 <li>HPA overhead and replica anchor: <a href="../../reference/policy/#specrightsizingautoscalercoordination"><code>spec.rightSizing.autoscalerCoordination</code></a>. Detection rules and rationale in <a href="../autoscaler-coordination/">Autoscaler Coordination</a>.</li>
 <li>Node fit: <a href="../../reference/policy/#specrightsizingnodefit"><code>spec.rightSizing.nodeFit</code></a>.</li>
+<li>LimitRanges: no Policy setting. The namespace's own LimitRanges always apply — see <a href="#limitranges">LimitRanges</a>.</li>
 <li>Limits derivation: <a href="../../reference/policy/#cpulimits-memorylimits"><code>spec.rightSizing.resourcesConfigs.&lt;cpu|memory&gt;.limits</code></a>.</li>
 <li>Recording rules backing the percentile query: <a href="../../reference/recording-rules/">Recording Rules</a>.</li>
 </ul>
