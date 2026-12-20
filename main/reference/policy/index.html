@@ -1713,6 +1713,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#upsize-threshold" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        cpu.upsizeThreshold / memory.upsizeThreshold
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -2171,6 +2182,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#upsize-threshold" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        cpu.upsizeThreshold / memory.upsizeThreshold
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -2317,18 +2339,24 @@
 <a id="__codelineno-1-35" name="__codelineno-1-35" href="#__codelineno-1-35"></a><span class="w">        </span><span class="nt">downsizeThreshold</span><span class="p">:</span>
 <a id="__codelineno-1-36" name="__codelineno-1-36" href="#__codelineno-1-36"></a><span class="w">          </span><span class="nt">percent</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">5</span>
 <a id="__codelineno-1-37" name="__codelineno-1-37" href="#__codelineno-1-37"></a><span class="w">          </span><span class="nt">minDecrease</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">10m</span>
-<a id="__codelineno-1-38" name="__codelineno-1-38" href="#__codelineno-1-38"></a><span class="w">      </span><span class="nt">memory</span><span class="p">:</span>
-<a id="__codelineno-1-39" name="__codelineno-1-39" href="#__codelineno-1-39"></a><span class="w">        </span><span class="nt">window</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">168h</span>
-<a id="__codelineno-1-40" name="__codelineno-1-40" href="#__codelineno-1-40"></a><span class="w">        </span><span class="nt">requests</span><span class="p">:</span>
-<a id="__codelineno-1-41" name="__codelineno-1-41" href="#__codelineno-1-41"></a><span class="w">          </span><span class="nt">percentile</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">95</span>
-<a id="__codelineno-1-42" name="__codelineno-1-42" href="#__codelineno-1-42"></a><span class="w">          </span><span class="nt">headroom</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">20</span>
-<a id="__codelineno-1-43" name="__codelineno-1-43" href="#__codelineno-1-43"></a><span class="w">          </span><span class="nt">minAllowed</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">32Mi</span>
-<a id="__codelineno-1-44" name="__codelineno-1-44" href="#__codelineno-1-44"></a><span class="w">          </span><span class="nt">maxAllowed</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">8Gi</span>
-<a id="__codelineno-1-45" name="__codelineno-1-45" href="#__codelineno-1-45"></a><span class="w">        </span><span class="nt">limits</span><span class="p">:</span>
-<a id="__codelineno-1-46" name="__codelineno-1-46" href="#__codelineno-1-46"></a><span class="w">          </span><span class="nt">equalsToRequest</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">true</span>
-<a id="__codelineno-1-47" name="__codelineno-1-47" href="#__codelineno-1-47"></a><span class="w">        </span><span class="nt">downsizeThreshold</span><span class="p">:</span>
-<a id="__codelineno-1-48" name="__codelineno-1-48" href="#__codelineno-1-48"></a><span class="w">          </span><span class="nt">percent</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">5</span>
-<a id="__codelineno-1-49" name="__codelineno-1-49" href="#__codelineno-1-49"></a><span class="w">          </span><span class="nt">minDecrease</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">15Mi</span>
+<a id="__codelineno-1-38" name="__codelineno-1-38" href="#__codelineno-1-38"></a><span class="w">        </span><span class="nt">upsizeThreshold</span><span class="p">:</span>
+<a id="__codelineno-1-39" name="__codelineno-1-39" href="#__codelineno-1-39"></a><span class="w">          </span><span class="nt">percent</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">5</span>
+<a id="__codelineno-1-40" name="__codelineno-1-40" href="#__codelineno-1-40"></a><span class="w">          </span><span class="nt">minIncrease</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">10m</span>
+<a id="__codelineno-1-41" name="__codelineno-1-41" href="#__codelineno-1-41"></a><span class="w">      </span><span class="nt">memory</span><span class="p">:</span>
+<a id="__codelineno-1-42" name="__codelineno-1-42" href="#__codelineno-1-42"></a><span class="w">        </span><span class="nt">window</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">168h</span>
+<a id="__codelineno-1-43" name="__codelineno-1-43" href="#__codelineno-1-43"></a><span class="w">        </span><span class="nt">requests</span><span class="p">:</span>
+<a id="__codelineno-1-44" name="__codelineno-1-44" href="#__codelineno-1-44"></a><span class="w">          </span><span class="nt">percentile</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">95</span>
+<a id="__codelineno-1-45" name="__codelineno-1-45" href="#__codelineno-1-45"></a><span class="w">          </span><span class="nt">headroom</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">20</span>
+<a id="__codelineno-1-46" name="__codelineno-1-46" href="#__codelineno-1-46"></a><span class="w">          </span><span class="nt">minAllowed</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">32Mi</span>
+<a id="__codelineno-1-47" name="__codelineno-1-47" href="#__codelineno-1-47"></a><span class="w">          </span><span class="nt">maxAllowed</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">8Gi</span>
+<a id="__codelineno-1-48" name="__codelineno-1-48" href="#__codelineno-1-48"></a><span class="w">        </span><span class="nt">limits</span><span class="p">:</span>
+<a id="__codelineno-1-49" name="__codelineno-1-49" href="#__codelineno-1-49"></a><span class="w">          </span><span class="nt">equalsToRequest</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">true</span>
+<a id="__codelineno-1-50" name="__codelineno-1-50" href="#__codelineno-1-50"></a><span class="w">        </span><span class="nt">downsizeThreshold</span><span class="p">:</span>
+<a id="__codelineno-1-51" name="__codelineno-1-51" href="#__codelineno-1-51"></a><span class="w">          </span><span class="nt">percent</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">5</span>
+<a id="__codelineno-1-52" name="__codelineno-1-52" href="#__codelineno-1-52"></a><span class="w">          </span><span class="nt">minDecrease</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">15Mi</span>
+<a id="__codelineno-1-53" name="__codelineno-1-53" href="#__codelineno-1-53"></a><span class="w">        </span><span class="nt">upsizeThreshold</span><span class="p">:</span>
+<a id="__codelineno-1-54" name="__codelineno-1-54" href="#__codelineno-1-54"></a><span class="w">          </span><span class="nt">percent</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">5</span>
+<a id="__codelineno-1-55" name="__codelineno-1-55" href="#__codelineno-1-55"></a><span class="w">          </span><span class="nt">minIncrease</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">15Mi</span>
 </code></pre></div>
 <hr />
 <h2 id="specselector"><code>spec.selector</code><a class="headerlink" href="#specselector" title="Permanent link">&para;</a></h2>
@@ -2647,12 +2675,12 @@ actively right-size. Inspect the resulting recommendations with
 </tbody>
 </table>
 <p>Whatever the strategy, a limit never ends below the request: the API server rejects such a pod and such a resize, so a kept limit the new request outgrows (an OOM floor, headroom, <code>minAllowed</code> or autoscaler coordination can each push it there) is raised to the request. The request is never lowered to fit the limit. The <code>WorkloadRecommendation</code>'s trace records the raise as its <code>guard</code> stage. The webhook and the in-place resize hold the same line when they write a container: when the limit it would end up with is below its request — a limit kept from a pod whose running limit differs from its template, or a limit decrease applied while the <a href="#downsize-threshold">downsize threshold</a> withholds the request's — they raise that limit to the request.</p>
-<p>A change to a container's limits alone, its requests already matching within the <a href="#downsize-threshold">downsize threshold</a>, never evicts a pod: it is resized in place where the cluster supports it, and otherwise waits for the pod's replacement, which the webhook gives the new limits. Such a pod is not counted as drift. A limit raised because the request rose is part of that request change. See <a href="../../concepts/in-place-updates/#changes-to-limits-alone">Changes to limits alone</a>.</p>
+<p>A change to a container's limits alone, its requests already matching within the <a href="#downsize-threshold">downsize</a> and <a href="#upsize-threshold">upsize</a> thresholds, never evicts a pod: it is resized in place where the cluster supports it, and otherwise waits for the pod's replacement, which the webhook gives the new limits. Such a pod is not counted as drift. A limit raised because the request rose is part of that request change. See <a href="../../concepts/in-place-updates/#changes-that-never-evict-a-pod">Changes that never evict a pod</a>.</p>
 <h4 id="downsize-threshold"><code>cpu.downsizeThreshold</code> / <code>memory.downsizeThreshold</code><a class="headerlink" href="#downsize-threshold" title="Permanent link">&para;</a></h4>
 <p>Suppresses pod recycling for resource <strong>decreases</strong> that are too small to be
-worth the disruption. <strong>Increases always apply immediately</strong> (under-provisioning
-risks OOM kills and CPU throttling). A decrease is applied only when it meets or
-exceeds <code>max(percent% × current, minDecrease)</code>.</p>
+worth the disruption. A decrease, of a request or a limit, is applied only when
+it meets or exceeds <code>max(percent% × current, minDecrease)</code>. Increases have
+their own rule, the <a href="#upsize-threshold">upsize threshold</a>.</p>
 <table>
 <thead>
 <tr>
@@ -2683,6 +2711,45 @@ resource (every decrease is applied).</p>
 admission webhook always injects the exact recommendation at pod creation — a
 new pod has nothing to disrupt. A pod whose requests are within the threshold
 and whose limits alone differ is not evicted either; see above.</p>
+<h4 id="upsize-threshold"><code>cpu.upsizeThreshold</code> / <code>memory.upsizeThreshold</code><a class="headerlink" href="#upsize-threshold" title="Permanent link">&para;</a></h4>
+<p>Keeps a pod from being <strong>evicted</strong> for a request <strong>increase</strong> too small to be
+worth the disruption. A pod is evicted for an increase only when it meets or
+exceeds <code>max(percent% × current request, minIncrease)</code> on at least one request
+of one of its containers; the replacement then gets the whole recommendation.</p>
+<table>
+<thead>
+<tr>
+<th>Field</th>
+<th>Type</th>
+<th>Default</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>percent</code></td>
+<td>int32</td>
+<td><code>5</code></td>
+<td>Minimum increase as a percentage of the current request. Range <code>0</code>–<code>100</code>.</td>
+</tr>
+<tr>
+<td><code>minIncrease</code></td>
+<td>Quantity</td>
+<td><code>10m</code> (CPU) / <code>15Mi</code> (memory)</td>
+<td>Minimum increase as an absolute quantity. Dominates the band at small workload sizes, so tiny pods are not evicted for a few millicores / MiB.</td>
+</tr>
+</tbody>
+</table>
+<p>Set both <code>percent: 0</code> and <code>minIncrease: "0"</code> to evict for every increase of
+that resource.</p>
+<p>The threshold gates evictions alone. A pod that can be resized in place gets
+every increase, however small, since a resize disrupts nothing; so on a cluster
+with in-place resize (Kubernetes 1.33 and later) it only matters for a pod that
+is not Running, or whose resize is rejected or cannot be enacted by the kubelet.
+A pod left below the recommendation by less than the threshold is not counted
+as drift, and waits for its replacement, which the webhook gives the exact
+recommendation. See
+<a href="../../concepts/in-place-updates/#changes-that-never-evict-a-pod">Changes that never evict a pod</a>.</p>
 <hr />
 <h2 id="status">Status<a class="headerlink" href="#status" title="Permanent link">&para;</a></h2>
 <p>The controller writes a single <code>Ready</code> condition to <code>status.conditions</code>.</p>

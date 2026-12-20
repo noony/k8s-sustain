@@ -2055,8 +2055,9 @@ in-place resize — see <a href="../../concepts/in-place-updates/#version-matrix
 and <a href="../../concepts/in-place-updates/#bare-pods">Bare pods</a>.</p>
 <p>An in-place <strong>memory</strong> resize can restart the container, which for an Airflow
 task means losing in-flight work. The
-<a href="../../concepts/update-modes/#downsize-threshold">downsize threshold</a> bounds how
-often it fires. If your tasks cannot tolerate a restart, use <code>pod: OnCreate</code>.</p>
+<a href="../../concepts/update-modes/#downsize-and-upsize-thresholds">downsize threshold</a>
+bounds how often a decrease triggers one; an increase is resized whatever its
+size. If your tasks cannot tolerate a restart, use <code>pod: OnCreate</code>.</p>
 <p><strong>Group membership.</strong> A pod is a member of the identity when it has no
 controller <code>ownerReference</code> and a valid <code>owner-name</code>. It is governed by the
 policy it resolves to (pod or Namespace annotation — see

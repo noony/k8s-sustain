@@ -811,10 +811,10 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#downsize-threshold" class="md-nav__link">
+  <a href="#downsize-and-upsize-thresholds" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Downsize threshold
+        Downsize and upsize thresholds
       
     </span>
   </a>
@@ -1881,10 +1881,10 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#downsize-threshold" class="md-nav__link">
+  <a href="#downsize-and-upsize-thresholds" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Downsize threshold
+        Downsize and upsize thresholds
       
     </span>
   </a>
@@ -2020,7 +2020,7 @@
 <li>Existing running pods are <strong>not</strong> affected — only newly created pods receive the recommendation</li>
 <li>If the webhook is unavailable, the pod is admitted without resource injection (<code>failurePolicy: Ignore</code>)</li>
 <li>The controller still computes a recommendation for <code>OnCreate</code> workloads on its regular reconcile cycle and caches it in a <code>WorkloadRecommendation</code> object — this keeps the workload visible on the dashboard and is what the webhook injects at admission (the webhook has no other source of recommendations), but the controller <strong>never</strong> recycles, resizes, or otherwise mutates the workload in this mode</li>
-<li>The dashboard reports pods still waiting for a rollout to pick up a request change as drift (stale pods); pods whose limits alone differ are not drift</li>
+<li>The dashboard reports pods still waiting for a rollout to pick up a request change as drift (stale pods); pods whose limits alone differ, or whose requests would rise by less than the <a href="#downsize-and-upsize-thresholds">upsize threshold</a>, are not drift</li>
 </ul>
 <p><strong>Best for:</strong></p>
 <ul>
@@ -2045,18 +2045,18 @@
 <p><code>cronJob</code>, <code>job</code> and <code>pod</code> never take the eviction path: their running pods are resized in place or not at all — see <a href="../in-place-updates/#kinds-that-are-never-evicted">Kinds that are never evicted</a>.</p>
 <p><strong>Ongoing reconciliation (controller) on clusters without in-place update support (k8s &lt; 1.33):</strong></p>
 <ol>
-<li>Each non-terminal pod (Running or Pending) with stale resources is evicted via the Eviction API, one at a time (see <a href="#eviction-safeguards">Eviction safeguards</a>). A pod is stale when a request differs from the recommendation; a pod whose limits alone differ is never evicted and keeps them until it is replaced (see <a href="../in-place-updates/#changes-to-limits-alone">Changes to limits alone</a>). Evicting Pending pods unblocks workloads stuck unschedulable because their original request was too large.</li>
+<li>Each non-terminal pod (Running or Pending) with stale resources is evicted via the Eviction API, one at a time (see <a href="#eviction-safeguards">Eviction safeguards</a>). A pod is stale when a request differs from the recommendation by more than the <a href="#downsize-and-upsize-thresholds">thresholds</a> tolerate; a pod whose limits alone differ, or whose requests rise by less than the upsize threshold, is never evicted and keeps what it runs until it is replaced (see <a href="../in-place-updates/#changes-that-never-evict-a-pod">Changes that never evict a pod</a>). Evicting Pending pods unblocks workloads stuck unschedulable because their original request was too large.</li>
 <li>The workload controller (Deployment/StatefulSet/DaemonSet) creates replacement pods</li>
 <li>The webhook injects the latest recommendations into the new pods at creation time</li>
 <li>PodDisruptionBudgets are respected — pods blocked by a PDB are skipped and retried on the next reconcile cycle</li>
 </ol>
 <p><strong>Ongoing reconciliation (controller) on clusters with in-place update support (k8s ≥ 1.33):</strong></p>
 <ol>
-<li>Controller resizes each running, non-terminating pod through the <code>pods/resize</code> subresource. A stale Pending pod cannot be resized, so it is evicted as on older clusters</li>
+<li>Controller resizes each running, non-terminating pod through the <code>pods/resize</code> subresource, for every increase, however small: the upsize threshold gates evictions alone. A stale Pending pod cannot be resized, so it is evicted as on older clusters</li>
 <li>The kubelet applies the new resources, without restarting the container unless its <code>resizePolicy</code> requires it</li>
-<li>If the kubelet reports <code>Infeasible</code> or <code>Error</code>, or the API server rejects the resize as invalid, the pod is evicted as a fallback, unless the resize changes limits alone</li>
-<li>A resize the kubelet reports <code>Deferred</code> (the node has no room for it yet) is left to the kubelet. When it raises a request and has waited longer than <code>--resize-deferred-timeout</code> (default 5m), the pod is evicted as a fallback too, so its replacement can be scheduled on a node with room</li>
-<li>Until the kubelet enacts a staged resize of a request, the pod still counts stale and the workload shows as Drifted</li>
+<li>If the kubelet reports <code>Infeasible</code> or <code>Error</code>, or the API server rejects the resize as invalid, the pod is evicted as a fallback, unless the resize is <a href="../in-place-updates/#changes-that-never-evict-a-pod">one a pod is never evicted for</a>: limits alone, or a request increase below the upsize threshold</li>
+<li>A resize the kubelet reports <code>Deferred</code> (the node has no room for it yet) is left to the kubelet. When it raises a request by at least the upsize threshold and has waited longer than <code>--resize-deferred-timeout</code> (default 5m), the pod is evicted as a fallback too, so its replacement can be scheduled on a node with room</li>
+<li>Until the kubelet enacts a staged resize of a request, a raise below the upsize threshold excepted, the pod still counts stale and the workload shows as Drifted</li>
 </ol>
 <p>See <a href="../in-place-updates/">In-Place Updates</a> for details.</p>
 <p><strong>Best for:</strong></p>
@@ -2123,14 +2123,17 @@
 </tbody>
 </table>
 <hr />
-<h2 id="downsize-threshold">Downsize threshold<a class="headerlink" href="#downsize-threshold" title="Permanent link">&para;</a></h2>
-<p>To avoid churning pods over noise, the controller ignores small <strong>decreases</strong>. A decrease is acted on only when it is at least <code>max(percent% of the current value, minDecrease)</code>, set per resource with <code>resourcesConfigs.&lt;cpu|memory&gt;.downsizeThreshold</code> (defaults: 5%, with <code>minDecrease</code> 10m for CPU and 15Mi for memory). The check is per container and per value (request and limit).</p>
+<h2 id="downsize-and-upsize-thresholds">Downsize and upsize thresholds<a class="headerlink" href="#downsize-and-upsize-thresholds" title="Permanent link">&para;</a></h2>
+<p>A recommendation is a percentile over days of usage: it moves by a few millicores or mebibytes between reconciles, up as often as down. To avoid churning pods over that noise, two thresholds per resource decide which changes are worth disturbing a running pod for. Each is <code>max(percent% of the current value, minimum)</code>, with the same defaults: 5%, and at least 10m for CPU or 15Mi for memory.</p>
 <ul>
-<li><strong>Increases always apply</strong>, however small. A change to limits alone, increase or decrease, never evicts a pod: it is resized in place or waits for the pod's replacement (see <a href="../in-place-updates/#changes-to-limits-alone">Changes to limits alone</a>).</li>
-<li>Setting both <code>percent</code> and <code>minDecrease</code> to <code>0</code> acts on every decrease.</li>
-<li>The threshold only gates resizing and eviction of running pods; new pods still receive the exact recommendation from the webhook.</li>
+<li><strong>Downsize threshold</strong> (<code>resourcesConfigs.&lt;cpu|memory&gt;.downsizeThreshold</code>: <code>percent</code>, <code>minDecrease</code>). A decrease below it is not applied at all: the pod is neither resized nor evicted for it. The check is per container and per value (request and limit).</li>
+<li><strong>Upsize threshold</strong> (<code>resourcesConfigs.&lt;cpu|memory&gt;.upsizeThreshold</code>: <code>percent</code>, <code>minIncrease</code>). A request increase below it never evicts a pod. A pod that can be resized in place still gets the increase, since a resize disrupts nothing. One that cannot (a cluster below 1.33, a pod not Running, a resize the API server rejects or the kubelet cannot enact) keeps its request until it is replaced. An increase at or above the threshold on any request of any container is acted on as before, with everything else the recommendation changes on the pod: resized in place, or evicted where that fails.</li>
+<li>A change to limits alone, increase or decrease, never evicts a pod either: it is resized in place or waits for the pod's replacement (see <a href="../in-place-updates/#changes-that-never-evict-a-pod">Changes that never evict a pod</a>).</li>
+<li>A pod that either threshold leaves alone is not stale, and does not make the workload Drifted. <a href="../../reference/metrics/#drift-retry-autoscaler"><code>k8s_sustain_recycle_suppressed_total</code></a> counts those pods, by <code>direction</code>.</li>
+<li>Setting both <code>percent</code> and the minimum of a threshold to <code>0</code> turns it off: every decrease is acted on, or every increase may evict.</li>
+<li>The thresholds only gate resizing and eviction of running pods; new pods still receive the exact recommendation from the webhook.</li>
 </ul>
-<p>See the <a href="../../reference/policy/#downsize-threshold">Policy reference</a>.</p>
+<p>See the Policy reference: <a href="../../reference/policy/#downsize-threshold"><code>downsizeThreshold</code></a>, <a href="../../reference/policy/#upsize-threshold"><code>upsizeThreshold</code></a>.</p>
 <hr />
 <h2 id="eviction-safeguards">Eviction safeguards<a class="headerlink" href="#eviction-safeguards" title="Permanent link">&para;</a></h2>
 <p>Whenever the controller evicts a pod — on k8s &lt; 1.33, or on newer clusters as the fallback for a failed in-place resize or for a pod not Running yet — it applies these guards:</p>

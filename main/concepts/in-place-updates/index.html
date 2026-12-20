@@ -867,10 +867,10 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#changes-to-limits-alone" class="md-nav__link">
+  <a href="#changes-that-never-evict-a-pod" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Changes to limits alone
+        Changes that never evict a pod
       
     </span>
   </a>
@@ -1954,10 +1954,10 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#changes-to-limits-alone" class="md-nav__link">
+  <a href="#changes-that-never-evict-a-pod" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Changes to limits alone
+        Changes that never evict a pod
       
     </span>
   </a>
@@ -2107,11 +2107,11 @@
 <tbody>
 <tr>
 <td><strong>1.30 – 1.32</strong></td>
-<td><code>inPlace=false</code> → eviction path. Stale pods are evicted via the Eviction API; the webhook injects the recommendation into the replacement. A pod whose limits alone differ is left alone until it is replaced (see <a href="#changes-to-limits-alone">Changes to limits alone</a>). CronJob, Job and bare-pod pods are not touched.</td>
+<td><code>inPlace=false</code> → eviction path. Stale pods are evicted via the Eviction API; the webhook injects the recommendation into the replacement. A pod whose limits alone differ, or whose requests rise by less than the upsize threshold, is left alone until it is replaced (see <a href="#changes-that-never-evict-a-pod">Changes that never evict a pod</a>). CronJob, Job and bare-pod pods are not touched.</td>
 </tr>
 <tr>
 <td><strong>1.33+</strong></td>
-<td><code>inPlace=true</code>. All resizes go through <code>pods/resize</code>; sidecar (restartable init) containers are resized in a separate call. A stale pod that is not Running yet (Pending) cannot be resized and is evicted instead, except for CronJob, Job and bare-pod pods, and except when only its limits differ.</td>
+<td><code>inPlace=true</code>. All resizes go through <code>pods/resize</code>; sidecar (restartable init) containers are resized in a separate call. A stale pod that is not Running yet (Pending) cannot be resized and is evicted instead, except for CronJob, Job and bare-pod pods, and except when its change is <a href="#changes-that-never-evict-a-pod">one that never evicts</a>. A running pod is resized for every increase, however small.</td>
 </tr>
 </tbody>
 </table>
@@ -2127,22 +2127,22 @@
 </code></pre></div>
 <p>In both modes only pods owned by the target workload are touched — see <a href="../update-modes/#eviction-safeguards">Eviction safeguards</a>.</p>
 <p>A bare-pod identity has no owner object or selector: its pods are the members the inventory found — see <a href="#bare-pods">Bare pods</a>.</p>
-<p>When <code>Ongoing</code> mode is active and <code>inPlace=true</code>, a pod that is not Running yet cannot be resized in place. A stale one is evicted through the <a href="#eviction-fallback">eviction fallback</a> — a pod stuck Pending on an oversized request is exactly what the webhook should re-inject — except for the <a href="#kinds-that-are-never-evicted">kinds that are never evicted</a>, whose Pending pods are left alone, and except a pod whose limits alone differ, which <a href="#changes-to-limits-alone">waits for its replacement</a>. The patcher walks each running pod and:</p>
+<p>When <code>Ongoing</code> mode is active and <code>inPlace=true</code>, a pod that is not Running yet cannot be resized in place. A stale one is evicted through the <a href="#eviction-fallback">eviction fallback</a> — a pod stuck Pending on an oversized request is exactly what the webhook should re-inject — except for the <a href="#kinds-that-are-never-evicted">kinds that are never evicted</a>, whose Pending pods are left alone, and except a pod whose limits alone differ or whose requests rise by less than the upsize threshold, which <a href="#changes-that-never-evict-a-pod">waits for its replacement</a>. The patcher walks each running pod and:</p>
 <ol>
 <li>Reads the kubelet's verdict on the resize the pod's spec already carries, from the <code>PodResizePending</code> and <code>PodResizeInProgress</code> pod conditions, and compares the spec against the current recommendation. The verdict counts whether or not the recommendation has moved since it was given: a recommendation that drifts by a millicore between reconciles must not hide a request the pod never got.</li>
 <li><strong>No verdict</strong> — a spec that differs is resized with the new values; a spec already at target needs nothing: the pod runs the recommendation, or the kubelet is enacting it.</li>
 <li><strong>A verdict on a staged resize that changes a request</strong> — the pod does not run what its spec says, and what happens depends on the verdict:<ul>
 <li><strong><code>Infeasible</code></strong> — the node cannot satisfy the request: the spec carries the target resources but they never landed. The pod is evicted — the spec matching the recommendation must not be mistaken for "already resized" — so the scheduler can place the replacement elsewhere; the webhook injects the new resources into the replacement.</li>
 <li><strong><code>Error</code></strong> (reported on the <code>PodResizeInProgress</code> condition, kubelet ≥ 1.34) — the kubelet accepted the resize but failed while actuating it, and does not retry on its own. Same eviction fallback as <code>Infeasible</code>, so the pod doesn't run on its old allocation forever while the spec claims the target.</li>
-<li>Either verdict evicts only when the staged resize changes a request: the resources the kubelet reports it enacted (<code>status.containerStatuses[].resources</code>) are compared with the spec, and a container that reports none counts as a request change. A staged resize of limits alone leaves the pod running on its old limits until it is replaced.</li>
-<li><strong><code>Deferred</code></strong> — the kubelet accepted the resize but the node has no room for it yet (it waits, for instance, for another pod to terminate). A deferred resize that raises a request is left to the kubelet for <code>--resize-deferred-timeout</code> (default 5m), a changed recommendation being submitted meanwhile, then the pod is evicted like an <code>Infeasible</code> one. Any other deferred resize is left to the kubelet for as long as it takes. See <a href="#deferred-resizes">Deferred resizes</a>.</li>
+<li>Either verdict evicts only when the staged resize lowers a request, or raises one by at least the <a href="../update-modes/#downsize-and-upsize-thresholds">upsize threshold</a>: the resources the kubelet reports it enacted (<code>status.containerStatuses[].resources</code>) are compared with the spec, a raise being measured from the enacted request, and a container that reports none counts as a request change. A staged resize of limits alone, or one that raises requests by less than the threshold, leaves the pod running what it runs until it is replaced.</li>
+<li><strong><code>Deferred</code></strong> — the kubelet accepted the resize but the node has no room for it yet (it waits, for instance, for another pod to terminate). A deferred resize that raises a request by at least the upsize threshold is left to the kubelet for <code>--resize-deferred-timeout</code> (default 5m), a changed recommendation being submitted meanwhile, then the pod is evicted like an <code>Infeasible</code> one. Any other deferred resize is left to the kubelet for as long as it takes. See <a href="#deferred-resizes">Deferred resizes</a>.</li>
 <li><strong>The recommendation now asks less</strong> than the staged value for a request the staged resize raised — the new values are submitted instead of evicting, under any of the three verdicts: a lower request may fit where the staged one did not, and the kubelet judges it afresh. A recommendation that asks as much or more cannot fare better than the resize the kubelet already refused or deferred, so it is not submitted: the pod is evicted as above, or keeps waiting for its deadline with the new values submitted meanwhile.</li>
 <li>Until the kubelet enacts a request, the pod stays stale, through a new resize too (see <a href="#resizes-the-kubelet-has-not-enacted">Resizes the kubelet has not enacted</a>).</li>
 </ul>
 </li>
-<li><strong>A verdict on a staged resize of limits alone</strong>, or an unrecognized future verdict — a spec that differs is resized with the new values; otherwise the pod is left to the kubelet.</li>
+<li><strong>A verdict on a staged resize of limits alone, or of a request increase below the upsize threshold</strong>, or an unrecognized future verdict — a spec that differs is resized with the new values; otherwise the pod is left to the kubelet.</li>
 <li>Issues <code>PATCH /api/v1/.../pods/&lt;name&gt;/resize</code>.</li>
-<li>An <code>Invalid</code> rejection is a <em>per-pod</em> validation failure — the subresource being served means the feature is available (the resize would change the pod's QoS class, decrease a memory limit with a <code>NotRequired</code> resize policy, …). Only that pod falls back to eviction (the webhook re-injects on the replacement), unless only its limits differ: then it keeps them until it is replaced. In-place stays enabled for every other pod.</li>
+<li>An <code>Invalid</code> rejection is a <em>per-pod</em> validation failure — the subresource being served means the feature is available (the resize would change the pod's QoS class, decrease a memory limit with a <code>NotRequired</code> resize policy, …). Only that pod falls back to eviction (the webhook re-injects on the replacement), unless its change is <a href="#changes-that-never-evict-a-pod">one that never evicts</a>: then it keeps what it runs until it is replaced. In-place stays enabled for every other pod.</li>
 <li>A <code>NotFound</code> response means the pod disappeared between listing and patching; it is skipped without error.</li>
 </ol>
 <p>Sidecar (restartable init) containers are resized in a <strong>separate</strong> <code>/resize</code> call so a sidecar rejection (their resize needs feature gates beyond <code>InPlacePodVerticalScaling</code>) cannot block the regular-container resize. Failures on the sidecar call are logged and ignored — new requests will land at next pod creation via webhook injection.</p>
@@ -2152,21 +2152,21 @@
 <li>A pod whose spec already matches the recommendation is still <strong>stale</strong> while the kubelet reports <code>Deferred</code>, <code>Infeasible</code> or <code>Error</code> on a staged resize that changes a request. It counts in <code>k8s_sustain_workload_stale_pods</code> and the workload is <a href="../../guides/dashboard/#risk-state">Drifted</a> until the kubelet enacts the resize or the pod is replaced. That covers a deferred resize still within its deadline, any of the three verdicts on a <a href="#kinds-that-are-never-evicted">kind that is never evicted</a>, and a pod whose fallback eviction is withheld by a PodDisruptionBudget, by <code>safe-to-evict: "false"</code> or by another <a href="../update-modes/#eviction-safeguards">eviction safeguard</a>.</li>
 <li>It stays stale when the controller submits a new resize onto it, because the recommendation moved: what it runs still differs from the recommendation until the kubelet enacts something. A pod with no verdict that is resized in a reconcile counts as fixed for that reconcile.</li>
 <li>A resize the kubelet is enacting, with no verdict, is not stale.</li>
-<li>A staged resize of limits alone never makes a pod stale (see <a href="#changes-to-limits-alone">Changes to limits alone</a>).</li>
+<li>A staged resize of limits alone, or one that raises requests by less than the upsize threshold, never makes a pod stale (see <a href="#changes-that-never-evict-a-pod">Changes that never evict a pod</a>).</li>
 <li>Such a pod does not run the recommendation yet, so its health says nothing about the recommendation: if it crash-loops, the controller does not hold back evictions for it (see <strong>Healthy replacements first</strong> in <a href="../update-modes/#eviction-safeguards">Eviction safeguards</a>).</li>
 </ul>
 <h3 id="deferred-resizes">Deferred resizes<a class="headerlink" href="#deferred-resizes" title="Permanent link">&para;</a></h3>
-<p>A request increase the kubelet defers can wait for as long as the node stays full, while the pod keeps running with less than it needs. So a deferred resize that raises a CPU or memory request has a deadline, <code>--resize-deferred-timeout</code> (Helm <code>controller.resizeDeferredTimeout</code>, default 5m):</p>
+<p>A request increase the kubelet defers can wait for as long as the node stays full, while the pod keeps running with less than it needs. So a deferred resize that raises a CPU or memory request by at least the <a href="../update-modes/#downsize-and-upsize-thresholds">upsize threshold</a> has a deadline, <code>--resize-deferred-timeout</code> (Helm <code>controller.resizeDeferredTimeout</code>, default 5m):</p>
 <ul>
 <li>Past the deadline the pod is treated as <code>Infeasible</code>: it is evicted through the <a href="../update-modes/#eviction-safeguards">eviction safeguards</a>, so the scheduler can place its replacement, which the webhook gives the recommendation, on a node with room.</li>
 <li>How long the resize has been deferred is read from the pod, as the <code>lastTransitionTime</code> of its <code>PodResizePending</code> condition. The controller keeps no state of its own. The kubelet keeps that time for as long as the verdict stays <code>Deferred</code>, including when it re-evaluates the resize and when a newer resize is deferred too, so a recommendation that keeps moving does not push the deadline back. It starts again when the verdict changes (<code>Deferred</code> to <code>Infeasible</code> or back), when the staged resize is withdrawn, and when the kubelet restarts: a kubelet restart delays the eviction by one timeout.</li>
 <li>The deadline is checked once per reconcile, so the effective delay is the timeout rounded up to a reconcile.</li>
 <li>Evicting one pod often settles the others. The eviction, and whatever the scheduler moves to place the replacement, frees room on the node, and the kubelet then enacts the resizes it had deferred on the pods that remain. The controller evicts one pod at a time and, after waiting for the replacement, reads the remaining pods again: one whose resize was enacted meanwhile runs the recommendation and is left alone, and only one that is still deferred past the deadline is evicted in turn.</li>
-<li>A deferred resize that raises no request (a decrease, a change to limits alone) is never evicted for: it is left to the kubelet for as long as it takes. So is one in a container whose resources the kubelet does not report, since nothing shows it raises a request.</li>
+<li>A deferred resize that raises no request that far (a decrease, a change to limits alone, an increase below the upsize threshold) is never evicted for: it is left to the kubelet for as long as it takes. So is one in a container whose resources the kubelet does not report, since nothing shows it raises a request.</li>
 <li>Pods of the <a href="#kinds-that-are-never-evicted">kinds that are never evicted</a> keep waiting past the deadline. They stay stale, so the workload is Drifted.</li>
 </ul>
 <h2 id="eviction-fallback">Eviction fallback<a class="headerlink" href="#eviction-fallback" title="Permanent link">&para;</a></h2>
-<p>On clusters below 1.33, and on newer clusters for pods whose in-place resize fails or that are not Running yet, stale pods are evicted. A pod is stale when a request it runs differs from the recommendation beyond the <a href="../update-modes/#downsize-threshold">downsize threshold</a>: its spec differs, or its spec carries a request the kubelet <a href="#resizes-the-kubelet-has-not-enacted">has not enacted</a>; limits alone never make one. The guards (ownership check, PDBs, <code>safe-to-evict</code>, one pod at a time, healthy replacements first, StatefulSet ordering) are listed in <a href="../update-modes/#eviction-safeguards">Eviction safeguards</a>. Details of the wait between evictions:</p>
+<p>On clusters below 1.33, and on newer clusters for pods whose in-place resize fails or that are not Running yet, stale pods are evicted. A pod is stale when a request it runs differs from the recommendation beyond the <a href="../update-modes/#downsize-and-upsize-thresholds">downsize and upsize thresholds</a>: its spec differs, or its spec carries a request the kubelet <a href="#resizes-the-kubelet-has-not-enacted">has not enacted</a>; limits alone never make one, nor does a request increase below the upsize threshold. The guards (ownership check, PDBs, <code>safe-to-evict</code>, one pod at a time, healthy replacements first, StatefulSet ordering) are listed in <a href="../update-modes/#eviction-safeguards">Eviction safeguards</a>. Details of the wait between evictions:</p>
 <ul>
 <li>The wait ends when the evicted pod is gone, the workload has the pods it wants, and none of its pods is <code>Pending</code> or <code>Running</code>-but-not-Ready. The pods it wants are the smaller of two counts: the live pods it had before the eviction, and its desired count now (<code>spec.replicas</code> for a Deployment, StatefulSet or Rollout, <code>status.desiredNumberScheduled</code> for a DaemonSet), read again at every check. A replacement the API server rejects never shows up as a pending pod, so the count is what catches it. An HPA that scales the workload down during the wait lowers the desired count, and the wait ends without a replacement.</li>
 <li>The wait times out after <code>--recycle-replacement-timeout</code> (Helm <code>controller.recycleReplacementTimeout</code>, default 5m), sized to cover a node-autoscaler provisioning a fresh node for the replacement. When it elapses, the loop stops for this reconcile so a stuck workload loses no more pods, and the error says what was missing: the evicted pod is not gone, the replacement was not created, or it is not Ready. The following reconciles evict nothing while the workload is still short of a pod, or its replacement still crash-loops or cannot be scheduled. A workload short of a pod is Blocked only when none of its pods is terminating: while one is, as during a rolling update or a node drain, the controller waits without reporting anything.</li>
@@ -2174,13 +2174,24 @@
 <li>When the wait ends, the reconcile carries on with the workload's remaining pods as they are then, not as it listed them before the eviction. A pod that no longer needs anything is left alone: the kubelet enacted its deferred resize, or it is gone or terminating. The stale count of the reconcile reads the same pods.</li>
 <li>The workload controller replaces the evicted pod from its unchanged template; the webhook injects the latest recommendation at admission.</li>
 </ul>
-<h2 id="changes-to-limits-alone">Changes to limits alone<a class="headerlink" href="#changes-to-limits-alone" title="Permanent link">&para;</a></h2>
-<p>A pod whose requests already match the recommendation, within the <a href="../update-modes/#downsize-threshold">downsize threshold</a>, and whose limits alone differ is never evicted: a limit does not decide where a pod is scheduled, and restarting a pod for a ceiling it has not hit trades a disruption for nothing yet.</p>
+<h2 id="changes-that-never-evict-a-pod">Changes that never evict a pod<a class="headerlink" href="#changes-that-never-evict-a-pod" title="Permanent link">&para;</a></h2>
+<p>Two changes are applied to a running pod only where that disrupts nothing:</p>
 <ul>
-<li>With in-place resize, the running pod is resized in place.</li>
-<li>Without it, or when the pod is not Running, or when the resize is rejected or the kubelet cannot enact it, the pod keeps its limits until it is replaced by a rollout, a scale event or a node drain. The webhook gives the replacement the new limits.</li>
-<li>Such a pod is not stale: it does not count in <code>k8s_sustain_workload_stale_pods</code> and does not make the workload <a href="../../guides/dashboard/#risk-state">Drifted</a>, as a suppressed decrease does not. The <code>WorkloadRecommendation</code> and its trace still show the new limit.</li>
-<li>A limit raised because the request rose (a limit never ends below its request, see the <a href="../../reference/policy/#cpulimits-memorylimits">Policy reference</a>) is part of that request change, applied like any other: resized in place, or evicted where it cannot be.</li>
+<li><strong>A change to limits alone.</strong> The pod's requests already match the recommendation, within the <a href="../update-modes/#downsize-and-upsize-thresholds">thresholds</a>, and only its limits differ. A limit does not decide where a pod is scheduled, and restarting a pod for a ceiling it has not hit trades a disruption for nothing yet.</li>
+<li><strong>A request increase below the upsize threshold.</strong> Every request the recommendation raises on the pod rises by less than <code>max(percent% of the current request, minIncrease)</code>, set per resource with <a href="../../reference/policy/#upsize-threshold"><code>upsizeThreshold</code></a> (defaults: 5%, with <code>minIncrease</code> 10m for CPU and 15Mi for memory). A recommendation moves by a few millicores between reconciles, and evicting a pod for each of them would recycle a steady workload without end.</li>
+</ul>
+<p>What happens to such a pod:</p>
+<ul>
+<li>With in-place resize, the running pod is resized in place: it gets every increase, however small.</li>
+<li>Without it, or when the pod is not Running, or when the resize is rejected or the kubelet cannot enact it, the pod keeps what it runs until it is replaced by a rollout, a scale event or a node drain. The webhook gives the replacement the exact recommendation.</li>
+<li>Such a pod is not stale: it does not count in <code>k8s_sustain_workload_stale_pods</code> and does not make the workload <a href="../../guides/dashboard/#risk-state">Drifted</a>, as a suppressed decrease does not. The <code>WorkloadRecommendation</code> and its trace still show the new values, and <code>k8s_sustain_recycle_suppressed_total{direction="increase"}</code> counts the pods an increase was left unapplied on.</li>
+</ul>
+<p>Where the class ends:</p>
+<ul>
+<li>A request increase at or above the threshold, on any request of any container, makes the pod's whole change a request change, applied like any other: resized in place, or evicted where it cannot be. The replacement gets the smaller increases with it. A request decrease past the downsize threshold does the same.</li>
+<li>A limit raised because the request rose (a limit never ends below its request, see the <a href="../../reference/policy/#cpulimits-memorylimits">Policy reference</a>) belongs to that request's change: the pod is evicted for it when the request's increase reaches the threshold, and not otherwise.</li>
+<li>A staged resize the kubelet has not enacted is measured from what the pod runs. While the request its spec carries is above the enacted one by less than the threshold, no verdict of the kubelet evicts the pod or makes it stale. Small increases staged one after another add up: once the spec is a full threshold above what the pod runs, the pod is stale and the verdict counts (see <a href="#resizes-the-kubelet-has-not-enacted">Resizes the kubelet has not enacted</a>).</li>
+<li>With both <code>percent</code> and <code>minIncrease</code> at <code>0</code>, a pod is evicted for every increase.</li>
 </ul>
 <h2 id="kinds-that-are-never-evicted">Kinds that are never evicted<a class="headerlink" href="#kinds-that-are-never-evicted" title="Permanent link">&para;</a></h2>
 <p>Three kinds opt out of the eviction path entirely, on the same reasoning: evicting the pod would destroy work that nothing will redo. For all three, in-place resize is the <em>only</em> post-creation correction, so on a cluster without in-place support the running pod simply keeps its original resources. A resize of a request the kubelet reports <code>Deferred</code>, <code>Infeasible</code> or <code>Error</code> is never turned into an eviction either, however long it waits: the pod stays stale and the workload Drifted until the kubelet enacts the resize or the pod ends.</p>
@@ -2192,7 +2203,7 @@
 <p>A container with <code>resizePolicy: RestartContainer</code> for memory restarts on a memory resize, which for a task means losing in-flight work (see <a href="#caveats">Caveats</a>). Use <code>pod: OnCreate</code> if that is not acceptable. See <a href="../../guides/standalone-pods-and-grouping/">Standalone Pods &amp; Identity Grouping</a>.</p>
 <h2 id="caveats">Caveats<a class="headerlink" href="#caveats" title="Permanent link">&para;</a></h2>
 <ul>
-<li><strong>Any resize can be deferred or infeasible.</strong> CPU and memory, up or down: the kubelet reports <code>Deferred</code> while the node lacks free capacity and <code>Infeasible</code> when the request exceeds what the node can ever offer. A <code>Deferred</code> resize that raises a request falls back to eviction after <code>--resize-deferred-timeout</code>, and any other is left to the kubelet; <code>Infeasible</code> ones fall back to eviction at once (except for the never-evicted kinds, and a staged change to limits alone).</li>
+<li><strong>Any resize can be deferred or infeasible.</strong> CPU and memory, up or down: the kubelet reports <code>Deferred</code> while the node lacks free capacity and <code>Infeasible</code> when the request exceeds what the node can ever offer. A <code>Deferred</code> resize that raises a request by at least the upsize threshold falls back to eviction after <code>--resize-deferred-timeout</code>, and any other is left to the kubelet; <code>Infeasible</code> ones fall back to eviction at once (except for the never-evicted kinds, and a staged <a href="#changes-that-never-evict-a-pod">change that never evicts</a>).</li>
 <li><strong>The deferred deadline can evict a pod the kubelet would still have resized.</strong> Room may free up on the node a moment after the deadline. Raise <code>--resize-deferred-timeout</code> on clusters where a full node is the normal state and room frees up slowly.</li>
 <li><strong>Memory limit decreases</strong> only complete once the container's usage is below the new limit; until then the resize stays in progress. The pod is never evicted for it.</li>
 <li><strong><code>resizePolicy: RestartContainer</code></strong> on a container restarts it for that resource's resize. For Job, CronJob and bare pods that can discard in-flight work.</li>
