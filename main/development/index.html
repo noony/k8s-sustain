@@ -2208,6 +2208,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#integer-cpu" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Integer CPU
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#the-policy-pass" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -3001,6 +3012,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#integer-cpu" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Integer CPU
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#the-policy-pass" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -3672,8 +3694,8 @@ no field to any shared type.</p>
 the caller gives (<code>FetchInputs</code>) or at every instant of a span
 (<code>FetchHistory</code>), and <code>Compute</code> runs
 one chain per resource in a fixed order: on the request side base signals,
-adjusters, headroom, clamp, coordination, the node fit and the namespace's
-LimitRanges; on the limit side the Policy's limit strategy, limit adjusters,
+adjusters, headroom, clamp, coordination, the node fit, the namespace's
+LimitRanges and, for CPU, the rounding to integer CPU; on the limit side the Policy's limit strategy, limit adjusters,
 the namespace's LimitRanges and the guard (<code>limit.go</code>, whose
 <code>limitStrategies</code> is the one list of limit strategies, which <code>WithDefaults</code>
 reads too). Both sides run their signals alike (<code>contributionsTo</code>, then
@@ -3837,7 +3859,7 @@ controller's computation of one identity under what-if settings. It reads the
 identity from the inventory (one it does not hold is simulated from what
 Prometheus reports), starts from the settings of its governing Policy or of
 the Policy the request names (<code>simulationSettings</code>: <code>resourcesConfigs</code>,
-<code>autoscalerCoordination</code>, <code>excludeInitContainers</code>, <code>nodeFit</code>), merges the request's
+<code>autoscalerCoordination</code>, <code>excludeInitContainers</code>, <code>nodeFit</code>, <code>keepIntegerCPU</code>), merges the request's
 <code>override</code> onto them as a JSON merge patch, and hands the result to the same
 <a href="#the-request-assembly">assembly</a> the controller uses. Without an override it
 is the controller's Request, the live OOM kills aside: the dashboard's inputs
@@ -3885,7 +3907,10 @@ controller computes with. The rules are a copy of the CRD's markers in
 fails for a rule (a minimum, maximum, pattern, quantity or CEL message on
 these settings) that no case of <code>TestOverrideRejectsWhatTheCRDRejects</code> breaks,
 and for any schema keyword it cannot read, so a rule added to the API types
-needs its copy here.</p>
+needs its copy here. A rule spanning several settings is declared on
+<code>RightSizingSpec</code> itself and must name the setting it belongs to with a
+<code>fieldPath</code> (<code>keepIntegerCPU</code> and the CPU limit strategy): the walk reads it
+under that setting, and fails for one without.</p>
 <p>Batch simulate is a Simulation of every live identity a Policy governs with no
 override, in one assembly: it reports each identity's outcome, and counts only
 <code>Computed</code> ones toward the savings, against the requests their containers run
@@ -4164,12 +4189,20 @@ size and a TTL, not a new mechanism.</p>
 <h4 id="node-capacity">Node capacity<a class="headerlink" href="#node-capacity" title="Permanent link">&para;</a></h4>
 <p><code>internal/capacity</code> answers one question: per resource, the most a pod can request on any node now (<code>capacity.Largest</code>). <code>capacity.Reader</code> lists the Nodes and the Pods, keeps the nodes that are <code>Ready</code> and not cordoned, subtracts from each one's <code>allocatable</code> what its live DaemonSet-owned pods request (as the scheduler counts a pod: its long-running containers together, or its hungriest init container beside the sidecars started before it, plus overhead), and keeps the highest CPU and the highest memory independently. A node with nothing left is no capacity rather than a capacity of zero, so a cluster with no schedulable node fits nothing.</p>
 <p>The controller and the dashboard each hold one <code>Reader</code> for the life of the process (<code>PolicyReconciler.Capacity</code>, <code>Server.Capacity</code>, both required: <code>Reconcile</code> and the dashboard's <code>NewHTTPServer</code> return an error without one), served through <code>cache.ReadThrough</code> for one minute: every pass and every Simulation within the minute share one read, concurrent ones one fetch, and a failed read is not kept. The controller reads through its manager's informers, whose Node informer drops <code>status.images</code> (<code>k8s.ManagerCache</code>); the dashboard's client is uncached, so its read is two Lists a minute at most, and only while Simulations run.</p>
-<p>The stage that uses it, <code>fitNodes</code> in <code>internal/recommender/nodefit.go</code>, is not a signal: it reads nothing from Prometheus and judges the pod, not a container. <code>Compute</code> therefore sizes in three passes (<code>sizeContainers</code>): <code>requestSide</code> for every container and resource, <code>fitNodes</code> per resource over all of them, then per container <code>boundRequest</code>, the <a href="#limitrange-bounds">LimitRange bound</a> on the request, and <code>limitSide</code>, which closes each request trace and runs the limit chain on the final request. A stage that must see several containers at once goes between the first and the last pass; one that judges a container alone stays in <code>requestSide</code> or the limit chain. A history (<code>ComputeRange</code>) runs the same three passes at each instant, with the capacity the Request was assembled with.</p>
+<p>The stage that uses it, <code>fitNodes</code> in <code>internal/recommender/nodefit.go</code>, is not a signal: it reads nothing from Prometheus and judges the pod, not a container. <code>Compute</code> therefore sizes in passes (<code>sizeContainers</code>): <code>requestSide</code> for every container and resource, <code>fitNodes</code> per resource over all of them, <code>boundRequest</code>, the <a href="#limitrange-bounds">LimitRange bound</a> on every request, <code>keepIntegerCPU</code>, the <a href="#integer-cpu">rounding to integer CPU</a> over all of them again, then <code>limitSide</code> for every container, which closes each request trace and runs the limit chain on the final request. A stage that must see several containers at once goes between the first and the last pass; one that judges a container alone stays in <code>requestSide</code> or the limit chain. A history (<code>ComputeRange</code>) runs the same passes at each instant, with the capacity the Request was assembled with.</p>
 <h4 id="limitrange-bounds">LimitRange bounds<a class="headerlink" href="#limitrange-bounds" title="Permanent link">&para;</a></h4>
 <p><code>internal/limitrange</code> answers what a namespace's LimitRanges ask of a container. <code>limitrange.Of</code> reduces the LimitRanges of one namespace to <code>Bounds</code>, one <code>Bound</code> per resource a Recommendation sizes: from their <code>type: Container</code> items alone, the highest <code>min</code>, the lowest <code>max</code>, the lowest <code>maxLimitRequestRatio</code>, the lowest default limit and the highest default request, with <code>DefaultLimitDiffers</code> set when two LimitRanges default different limits (within one LimitRange a later item's default replaces an earlier one's, as the apiserver applies them). It reads the defaults as stored, since the apiserver completes a LimitRange when it is written (a missing default limit with the <code>max</code>, a missing default request with the default limit or the <code>min</code>). <code>Bounds.Defaulted</code> completes a container as the apiserver does before anything validates it, on a copy; <code>Bound.AdmitsRatio</code> repeats the apiserver's own ratio arithmetic, float64 on milli-values, because that rounding is what admits or rejects a pod. <code>limitrange.Reader</code> Lists a namespace at every read and keeps nothing: the assembly reads each namespace once, and a LimitRange is honoured by the first assembly after it changed.</p>
 <p>The controller and the dashboard each hold one reader (<code>PolicyReconciler.Bounds</code>, <code>Server.Bounds</code>, both required: <code>Reconcile</code> and the dashboard's <code>NewHTTPServer</code> return an error without one). The controller reads through its manager's LimitRange informer; the dashboard's client is uncached, so a Simulation costs one List of its namespace and a batch simulation one per namespace. The webhook holds none.</p>
-<p>The stages are in <code>internal/recommender/limitrange.go</code>, and like the node fit they are not signals. <code>boundRequest</code> closes the request side after <code>fitNodes</code>: <code>min</code>, then the request a kept limit needs under the ratio (<code>keptLimit</code> asks the limit strategy, whose kept limit does not depend on the request), then <code>max</code>, which wins. <code>boundLimit</code> runs in <code>limitChain</code> after the limit adjusters and before the guard, on whatever limit the strategy left: a value is clamped to <code>min</code>, <code>max</code> and what the ratio admits over the final request, and a missing one (removed by <code>noLimit</code>, or never declared) is set where the namespace asks for a limit or defaults one. A kept limit that nothing defines (<code>Bounds.LimitUndefined</code>: the container declares none and the defaults differ, carried to the stage as <code>stageContext.limitUndefined</code>) is set too, to the lowest default the container was completed with, so no order of the LimitRanges gives the pod another one. Each stage is traced only when it changed the value or set such a limit, with the bounds that moved it, and then no signal determined the value. Quantities are rounded to a whole millicore or byte in the resource's own format (<code>atLeast</code>, <code>atMost</code>), since <code>scaleByRatio</code> tells memory from CPU by the format.</p>
+<p>The stages are in <code>internal/recommender/limitrange.go</code>, and like the node fit they are not signals. <code>boundRequest</code> runs on the request side after <code>fitNodes</code>: <code>min</code>, then the request a kept limit needs under the ratio (<code>keptLimit</code> asks the limit strategy, whose kept limit does not depend on the request), then <code>max</code>, which wins. <code>boundLimit</code> runs in <code>limitChain</code> after the limit adjusters and before the guard, on whatever limit the strategy left: a value is clamped to <code>min</code>, <code>max</code> and what the ratio admits over the final request, and a missing one (removed by <code>noLimit</code>, or never declared) is set where the namespace asks for a limit or defaults one. A kept limit that nothing defines (<code>Bounds.LimitUndefined</code>: the container declares none and the defaults differ, carried to the stage as <code>stageContext.limitUndefined</code>) is set too, to the lowest default the container was completed with, so no order of the LimitRanges gives the pod another one. Each stage is traced only when it changed the value or set such a limit, with the bounds that moved it, and then no signal determined the value. Quantities are rounded to a whole millicore or byte in the resource's own format (<code>atLeast</code>, <code>atMost</code>), since <code>scaleByRatio</code> tells memory from CPU by the format.</p>
 <p><code>limitrange_test.go</code> in <code>internal/recommender</code> holds the property the stages exist for: <code>namespaceRanges</code> re-implements the apiserver's defaulting and <code>type: Container</code> validation on its own, <code>admit</code> runs a container through what happens around the webhook (defaults, <code>workload.Inject</code>, defaults again, validation), and every row of the strategy × constraint table, plus a sweep over every combination of constraints, declared resources and usage, with and without a second LimitRange defaulting other values, must be admitted in every order the apiserver may list the LimitRanges in. A change to either stage keeps that test green.</p>
+<h4 id="integer-cpu">Integer CPU<a class="headerlink" href="#integer-cpu" title="Permanent link">&para;</a></h4>
+<p><code>keepIntegerCPU</code> in <code>internal/recommender/integercpu.go</code> is the last stage of the CPU request side, and runs only for a Request whose Policy sets <code>keepIntegerCPU</code> (<code>Request.integerCPU</code>). It is a pod-level pass like the node fit, placed after <code>boundRequest</code> because it must round within every bound the earlier stages enforce, and it reads each of them where its owner keeps it rather than from the request it receives:</p>
+<ul>
+<li><code>maxAllowed</code> and <code>minAllowed</code> from the resource's config in the container's <code>stageContext</code>;</li>
+<li>the LimitRange's <code>min</code> and <code>max</code> from <code>stageContext.bound</code>;</li>
+<li>the capacity from <code>podFit.room</code> (<code>nodefit.go</code>), which counts the containers running beside one exactly as <code>fitNodes</code> does (a classic init container alone, an unsized container with the request it declares, excluded sidecars included) and answers the most that container's request can be for the pod to fit. It is asked per container, in order, after the previous ones were rounded, so the pod never passes the capacity because two containers each rounded up. A Request without a fit (<code>nodeFit: Disabled</code>, a DaemonSet, an unread capacity) has no such bound.</li>
+</ul>
+<p><code>declaresIntegerCPU</code> decides which containers qualify, from the container the chain sizes: the copy completed with the namespace's defaults. The rounding goes up, down when up passes the lowest of the upper bounds, and nowhere when down would go below 1 CPU or a lower bound the request currently satisfies. The stage is traced whenever the request was not an integer already, with <code>from</code> and, unless it rounded up, <code>bounded</code> naming the bound that stopped it. <code>integercpu_test.go</code> holds the table at <code>Compute</code>, and a sweep through the admission checker of <code>limitrange_test.go</code>: a rounded request and its limit pass every LimitRange. The CRD rule tying the field to <code>equalsToRequest</code> or <code>keepLimitRequestRatio</code> on CPU is what makes the limit side follow with no code of its own: both strategies derive the limit from the final request.</p>
 <h4 id="the-policy-pass">The Policy pass<a class="headerlink" href="#the-policy-pass" title="Permanent link">&para;</a></h4>
 <p><code>Reconcile</code> reads the Policy, handles deletion and the finalizer, takes the <code>inventory.TakeForPolicy</code> snapshot, and runs one pass over it (<code>runPass</code> in <code>internal/controller/pass.go</code>). Everything after the pass consumes the <strong>report</strong> it returns, one entry per identity on the work-list (its key, whether it is departed, whether it was fetched and, if so, its outcome, whether its fetch resolved, whether a departed identity failed, one <code>applyResult</code> per live member, the Recommendation a live identity holds for the Policy after the pass, and what computing it found: its autoscaler, whether its members disagree on it, and the containers the OOM floor determined): the <a href="#apply-results-and-the-ledger">ledger</a> settles the member results (<code>Ledger.Settle</code>) and answers each live identity's health, its failed members and the Warnings to emit, which <code>warn</code> emits, the <a href="#metric-series">series publisher</a> publishes what the report and that answer describe, the <a href="#sweep-grace">sweep</a> runs against the snapshot, as of its <code>TakenAt</code>, <code>passCondition</code> derives the <code>Ready</code> condition from the identities that failed (<code>passReport.failed</code>) and those Blocked, and the ledger schedules the requeue. The pass keeps no state between passes, and no step reads another's struct fields: each takes what it needs from the earlier steps' return values, in the order the pass calls them.</p>
 <ul>
