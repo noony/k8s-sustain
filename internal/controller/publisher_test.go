@@ -600,7 +600,7 @@ func TestSeries_KeptRecommendationOfAnExcludedInitContainerHasNoSeries(t *testin
 		t.Errorf("migrate series = %v, want none: the Policy excludes init containers", got)
 	}
 	if got := gaugeValue(t, "k8s_sustain_recommended_cpu_cores", map[string]string{
-		"namespace": ns, "owner_kind": "Deployment", "owner_name": "web", "container": "app", "container_kind": "regular", "policy": "p",
+		"namespace": ns, "owner_kind": "Deployment", "owner_name": "web", "container": "app", "container_kind": "regular", "policy": "p", "node_size": "",
 	}); got != 0.1 {
 		t.Errorf("app recommended cpu = %v, want the kept 100m", got)
 	}
@@ -647,7 +647,7 @@ func TestSeries_FollowTheLastComputation(t *testing.T) {
 		t.Errorf("a pass that could not compute the identity changed its autoscaler series: got %d", got)
 	}
 	if got := gaugeValue(t, "k8s_sustain_recommended_cpu_cores", map[string]string{
-		"namespace": ns, "owner_kind": "Deployment", "owner_name": "web", "container": "app", "container_kind": "regular", "policy": "p",
+		"namespace": ns, "owner_kind": "Deployment", "owner_name": "web", "container": "app", "container_kind": "regular", "policy": "p", "node_size": "",
 	}); got != 0.1 {
 		t.Errorf("recommended cpu = %v, want the 100m the member still holds", got)
 	}

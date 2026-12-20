@@ -31,6 +31,7 @@ import { rangeQueryParams, resolveRange, DEFAULT_RANGE, type TimeRange } from '.
 import TimeRangePicker from '../components/TimeRangePicker.vue'
 import ResourceDiff from '../components/ResourceDiff.vue'
 import RecommendationTrace from '../components/RecommendationTrace.vue'
+import NodeSizeVariants from '../components/NodeSizeVariants.vue'
 import KpiCard from '../components/KpiCard.vue'
 import RiskBadge from '../components/RiskBadge.vue'
 import PageHeader from '../components/PageHeader.vue'
@@ -356,6 +357,10 @@ function hasCoordinationFactors(cf?: CoordinationFactors): boolean {
           >computed {{ timeAgo(stored.observedAt) }}</span
         >
       </div>
+      <p v-if="stored.variants?.length" class="form-helper" data-test="all-nodes-note">
+        The all-nodes Recommendation, computed from the busiest pod on any node: what a pod gets on
+        a node whose size has no trusted variant below.
+      </p>
       <p v-if="allRecContainers().length === 0" class="text-dim">No Recommendation stored yet.</p>
       <div v-else class="container-grid">
         <div
@@ -407,6 +412,12 @@ function hasCoordinationFactors(cf?: CoordinationFactors): boolean {
         </div>
       </div>
     </div>
+
+    <NodeSizeVariants
+      v-if="stored?.variants?.length"
+      :variants="stored.variants"
+      :init-containers="metrics.initContainers"
+    />
 
     <template v-if="regularContainers().length > 0">
       <h2 v-if="initContainers().length > 0" class="mt-3">Containers</h2>

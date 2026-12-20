@@ -314,6 +314,23 @@ export interface StoredRecommendation {
   containers?: Record<string, RecommendationContainer>
   /** How each container's values were derived, stage by stage. */
   trace?: Record<string, ContainerTrace>
+  /** What a DaemonSet holds per node size beside `containers`, its all-nodes value; absent for an identity that holds none. */
+  variants?: NodeSizeVariant[]
+}
+
+/** A DaemonSet's variant for one node size: stored on the detail page, computed in a Simulation. */
+export interface NodeSizeVariant {
+  /** The node size, as `<cores>c-<GiB>Gi`. */
+  nodeSize: string
+  /** How many nodes of the size the cluster has now; absent when the nodes could not be read. */
+  nodes?: number
+  /** When the DaemonSet first had data for the size. */
+  since?: string
+  /** False while the size has no values of its own: its pods get the all-nodes Recommendation. */
+  trusted: boolean
+  /** Set only for a trusted size. */
+  containers?: Record<string, RecommendationContainer>
+  trace?: Record<string, ContainerTrace>
 }
 
 /** Which node a pod's requests are fitted to. */
@@ -373,6 +390,8 @@ export interface SimulationResult {
   containers: Record<string, RecommendationContainer>
   /** How each container's values were derived, stage by stage. */
   trace?: Record<string, ContainerTrace>
+  /** What the Simulation computes per node size for a DaemonSet sized so, beside `containers`; absent otherwise. */
+  variants?: NodeSizeVariant[]
   initContainers?: string[]
   resources?: Record<string, ContainerResources>
   /** The Simulation at each instant of its chart range; absent when it could not be read. */

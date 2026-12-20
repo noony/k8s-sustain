@@ -154,6 +154,14 @@ describe('RecommendationTrace', () => {
     expect(got['Limit removed']).toEqual(['–', 'removed'])
   })
 
+  it("names the node fit of a DaemonSet's variant after the node size it is fitted to", () => {
+    const trace: ContainerTrace = { cpu: { request: [{ stage: 'nodeFit', value: '2' }] } }
+
+    expect(Object.keys(cells(trace))).toEqual(['Fit to the largest node'])
+    const w = mount(RecommendationTrace, { props: { trace, nodeSize: '8c-32Gi' } })
+    expect(w.find('tbody td').text()).toBe('Fit to the 8c-32Gi nodes')
+  })
+
   it('renders nothing for an empty trace', () => {
     const w = mount(RecommendationTrace, { props: { trace: {} } })
     expect(w.find('[data-test="trace"]').exists()).toBe(false)

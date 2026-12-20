@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"cmp"
 	"context"
 	"slices"
 
@@ -37,9 +38,10 @@ type identityReport struct {
 	// members is one result per live member, backed-off ones included.
 	members []applyResult
 	// held is the Recommendation a live identity holds for the Policy after
-	// the pass: the one it recorded, or else the one its
-	// WorkloadRecommendation kept from the Policy's last computation.
-	held map[string]workload.ContainerRecommendation
+	// the pass, a DaemonSet's trusted variants included: the one it recorded,
+	// or else the one its WorkloadRecommendation kept from the Policy's last
+	// computation.
+	held workload.Recommendation
 	computed
 }
 
@@ -112,10 +114,11 @@ func (r *PolicyReconciler) runPass(ctx context.Context, policy *sustainv1alpha1.
 				rep.failed = recs[i].err != nil || stored[i].err != nil
 				emitDepartedRefresh(ctx, w.id, rep)
 			}
-		case recs[i].outcome == sustainv1alpha1.OutcomeComputed && stored[i].err == nil:
-			rep.held = recs[i].recs
 		default:
-			rep.held = recommendedOf(wlrcache.Held(w.id.Recommendation, policy.Name).AllNodes, recommender.ContainersOf(policy.Spec.RightSizing, w.id))
+			// The object as the pass stored it, when it stored one: a
+			// record that computes nothing can still drop a variant.
+			rep.held = wlrcache.Held(cmp.Or(stored[i].wlr, w.id.Recommendation), policy.Name)
+			rep.held.AllNodes = recommendedOf(rep.held.AllNodes, recommender.ContainersOf(policy.Spec.RightSizing, w.id))
 		}
 		report[i] = rep
 	}
@@ -318,11 +321,15 @@ func (p passReport) publication(v ledger.Verdict) publication {
 	return pub
 }
 
-func memberSeriesOf(res applyResult, held map[string]workload.ContainerRecommendation) memberSeries {
+func memberSeriesOf(res applyResult, held workload.Recommendation) memberSeries {
 	t := res.member
 	m := memberSeries{kind: t.Kind, name: t.Name, suppressed: res.suppressed}
+	bySize := make(map[string]map[string]workload.ContainerRecommendation, len(held.Variants))
+	for size := range held.Variants {
+		bySize[size] = held.ForNodeSize(size)
+	}
 	for i, c := range slices.Concat(t.Containers, t.InitContainers) {
-		rec, ok := held[c.Name]
+		rec, ok := held.AllNodes[c.Name]
 		if !ok {
 			continue
 		}
@@ -330,7 +337,14 @@ func memberSeriesOf(res applyResult, held map[string]workload.ContainerRecommend
 		if i >= len(t.Containers) {
 			kind = containerKindInit
 		}
-		m.containers = append(m.containers, containerSeries{name: c.Name, kind: kind, rec: rec, template: c.Resources.Requests})
+		s := containerSeries{name: c.Name, kind: kind, rec: rec, template: c.Resources.Requests}
+		for size, recs := range bySize {
+			if s.bySize == nil {
+				s.bySize = make(map[string]workload.ContainerRecommendation, len(bySize))
+			}
+			s.bySize[size] = recs[c.Name]
+		}
+		m.containers = append(m.containers, s)
 	}
 	return m
 }

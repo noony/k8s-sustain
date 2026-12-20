@@ -328,6 +328,44 @@ describe('SimulatorView', () => {
     expect(w.find('#memory-limit-help').text()).toContain('triggers OOM-kill')
   })
 
+  it('shows no table of node sizes for a Simulation without variants', async () => {
+    serveSimulator(async () => simulation())
+    const w = mountOpened()
+    await flushPromises()
+
+    expect(w.find('[data-test="node-sizes"]').exists()).toBe(false)
+    expect(w.find('[data-test="all-nodes-note"]').exists()).toBe(false)
+  })
+
+  it("shows a DaemonSet's simulated variants per node size beside its all-nodes values", async () => {
+    serveSimulator(async () => ({
+      ...simulation(),
+      initContainers: ['setup'],
+      variants: [
+        {
+          nodeSize: '8c-32Gi',
+          nodes: 2,
+          trusted: true,
+          containers: { app: { cpuRequest: '20m' } },
+          trace: { app: { cpu: { request: [{ stage: 'percentile', value: '18m' }] } } },
+        },
+        { nodeSize: '64c-256Gi', nodes: 1, trusted: false },
+      ],
+    }))
+    const w = mountOpened()
+    await flushPromises()
+
+    expect(w.find('[data-test="all-nodes-note"]').text()).toContain(
+      'what a pod gets on a node whose size has no trusted variant below',
+    )
+    const table = w.findComponent({ name: 'NodeSizeVariants' })
+    expect(table.props('initContainers')).toEqual(['setup'])
+    expect(table.find('tbody[data-size="8c-32Gi"]').text()).toContain('20m')
+    expect(table.find('tbody[data-size="8c-32Gi"] [data-test="trace"]').exists()).toBe(true)
+    expect(table.find('tbody[data-size="64c-256Gi"]').text()).toContain('Not trusted yet')
+    expect(w.find('.rec-card').text()).toContain('100m')
+  })
+
   it('names the live OOM window the server sends', async () => {
     serveSimulator(async () => ({ ...simulation(), liveOOMWindowSeconds: 3600 }))
     const w = mountOpened()

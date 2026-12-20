@@ -121,7 +121,7 @@ func Held(known *sustainv1alpha1.WorkloadRecommendation, policy string) workload
 func recommendationOf(status sustainv1alpha1.WorkloadRecommendationStatus) workload.Recommendation {
 	out := workload.Recommendation{AllNodes: recsOf(status.Containers)}
 	for size, v := range status.Variants {
-		if len(v.Containers) == 0 {
+		if !v.Trusted() {
 			continue
 		}
 		if out.Variants == nil {

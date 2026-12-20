@@ -190,12 +190,23 @@ type simulation struct {
 	Outcome    sustainv1alpha1.RecommendationOutcome     `json:"outcome"`
 	Containers map[string]recommended                    `json:"containers"`
 	Trace      map[string]sustainv1alpha1.ContainerTrace `json:"trace"`
+	Variants   []simulatedVariant                        `json:"variants"`
 	History    struct {
 		Containers map[string]struct {
 			CPU    computedHistory `json:"cpu"`
 			Memory computedHistory `json:"memory"`
 		} `json:"containers"`
 	} `json:"history"`
+}
+
+// simulatedVariant is one node size's variant as a Simulation renders it.
+type simulatedVariant struct {
+	NodeSize   string                                    `json:"nodeSize"`
+	Nodes      int                                       `json:"nodes"`
+	Since      time.Time                                 `json:"since"`
+	Trusted    bool                                      `json:"trusted"`
+	Containers map[string]recommended                    `json:"containers"`
+	Trace      map[string]sustainv1alpha1.ContainerTrace `json:"trace"`
 }
 
 // computedHistory is what a Simulation's history computed for one resource.
@@ -496,9 +507,10 @@ func identityGauge(t *testing.T, metric string, key promclient.WorkloadIdentity)
 // a node the variant of that node's size, and the controller's next pass
 // counts the pods so admitted as running their Recommendation, while a pod
 // still on the value over all nodes on a small node counts stale. The
-// dashboard's Simulation of the DaemonSet is the stored Recommendation over
-// all nodes, from a fetch that asks for the node sizes the controller's asks
-// for.
+// dashboard's Simulation of the DaemonSet is the stored Recommendation, over
+// all nodes and for each node size, from a fetch that asks for the node sizes
+// the controller's asks for, and its batch simulate is the stored
+// Recommendation over all nodes.
 //
 // The webhook reads the wall clock, so this runs at it rather than at the
 // parity instant.
@@ -607,5 +619,33 @@ func TestADaemonSetOnTwoNodeSizesIsServedWhatTheControllerStores(t *testing.T) {
 	if len(passed.Requests) != 1 || passed.Requests[0].NodeSizes != 2 || !equality.Semantic.DeepEqual(simulated.Requests, passed.Requests) || !simulated.At.Equal(passed.At) {
 		t.Errorf("the Simulation fetched %+v as of %v, the controller %+v as of %v; want both the two node sizes' inputs at one instant",
 			simulated.Requests, simulated.At, passed.Requests, passed.At)
+	}
+	if len(sim.Variants) != 2 || sim.Variants[0].NodeSize != smallNodes || sim.Variants[1].NodeSize != largeNodes ||
+		sim.Variants[0].Nodes != 2 || sim.Variants[1].Nodes != 1 {
+		t.Fatalf("simulated variants = %+v, want the small size's on its 2 nodes, then the large one's on its 1", sim.Variants)
+	}
+	for _, v := range sim.Variants {
+		held := stored.Variants[v.NodeSize]
+		if !v.Trusted || !maps.Equal(v.Containers, renderStored(held.Containers)) || !v.Since.Equal(held.Since.Time) {
+			t.Errorf("simulated %s = %+v, want the stored %+v, seen since %v", v.NodeSize, v, renderStored(held.Containers), held.Since)
+		}
+		if !equality.Semantic.DeepEqual(v.Trace, held.Trace) {
+			t.Errorf("simulated %s trace = %s, want the stored %s", v.NodeSize, jsonOf(v.Trace), jsonOf(held.Trace))
+		}
+	}
+
+	var batch struct {
+		Workloads []struct {
+			Outcome    sustainv1alpha1.RecommendationOutcome `json:"outcome"`
+			Containers map[string]struct {
+				RecommendedCPU    string `json:"recommendedCpu"`
+				RecommendedMemory string `json:"recommendedMemory"`
+			} `json:"containers"`
+		} `json:"workloads"`
+	}
+	serve(t, srv, httptest.NewRequest(http.MethodGet, "/api/policies/p/batch-simulate", nil), &batch)
+	if len(batch.Workloads) != 1 || batch.Workloads[0].Outcome != stored.Outcome ||
+		batch.Workloads[0].Containers["main"].RecommendedCPU != all.CPURequest || batch.Workloads[0].Containers["main"].RecommendedMemory != all.MemoryRequest {
+		t.Errorf("batch = %+v, want the DaemonSet once, at the stored %+v over all nodes", batch.Workloads, all)
 	}
 }
