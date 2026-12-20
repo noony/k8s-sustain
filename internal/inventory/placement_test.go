@@ -3,6 +3,7 @@ package inventory_test
 import (
 	"context"
 	"fmt"
+	"strings"
 	"testing"
 
 	rolloutsv1alpha1 "github.com/argoproj/argo-rollouts/pkg/apis/rollouts/v1alpha1"
@@ -15,6 +16,7 @@ import (
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	sustainv1alpha1 "github.com/noony/k8s-sustain/api/v1alpha1"
 	"github.com/noony/k8s-sustain/internal/capacity"
@@ -183,6 +185,33 @@ func TestARolloutReferringToItsTemplate(t *testing.T) {
 	wantPlacements(t, snap, key("prod", "Rollout", "idle"), false, onPool("referred"))
 	wantPlacements(t, snap, key("prod", "Rollout", "live"), true, onPool("admitted"))
 	wantPlacements(t, snap, key("prod", "Rollout", "lost"), false, capacity.Placement{})
+}
+
+// A Rollout whose reference names nothing an object can be called reads no
+// template and fails no snapshot: nothing validates the reference, and a
+// client refuses to ask for such a name.
+func TestARolloutReferringToNoObjectFailsNoSnapshot(t *testing.T) {
+	unnamed := identified(&rolloutsv1alpha1.Rollout{ObjectMeta: metav1.ObjectMeta{Namespace: "prod", Name: "unnamed", Annotations: optIn("p")}})
+	unnamed.Spec.WorkloadRef = &rolloutsv1alpha1.ObjectRef{APIVersion: "apps/v1", Kind: "Deployment"}
+	slashed := identified(&rolloutsv1alpha1.Rollout{ObjectMeta: metav1.ObjectMeta{Namespace: "prod", Name: "slashed", Annotations: optIn("p")}})
+	slashed.Spec.WorkloadRef = &rolloutsv1alpha1.ObjectRef{APIVersion: "apps/v1", Kind: "ReplicaSet", Name: "other/api"}
+	refusing := fake.NewClientBuilder().WithScheme(scheme(t)).WithObjects(everyKind("p"), unnamed, slashed).
+		WithInterceptorFuncs(interceptor.Funcs{
+			Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+				if key.Name == "" || strings.Contains(key.Name, "/") {
+					return fmt.Errorf("resource name %q is not one an object can have", key.Name)
+				}
+				return c.Get(ctx, key, obj, opts...)
+			},
+		}).Build()
+
+	snap, err := inventory.Take(context.Background(), refusing, inventory.Options{Basis: basis()})
+	if err != nil {
+		t.Fatalf("Take: %v", err)
+	}
+
+	wantPlacements(t, snap, key("prod", "Rollout", "unnamed"), false, capacity.Placement{})
+	wantPlacements(t, snap, key("prod", "Rollout", "slashed"), false, capacity.Placement{})
 }
 
 // A snapshot narrowed to a Policy that manages neither bare pods nor Jobs

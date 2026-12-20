@@ -11,6 +11,7 @@ import (
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/validate/content"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -122,13 +123,19 @@ func placedByPods(obj client.Object) bool {
 
 // referredTemplate is the pod template obj takes from another object in place
 // of its own: a Rollout's workloadRef naming a Deployment or a ReplicaSet.
-// Nil for every other object, and when the object it names is gone.
+// Nil for every other object, when the object it names is gone, and when it
+// names none an object can have: the Rollout CRD validates no part of the
+// reference, and a client refuses such a name with an error that would fail
+// the whole snapshot for one Rollout.
 func (b *builder) referredTemplate(ctx context.Context, obj client.Object) (*corev1.PodTemplateSpec, error) {
 	rollout, ok := obj.(*rolloutsv1alpha1.Rollout)
 	if !ok || rollout.Spec.WorkloadRef == nil {
 		return nil, nil
 	}
 	ref := rollout.Spec.WorkloadRef
+	if ref.Name == "" || len(content.IsPathSegmentName(ref.Name)) != 0 {
+		return nil, nil
+	}
 	key := types.NamespacedName{Namespace: rollout.Namespace, Name: ref.Name}
 	var referred client.Object
 	var tmpl *corev1.PodTemplateSpec
