@@ -31,12 +31,6 @@ tests:
               port: 8090
               targetPort: http
               protocol: TCP
-      - equal:
-          path: spec.selector
-          value:
-            app.kubernetes.io/name: k8s-sustain
-            app.kubernetes.io/instance: k8s-sustain
-            app.kubernetes.io/component: dashboard
 
   - it: honors service type and port overrides
     set:

@@ -78,7 +78,7 @@ func TestComputeRange_TheFullChainAtEachInstant(t *testing.T) {
 	spec := sustainv1alpha1.RightSizingSpec{ResourcesConfigs: sustainv1alpha1.ResourcesConfigs{
 		Memory: sustainv1alpha1.ResourceConfig{Limits: sustainv1alpha1.ResourceLimitsConfig{EqualsToRequest: true}},
 	}}
-	a := Assemble(context.Background(), inputs, &memberAutoscalers{}, func() time.Time { return now }, spec,
+	a := Assemble(context.Background(), inputs, &memberAutoscalers{}, nodeCapacity{}, noBounds{}, func() time.Time { return now }, spec,
 		[]*inventory.Identity{{Key: key, Containers: []corev1.Container{app}, Since: old}})[0]
 	span := SpanOf(t0, t2, time.Hour)
 
@@ -139,7 +139,7 @@ func TestComputeRange_AKeptRequestHasNoSeries(t *testing.T) {
 	spec := sustainv1alpha1.RightSizingSpec{ResourcesConfigs: sustainv1alpha1.ResourcesConfigs{
 		Memory: sustainv1alpha1.ResourceConfig{Requests: sustainv1alpha1.ResourceRequestsConfig{KeepRequest: true}},
 	}}
-	a := Assemble(context.Background(), inputs, &memberAutoscalers{}, func() time.Time { return now }, spec,
+	a := Assemble(context.Background(), inputs, &memberAutoscalers{}, nodeCapacity{}, noBounds{}, func() time.Time { return now }, spec,
 		[]*inventory.Identity{{Key: key, Containers: containers("app"), Since: old}})[0]
 
 	got, err := ComputeRange(context.Background(), inputs, a.Request, SpanOf(now, now, time.Minute))
@@ -158,7 +158,7 @@ func TestComputeRange_AnUnreadableHistoryIsItsError(t *testing.T) {
 	key := prodID("api")
 	down := errors.New("prometheus down")
 	reader := &recordedInputs{}
-	a := Assemble(context.Background(), reader, &memberAutoscalers{}, func() time.Time { return now },
+	a := Assemble(context.Background(), reader, &memberAutoscalers{}, nodeCapacity{}, noBounds{}, func() time.Time { return now },
 		sustainv1alpha1.RightSizingSpec{}, []*inventory.Identity{{Key: key, Containers: containers("app"), Since: old}})[0]
 	reader.failed = map[promclient.WorkloadIdentity]error{key: down}
 

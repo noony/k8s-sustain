@@ -17,11 +17,15 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	sustainv1alpha1 "github.com/noony/k8s-sustain/api/v1alpha1"
 	"github.com/noony/k8s-sustain/internal/governance"
+	promclient "github.com/noony/k8s-sustain/internal/prometheus"
+	"github.com/noony/k8s-sustain/internal/recommender"
+	"github.com/noony/k8s-sustain/internal/recommender/recommendertest"
 	whhandler "github.com/noony/k8s-sustain/internal/webhook"
 	"github.com/noony/k8s-sustain/internal/wlrcache"
 	"github.com/noony/k8s-sustain/internal/workload"
@@ -187,6 +191,59 @@ func TestIntegration_StaleCache_WebhookFallsOpen(t *testing.T) {
 	}
 }
 
+// A finished Job's CPU samples leave the window before its memory samples do.
+// The pass in between has memory inputs only: it must leave the CPU request
+// where the pass before put it, or the Job's next run is admitted on its
+// template's CPU (docs/adr/0017).
+func TestIntegration_APassWithoutCPUDataKeepsTheCPURequestTheWebhookInjects(t *testing.T) {
+	const ns = "batch"
+	id := identityOf(ns, "Job", "report")
+	inputs := recommendertest.NewStaticInputs().Set(id, appUsage()...)
+	job := annotatedJob(ns, "report", "p")
+	job.CreationTimestamp = metav1.NewTime(time.Now().Add(-time.Hour))
+	r := reconcilerWithInputs(t, inputs, false,
+		policyManaging("p", sustainv1alpha1.UpdateTypes{Job: updateMode(sustainv1alpha1.UpdateModeOnCreate)}), job)
+
+	reconcileOnce(t, r, "p")
+	computed := getWLRFor(t, r, ns, "Job", "report").Status.Containers["app"]
+	if computed.CPURequest == nil || computed.MemoryRequest == nil {
+		t.Fatalf("first pass stored %+v, want a CPU and a memory request", computed)
+	}
+
+	inputs.Set(id, recommender.WithMemoryUsage(promclient.ContainerValues{"app": 128 << 20}))
+	reconcileOnce(t, r, "p")
+
+	wlr := getWLRFor(t, r, ns, "Job", "report")
+	app := wlr.Status.Containers["app"]
+	if app.CPURequest == nil || app.CPURequest.Cmp(*computed.CPURequest) != 0 {
+		t.Errorf("CPU request after the pass without CPU data = %v, want the %v it held", app.CPURequest, computed.CPURequest)
+	}
+	if app.MemoryRequest == nil || app.MemoryRequest.Cmp(*computed.MemoryRequest) <= 0 {
+		t.Errorf("memory request = %v, want one recomputed above %v", app.MemoryRequest, computed.MemoryRequest)
+	}
+	if _, ok := wlrcache.RetainedSince(wlr.Status.Trace["app"].CPU); !ok {
+		t.Errorf("CPU trace = %+v, want it closed by the retained stage", wlr.Status.Trace["app"].CPU)
+	}
+	if wlr.Status.Outcome != sustainv1alpha1.OutcomeComputed {
+		t.Errorf("outcome = %s, want Computed", wlr.Status.Outcome)
+	}
+
+	h := &whhandler.Handler{Policies: governance.NewPolicyLister(nil), Client: r.Client}
+	resp := sendAdmission(t, h, &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Namespace: ns, Name: "report-x7k2p",
+			Annotations:     map[string]string{sustainv1alpha1.PolicyAnnotation: "p"},
+			OwnerReferences: []metav1.OwnerReference{{APIVersion: "batch/v1", Kind: "Job", Name: "report", Controller: ptr.To(true)}},
+		},
+		Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "app"}}},
+	})
+	for what, q := range map[string]*resource.Quantity{"CPU": app.CPURequest, "memory": app.MemoryRequest} {
+		if !strings.Contains(string(resp.Patch), `"`+q.String()+`"`) {
+			t.Errorf("patch misses the %s request %s: %s", what, q, resp.Patch)
+		}
+	}
+}
+
 // controllerStores stores recs for Deployment default/web under policy the way
 // a reconcile's pass does, on a 5m interval: its claim on the identity, then
 // its record, computed at.
@@ -199,7 +256,7 @@ func controllerStores(t *testing.T, c client.Client, policy string, recs map[str
 		t.Fatalf("Ensure: %v", err)
 	}
 	decision := wlrcache.Decision{Outcome: sustainv1alpha1.OutcomeComputed, Recs: recs}
-	if err := wlrcache.Record(context.Background(), c, known, decision, at, l); err != nil {
+	if _, err := wlrcache.Record(context.Background(), c, known, decision, at, l); err != nil {
 		t.Fatalf("Record: %v", err)
 	}
 }

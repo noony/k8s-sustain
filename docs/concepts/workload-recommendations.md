@@ -20,7 +20,7 @@ The object's name is `<lowercase-kind>-<workload-name>` in the workload's namesp
 | --- | --- | --- |
 | **Request** (webhook) | A pod is admitted for an identity with no object, or one the controller keeps no live view of | Creates an empty-status [stub](#cold-start-stub-recommendations) carrying the pod's containers in `status.observedResources`; refreshes that snapshot for a departed identity. Never touches a Recommendation |
 | **Ensure** (controller, claim) | Every reconcile, for each live identity the Policy governs | Creates the object or adopts it (`spec.policy` and the `k8s.sustain.io/policy` label become the governing Policy's), replaces `status.observedResources` with the members' containers when it differs, clears `status.departed` and restamps `status.servableUntil` for a live identity |
-| **Record** (controller, computation) | Every reconcile, once per identity on the work-list, and for each Conflicted identity the Policy is party to | One status write with the pass's decision: `status.outcome`, `status.departed`, for `Computed` the Recommendation, its `trace`, `observedAt` and `computedBy`, and [`servableUntil`](#how-long-a-recommendation-is-served). An unchanged decision costs no write |
+| **Record** (controller, computation) | Every reconcile, once per identity on the work-list, and for each Conflicted identity the Policy is party to | One status write with the pass's decision: `status.outcome`, `status.departed`, for `Computed` the Recommendation (a resource without data [keeps what it held](#a-resource-without-data)), its `trace`, `observedAt` and `computedBy`, a DaemonSet's [`variants`](#schema), and [`servableUntil`](#how-long-a-recommendation-is-served). An unchanged decision costs no write |
 
 Record is the only writer of the Recommendation and the only one that marks an identity departed, so a departed identity whose samples are still in its query window costs at most one status write per 10 minutes, the interval after which an unchanged Recommendation is rewritten only to refresh `observedAt`, and with it `servableUntil`. That keeps a stable workload's Recommendation served while etcd writes scale with change rather than workload count.
 
@@ -37,6 +37,56 @@ The controller applies an identity's Recommendation only once its Record has lan
 | Departed | The identity has no live member left | `departed: true`, with whatever the last pass recorded |
 | Conflicted | Its members are governed by different Policies | `outcome: Conflicted`; everything else frozen ([below](#conflicted-identities)) |
 | Adopted | Another Policy now governs the identity | `spec.policy` names the new Policy; `computedBy` still names the old one until the new one computes |
+
+### A resource without data
+
+A pass computes each container's CPU and memory separately, and can have data for one and not the other: a finished Job's CPU samples leave the Policy's window a few minutes before its memory samples, a CronJob runs less often than its window, a container stops reporting one resource. "No data" means no signal justified a request for the resource: no usage sample in its window and, for memory, no OOM kill to anchor on.
+
+When a pass computes an identity and has no data for a resource of a container the identity still declares, **that resource keeps the request and limit the object holds**. The outcome is still `Computed`, as long as one resource of one container was computed; when none was, it is `NoData` and the whole Recommendation is kept. So missing data never erases a stored value, whether it covers the whole identity, one container or one resource.
+
+A retained resource is marked in the [trace](#schema): it keeps the stages of its last computation, followed by a `retained` stage whose `since` fact is the time of the first pass that retained it. A later pass that retains it again leaves `since` alone. When data returns, the resource is computed and the stage is gone. A resource starting or ceasing to be retained is written at once.
+
+```yaml
+status:
+  outcome: Computed
+  containers:
+    app:
+      cpuRequest: 55m               # kept: the pass had no CPU sample
+      memoryRequest: 40Mi           # computed by the pass
+  trace:
+    app:
+      cpu:
+        request:
+        - stage: percentile         # the stages of its last computation
+          value: 49800u
+        - stage: headroom
+          value: 55m
+        - stage: clamp
+          value: 55m
+        - stage: retained
+          value: 55m
+          facts:
+            since: "2026-05-01T12:40:00Z"
+      memory:
+        request:
+        - stage: percentile
+          value: "35651584"
+        - stage: headroom
+          value: 40Mi
+        - stage: clamp
+          value: 40Mi
+```
+
+Nothing is retained for:
+
+- a resource whose request the Policy keeps (`keepRequest`): it has no value, by the Policy's choice;
+- a container the identity no longer declares, which leaves the Recommendation as before;
+- values another Policy computed (`computedBy` differs from `spec.policy`), which are [withheld](#a-recommendation-is-served-only-to-its-policy) anyway;
+- values past [`servableUntil`](#how-long-a-recommendation-is-served), which are no longer injected.
+
+A retained resource has no time bound of its own: it lasts as long as the object's Recommendation is served. While another resource of the identity is still computed, each pass keeps `observedAt` and `servableUntil` moving, so the retained value stays until data returns. Once nothing is computed the outcome is `NoData` and the stamp stops moving. A DaemonSet's [variants](#schema) follow the same rule, each against its own stored values, as long as the variant has data for another resource. A variant with no data at all is not retained while the cluster has nodes of its size: it [loses its values](recommendation-pipeline.md#variants) and its pods get the Recommendation over all nodes.
+
+Two things follow. A [Simulation](../guides/dashboard.md#policy-simulator) retains nothing: it shows what the settings compute now, so it has no value for a resource the stored Recommendation retains. And the stages that judge the pod as a whole, the [node fit](recommendation-pipeline.md#node-fit) and the rounding to [integer CPU](recommendation-pipeline.md#integer-cpu), count a retained resource at the request its container declares, or at its limit when it declares no request, not at the retained value.
 
 ### A Recommendation is served only to its Policy
 
@@ -168,6 +218,27 @@ status:
           value: 200Mi
         - stage: guard              # ...raised to the request it fell below
           value: 264Mi
+  variants:                         # a DaemonSet only: one Recommendation per node size
+    8c-31Gi:                        # <cores>c-<GiB>Gi of the nodes' capacity
+      since: 2026-04-28T09:12:00Z   # since when the DaemonSet has had data for the size
+      lastSeen: 2026-05-01T12:30:00Z # when the cluster last had a node of the size
+      containers:                   # as status.containers, from the pods on these nodes
+        agent:
+          cpuRequest: 60m
+          memoryRequest: 96Mi
+      trace:                        # as status.trace, for these values
+        agent:
+          cpu:
+            request:
+            - stage: percentile     # the busiest pod on nodes of this size
+              value: 59500u
+            - stage: headroom
+              value: 60m
+            - stage: clamp
+              value: 60m
+    64c-252Gi:                      # first seen under 4 hours ago: no values yet
+      since: 2026-05-01T12:28:00Z
+      lastSeen: 2026-05-01T12:30:00Z
   observedResources:                # what the workload actually ran with
     app:
       cpuRequest: "1"
@@ -184,7 +255,9 @@ status:
 
 `computedBy` is written with every `Computed` outcome and kept by every other one, like `containers`. It differs from `spec.policy` only after another Policy adopted the identity and before that Policy computed a Recommendation of its own; the webhook then withholds `containers` from every pod (see [above](#a-recommendation-is-served-only-to-its-policy)).
 
-`trace` is the record of how each container's values were derived: per resource, the list of [stages](recommendation-pipeline.md#stages) that ran on the request, in order, then those that ran on the limit (the strategy, any limit-side signal, the guard). Each entry has a `stage` name, its `value` (or `removed: true` for a stripped limit; neither on a limit stage means the container has no limit) and the stage's own `facts`; the [Trace](recommendation-pipeline.md#trace) section lists them. A stage that did not run is absent: `oomFloor` without a recent OOM kill, `coordination` without autoscaler coordination, `percentile` for memory anchored on an OOM kill alone, `guard` when the limit was not below the request; a resource whose request is kept has no trace. `percentile` is stored at full precision (nanocores, bytes). The `oomFloor` stage's `determined` fact says the floor set the final request: it beat the percentile and no clamp, before or after coordination, replaced it. The trace is written together with `containers`; a pass whose values are unchanged but whose trace moved (a percentile that rounds to the same request) writes nothing, so the trace can lag the latest samples by up to the 10-minute refresh.
+`trace` is the record of how each container's values were derived: per resource, the list of [stages](recommendation-pipeline.md#stages) that ran on the request, in order, then those that ran on the limit (the strategy, any limit-side signal, the LimitRange bound, the guard). Each entry has a `stage` name, its `value` (or `removed: true` for a stripped limit; neither on a limit stage means the container has no limit) and the stage's own `facts`; the [Trace](recommendation-pipeline.md#trace) section lists them. A stage that did not run is absent: `oomFloor` without a recent OOM kill, `coordination` without autoscaler coordination, `percentile` for memory anchored on an OOM kill alone, `nodeFit` when the pod already fits the largest node, `limitRange` when the namespace's LimitRanges moved nothing, `integerCPU` unless the Policy keeps integer CPU and the request of a container declaring it was not an integer, `guard` when the limit was not below the request, `retained` unless the last pass had [no data for the resource](#a-resource-without-data) and kept its value; a resource whose request is kept has no trace. `percentile` is stored at full precision (nanocores, bytes). The `oomFloor` stage's `determined` fact says the floor set the final request: it beat the percentile and no clamp, before or after coordination, node fit or LimitRange replaced it. The trace is written together with `containers`; a pass whose values are unchanged but whose trace moved (a percentile that rounds to the same request) writes nothing, so the trace can lag the latest samples by up to the 10-minute refresh. The `retained` stage does not lag: a resource starting or ceasing to be retained is written by the pass that finds it.
+
+`variants` holds, for a DaemonSet whose Policy [sizes it per node size](recommendation-pipeline.md#variants), one entry per node size the DaemonSet has had data for; no other identity has any. `containers` and `trace` above stay the Recommendation over all its nodes. A pod on a node of a size whose entry holds `containers` is injected and resized with that entry's, and with the value over all nodes for a container the entry does not name and for a resource it holds no value for, request and limit together; a pod on any other node, or whose node's size is not known for certain, with the value over all nodes (see [which one a pod gets](recommendation-pipeline.md#variants)). An entry is served only where `containers` above is: to pods of `computedBy`'s Policy, before `servableUntil`. An entry's `since` is when the DaemonSet began to have data for the size, and does not move while it has: the entry gets no `containers` until the size has been seen for 4 hours, or for the Policy's window when that is shorter (the longer of its CPU and memory windows, and never less than 10 minutes), unless an OOM kill on a node of that size excuses it. A `Computed` pass without data for the size unsets `since`, and removes the entry's `containers` and `trace` when the cluster has a node of the size; the entry stays. The pass that finds data again sets `since` anew, so the size waits to be trusted as a new one does. `lastSeen` is when the cluster last had a node of the size, rewritten at most every 10 minutes; the entry is removed once that is longer ago than `--recommendation-retention`, and created only while the cluster has a node of the size. An entry's `containers` are written by a `Computed` outcome only, with their `trace`, and are `computedBy`'s like the rest: after another Policy adopts the identity and computes, an entry it did not compute holds none. A trace moving alone, or `lastSeen` under 10 minutes old, costs no write. `outcome`, `observedAt` and `servableUntil` are the object's, not an entry's. A Policy set to `daemonSetSizing: AllNodes` removes them all at its next pass.
 
 `observedResources` is written by the controller's claim from the union of the identity's governed members' containers (or by the webhook from the admitted pod, for an identity the controller sees no live member of). It keeps current-vs-recommended visible on the dashboard after the workload is gone, and supplies the container list for identities with no workload object.
 
@@ -192,7 +265,7 @@ status:
 
 | `status.outcome` | Meaning | `containers` |
 | --- | --- | --- |
-| `Computed` | A Recommendation was computed on the last pass | Fresh, with its `trace` and `computedBy` |
+| `Computed` | A Recommendation was computed on the last pass, for one resource of one container at least | Fresh, with its `trace` and `computedBy`; a resource the pass had no data for [keeps its value](#a-resource-without-data) |
 | `NoData` | Prometheus answered with nothing recommendable | Last Recommendation kept, if any |
 | `TooYoung` | The identity is younger than the [minimum age](recommendation-pipeline.md#stages) | Last Recommendation kept, if any |
 | `FetchFailed` | The identity's inputs could not be read; retried with backoff | Last Recommendation kept, if any |

@@ -51,10 +51,12 @@ func (l limit) stage(name string, facts map[string]string) sustainv1alpha1.Trace
 
 // limitChain runs the limit of res of the container sc sizes through its
 // stages: the Policy's limit strategy applied to sc's final request, the limit
-// adjusters, then the guard. A limit below the request, derived or the
-// container's own, is rejected by the apiserver, so the guard raises it to the
-// request; the request is never capped instead, as it may carry the OOM floor
-// (docs/adr/0005).
+// adjusters, the namespace's LimitRanges (boundLimit), then the guard. A limit
+// below the request, derived or the container's own, is rejected by the
+// apiserver, so the guard raises it to the request; the request is never
+// capped instead, as it may carry the OOM floor (docs/adr/0005). The guard
+// breaks no LimitRange: the request is within the namespace's max, and a
+// limit equal to its request passes every ratio.
 func limitChain(res resourceKind, sc stageContext) (limit, []sustainv1alpha1.TraceStage) {
 	request, cfg := *sc.request, sc.config.Limits
 	s := strategyOf(cfg)
@@ -69,6 +71,10 @@ func limitChain(res resourceKind, sc stageContext) (limit, []sustainv1alpha1.Tra
 			l, winner = limit{value: &q, set: true}, i
 		}
 	}
+	bounded, boundFacts, isBounded := boundLimit(res, sc, l, request)
+	if isBounded {
+		l, winner = bounded, -1
+	}
 	guarded := l.value != nil && l.value.Cmp(request) < 0
 	if guarded {
 		q := request.DeepCopy()
@@ -76,6 +82,9 @@ func limitChain(res resourceKind, sc stageContext) (limit, []sustainv1alpha1.Tra
 	}
 
 	stages = append(stages, stagesOf(raised, sc, winner)...)
+	if isBounded {
+		stages = append(stages, bounded.stage(stageLimitRange, boundFacts))
+	}
 	if guarded {
 		stages = append(stages, l.stage(stageGuard, nil))
 	}

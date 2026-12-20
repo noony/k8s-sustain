@@ -60,8 +60,10 @@ func (v Verdict) String() string {
 // Reading is the verdict on one stored WorkloadRecommendation.
 type Reading struct {
 	Verdict Verdict
-	// Recs is the Recommendation to inject, set only when the verdict injects.
-	Recs map[string]workload.ContainerRecommendation
+	// Recommendation is what to inject, set only when the verdict injects:
+	// the value over all nodes and, for a DaemonSet, its trusted variants,
+	// which workload.Recommendation.ForNodeSize picks among for a pod.
+	Recommendation workload.Recommendation
 }
 
 // Read decides what known, the identity's stored WorkloadRecommendation (nil
@@ -71,7 +73,8 @@ type Reading struct {
 // withheld until that Policy records its own, whatever it records meanwhile.
 // It is served only before the servableUntil the controller stamped
 // (ADR 0008): an absolute time, so a controller that stops writing stops
-// injection.
+// injection. A DaemonSet's variants are served under the same two rules as
+// its value over all nodes, never without it (docs/adr/0016).
 func Read(known *sustainv1alpha1.WorkloadRecommendation, policy string, now time.Time) Reading {
 	if known == nil {
 		return Reading{Verdict: Absent}
@@ -94,25 +97,44 @@ func Read(known *sustainv1alpha1.WorkloadRecommendation, policy string, now time
 	case !now.Before(known.Status.ServableUntil.Time):
 		return Reading{Verdict: Stale}
 	case known.Status.Departed || known.Status.Outcome == sustainv1alpha1.OutcomeConflicted:
-		return Reading{Verdict: Retained, Recs: recsFromStatus(known.Status)}
+		return Reading{Verdict: Retained, Recommendation: recommendationOf(known.Status)}
 	default:
-		return Reading{Verdict: Fresh, Recs: recsFromStatus(known.Status)}
+		return Reading{Verdict: Fresh, Recommendation: recommendationOf(known.Status)}
 	}
 }
 
-// Held is the Recommendation known holds that policy computed, however old:
-// what the controller publishes for policy's members whatever this pass
-// decided. Nil when known holds none of policy's.
-func Held(known *sustainv1alpha1.WorkloadRecommendation, policy string) map[string]workload.ContainerRecommendation {
+// Held is the Recommendation known holds that policy computed, however old,
+// variants included: what the controller publishes for policy's members
+// whatever this pass decided, and what it applies once a pass has recorded
+// into known. The zero Recommendation when known holds none of policy's.
+func Held(known *sustainv1alpha1.WorkloadRecommendation, policy string) workload.Recommendation {
 	if known == nil || known.Status.ComputedBy != policy || len(known.Status.Containers) == 0 {
-		return nil
+		return workload.Recommendation{}
 	}
-	return recsFromStatus(known.Status)
+	return recommendationOf(known.Status)
 }
 
-func recsFromStatus(status sustainv1alpha1.WorkloadRecommendationStatus) map[string]workload.ContainerRecommendation {
-	out := make(map[string]workload.ContainerRecommendation, len(status.Containers))
-	for name, c := range status.Containers {
+// recommendationOf is the Recommendation status holds. A variant without
+// values is not trusted yet and is left out: its pods get the value over all
+// nodes. The variants' values are computedBy's, as the value over all nodes
+// is: Record clears those an adopting Policy did not compute.
+func recommendationOf(status sustainv1alpha1.WorkloadRecommendationStatus) workload.Recommendation {
+	out := workload.Recommendation{AllNodes: recsOf(status.Containers)}
+	for size, v := range status.Variants {
+		if !v.Trusted() {
+			continue
+		}
+		if out.Variants == nil {
+			out.Variants = make(map[string]map[string]workload.ContainerRecommendation, len(status.Variants))
+		}
+		out.Variants[size] = recsOf(v.Containers)
+	}
+	return out
+}
+
+func recsOf(containers map[string]sustainv1alpha1.ContainerRecommendation) map[string]workload.ContainerRecommendation {
+	out := make(map[string]workload.ContainerRecommendation, len(containers))
+	for name, c := range containers {
 		out[name] = workload.ContainerRecommendation(c)
 	}
 	return out

@@ -16,9 +16,14 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 
 	sustainv1alpha1 "github.com/noony/k8s-sustain/api/v1alpha1"
+	"github.com/noony/k8s-sustain/internal/capacity"
 	"github.com/noony/k8s-sustain/internal/governance"
+	promclient "github.com/noony/k8s-sustain/internal/prometheus"
 	"github.com/noony/k8s-sustain/internal/workload"
 )
+
+// daemonSetKind is the one kind whose kills are also recorded per node size.
+const daemonSetKind = "DaemonSet"
 
 // oomKilledReason is the literal Kubelet writes into
 // ContainerStateTerminated.Reason on a kernel OOM kill. Matched exactly: it is
@@ -179,6 +184,7 @@ func (w *Watcher) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result,
 	id, policyName := decision.Identity, decision.PolicyName()
 
 	now := w.now()
+	nodeSize := w.nodeSizeOf(ctx, id, pod)
 
 	for _, k := range kills {
 		key := Key{WorkloadIdentity: id, Container: k.Container}
@@ -192,6 +198,12 @@ func (w *Watcher) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result,
 			PodName:       pod.Name,
 			PodUID:        string(pod.UID),
 			OOMLimitBytes: k.LimitBytes,
+		}
+
+		// Before the record that fans out, so the reconcile it triggers reads
+		// both.
+		if nodeSize != "" {
+			w.Sink.Record(Key{WorkloadIdentity: id, Container: k.Container, NodeSize: nodeSize}, record)
 		}
 
 		// Sink.Record is the single source of truth for dedup; fanning out on
@@ -214,6 +226,25 @@ func (w *Watcher) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result,
 	}
 
 	return ctrl.Result{}, nil
+}
+
+// nodeSizeOf is the size of the node a DaemonSet's pod runs on, under which
+// its kills count for that size's variant as well (docs/adr/0016). Empty for
+// any other kind, and for a node that cannot be read or has no size: the kill
+// then counts for the identity's all-nodes Recommendation alone, until the
+// recording rules carry it for the size.
+func (w *Watcher) nodeSizeOf(ctx context.Context, id promclient.WorkloadIdentity, pod *corev1.Pod) string {
+	if id.OwnerKind != daemonSetKind || pod.Spec.NodeName == "" {
+		return ""
+	}
+	node := &corev1.Node{}
+	if err := w.Client.Get(ctx, client.ObjectKey{Name: pod.Spec.NodeName}, node); err != nil {
+		log.FromContext(ctx).V(1).Info("reading the node of an OOM-killed DaemonSet pod failed; the kill counts for no node size",
+			"node", pod.Spec.NodeName, "err", err)
+		return ""
+	}
+	size, _ := capacity.NodeSize(node)
+	return size
 }
 
 // ownerRetryAfter is when to read again the owner chain of a pod showing

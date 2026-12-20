@@ -77,8 +77,9 @@ and [Bare pods](../concepts/in-place-updates.md#bare-pods).
 
 An in-place **memory** resize can restart the container, which for an Airflow
 task means losing in-flight work. The
-[downsize threshold](../concepts/update-modes.md#downsize-threshold) bounds how
-often it fires. If your tasks cannot tolerate a restart, use `pod: OnCreate`.
+[downsize threshold](../concepts/update-modes.md#downsize-and-upsize-thresholds)
+bounds how often a decrease triggers one; an increase is resized whatever its
+size. If your tasks cannot tolerate a restart, use `pod: OnCreate`.
 
 **Group membership.** A pod is a member of the identity when it has no
 controller `ownerReference` and a valid `owner-name`. It is governed by the
@@ -120,10 +121,28 @@ A one-off pod that never returns does not converge, which is intended. See
 and [Retention for ephemeral workloads](../concepts/workload-recommendations.md#retention-for-ephemeral-workloads).
 
 For recurring tasks, keep the Policy `window` long relative to the task's
-period (the default `168h` is). A window of a few minutes can mostly contain
-the first seconds of runs and drive the recommendation to the floor; the
-`recurring` scenario in [Local testing](local-testing.md#recurring) reproduces
-this.
+period (the default `168h` is): a window of a few minutes holds a handful of
+runs, and the recommendation moves with each of them.
+
+A task that runs for less than a minute is seen through little data, whatever
+the window:
+
+- Its CPU is read once, and usually low. The
+  [CPU rate rule](../reference/recording-rules.md#k8s_sustaincontainer_cpu_usagerate1m)
+  reads a container gone within a minute through `rate()` over the few samples
+  it left, which gives a third to two thirds of the rate it ran at. Only a run
+  with a sample on each side of one of the rule's evaluations is read at its
+  full rate. Tasks that start at varying seconds of the minute include such
+  runs, and a high percentile over a long window finds them; tasks that always
+  start at the same second may never have one.
+- It is counted only when kube-state-metrics is scraped while its pod exists,
+  which is how the recording rules learn which identity the pod reports into.
+  A pod created and deleted between two scrapes contributes nothing, CPU or
+  memory. When that is true of every run, the identity stays `NoData` and its
+  pods keep their template resources.
+
+The `recurring` scenario in [Local testing](local-testing.md#recurring) shows
+both.
 
 ## Grouping owned workloads (blue/green example)
 

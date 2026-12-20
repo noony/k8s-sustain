@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -25,10 +26,15 @@ import (
 // fakeOOMSource is a canned oomwatch.Source for live-OOM tests.
 type fakeOOMSource struct {
 	records map[string]*oomwatch.OOMRecord
+	bySize  map[string]map[string]*oomwatch.OOMRecord
 }
 
 func (f *fakeOOMSource) ByWorkload(promclient.WorkloadIdentity) map[string]*oomwatch.OOMRecord {
 	return f.records
+}
+
+func (f *fakeOOMSource) BySize(promclient.WorkloadIdentity) map[string]map[string]*oomwatch.OOMRecord {
+	return f.bySize
 }
 
 func histogramCount(t *testing.T, vec *prom.HistogramVec, labels ...string) uint64 {
@@ -115,8 +121,11 @@ func TestReconcile_OwnerNameGroupIsCoordinatedByItsMembersAutoscaler(t *testing.
 			detected = append(detected, e)
 		}
 	}
-	if len(detected) != 1 || !strings.Contains(detected[0], "Deployment/api-green") {
-		t.Errorf("AutoscalerDetected events = %v, want one, for api-green", detected)
+	// No replica range: the recorder counts the event of a later pass under
+	// this note, whatever the autoscaler's bounds are by then.
+	want := "Normal AutoscalerDetected AutoscalerDetected HPA api-green-hpa detected targeting Deployment/api-green"
+	if !slices.Equal(detected, []string{want}) {
+		t.Errorf("AutoscalerDetected events = %v, want one: %q", detected, want)
 	}
 }
 

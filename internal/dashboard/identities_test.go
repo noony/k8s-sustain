@@ -2,6 +2,7 @@ package dashboard
 
 import (
 	"context"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -77,7 +78,7 @@ func deploymentPolicy(name string) *sustainv1alpha1.Policy {
 func identityServer(t *testing.T, health memHealthSignals, objs ...client.Object) *Server {
 	t.Helper()
 	c := fake.NewClientBuilder().WithScheme(config.Scheme()).WithObjects(objs...).Build()
-	return &Server{Policies: governance.NewPolicyLister(nil), Clock: clock.RealClock{}, K8sClient: c, Logger: testLogger(t), PromClient: &fakePromClient{}, Health: health, Inputs: recommendertest.NewStaticInputs()}
+	return &Server{Policies: governance.NewPolicyLister(nil), Clock: clock.RealClock{}, K8sClient: c, Logger: testLogger(t), PromClient: &fakePromClient{}, Health: health, Inputs: recommendertest.NewStaticInputs(), Capacity: recommendertest.StaticCapacity{}, Bounds: recommendertest.StaticBounds{}}
 }
 
 type listedRow struct {
@@ -290,6 +291,48 @@ func TestWorkloadDetailShowsStoredRecommendation(t *testing.T) {
 	}
 }
 
+// A resource the last pass had no data for is marked retained, with the
+// instant its retained stage records; a computed one is not marked.
+func TestWorkloadDetailMarksARetainedResource(t *testing.T) {
+	cpu, mem := resource.MustParse("250m"), resource.MustParse("128Mi")
+	stored := &sustainv1alpha1.WorkloadRecommendation{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "prod", Name: wlrcache.Name("Deployment", "web")},
+		Spec: sustainv1alpha1.WorkloadRecommendationSpec{
+			WorkloadRef: sustainv1alpha1.WorkloadReference{Kind: "Deployment", Namespace: "prod", Name: "web"},
+			Policy:      "p",
+		},
+		Status: sustainv1alpha1.WorkloadRecommendationStatus{
+			Outcome: sustainv1alpha1.OutcomeComputed,
+			Containers: map[string]sustainv1alpha1.ContainerRecommendation{
+				"web":   {CPURequest: &cpu, MemoryRequest: &mem},
+				"proxy": {CPURequest: &cpu},
+			},
+			Trace: map[string]sustainv1alpha1.ContainerTrace{
+				"web": {
+					CPU: &sustainv1alpha1.ResourceTrace{Request: []sustainv1alpha1.TraceStage{
+						{Stage: "percentile", Value: &cpu},
+						{Stage: "retained", Value: &cpu, Facts: map[string]string{"since": "2026-10-01T12:00:00Z"}},
+					}},
+					Memory: &sustainv1alpha1.ResourceTrace{Request: []sustainv1alpha1.TraceStage{{Stage: "percentile", Value: &mem}}},
+				},
+				"proxy": {CPU: &sustainv1alpha1.ResourceTrace{Request: []sustainv1alpha1.TraceStage{{Stage: "percentile", Value: &cpu}}}},
+			},
+		},
+	}
+	srv := identityServer(t, memHealthSignals{}, deploymentPolicy("p"), deploymentOptingInto("p", "prod", "web", "", time.Now()), stored)
+
+	var got workloadDetailResponse
+	detail(t, srv, "prod", "Deployment", "web", &got)
+
+	if got.Recommendation == nil {
+		t.Fatal("no stored recommendation in the detail")
+	}
+	want := map[string]retainedResources{"web": {CPU: "2026-10-01T12:00:00Z"}}
+	if !maps.Equal(got.Recommendation.Retained, want) {
+		t.Errorf("retained = %+v, want %+v", got.Recommendation.Retained, want)
+	}
+}
+
 // Coordination factors are read from the coordination stage of the stored
 // Recommendation's trace, on list rows and the detail page alike; no
 // Prometheus series carries them.
@@ -304,6 +347,8 @@ func TestCoordinationFactorsComeFromTheStoredTrace(t *testing.T) {
 			Kind: autoscaler.KindHPA, MinReplicas: 1, MaxReplicas: 10, CurrentReplicas: 1,
 			ConfiguredTargets: map[string]int32{autoscaler.ResourceCPU: 80, autoscaler.ResourceMemory: 55},
 		}),
+		recommendertest.StaticCapacity{},
+		recommendertest.StaticBounds{},
 		time.Now,
 		sustainv1alpha1.RightSizingSpec{AutoscalerCoordination: sustainv1alpha1.AutoscalerCoordination{Enabled: true, ReplicaBudgetAnchor: &anchor}},
 		[]*inventory.Identity{{

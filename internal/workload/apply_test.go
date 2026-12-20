@@ -3,6 +3,7 @@ package workload
 import (
 	"context"
 	"errors"
+	"maps"
 	"slices"
 	"sync"
 	"testing"
@@ -86,13 +87,25 @@ func replicaSetOf(name string, owner metav1.OwnerReference) *appsv1.ReplicaSet {
 
 // kindFixture is a member, the one stale pod it owns ("owned"), and
 // bystanders that a careless pod source would pick up: pods sharing its
-// labels, pods of a sibling workload, pods of a finished Job.
+// labels, pods of a sibling workload, pods of a finished Job. objs holds the
+// member's own object too.
 type kindFixture struct {
 	member Member
 	objs   []client.Object
 }
 
 func kindFixtures() map[string]kindFixture {
+	fixtures := podFixtures()
+	for kind, fx := range fixtures {
+		if fx.member.Object != nil {
+			fx.objs = append(fx.objs, fx.member.Object)
+			fixtures[kind] = fx
+		}
+	}
+	return fixtures
+}
+
+func podFixtures() map[string]kindFixture {
 	jobLabel := func(job string) map[string]string { return map[string]string{batchv1.JobNameLabel: job} }
 	bystander := kindPod("bystander", appLabels, nil)
 	byRS := func(kind string, obj client.Object) kindFixture {
@@ -127,7 +140,9 @@ func kindFixtures() map[string]kindFixture {
 		"Deployment":  byRS("Deployment", &appsv1.Deployment{ObjectMeta: meta, Spec: appsv1.DeploymentSpec{Selector: sel}}),
 		"Rollout":     byRS("Rollout", &rolloutsv1alpha1.Rollout{ObjectMeta: meta, Spec: rolloutsv1alpha1.RolloutSpec{Selector: sel}}),
 		"StatefulSet": direct("StatefulSet", &appsv1.StatefulSet{ObjectMeta: meta, Spec: appsv1.StatefulSetSpec{Selector: sel}}),
-		"DaemonSet":   direct("DaemonSet", &appsv1.DaemonSet{ObjectMeta: meta, Spec: appsv1.DaemonSetSpec{Selector: sel}}),
+		"DaemonSet": direct("DaemonSet", &appsv1.DaemonSet{
+			ObjectMeta: meta, Spec: appsv1.DaemonSetSpec{Selector: sel}, Status: appsv1.DaemonSetStatus{DesiredNumberScheduled: 1},
+		}),
 		"CronJob": {member: Member{Kind: "CronJob", Object: &batchv1.CronJob{ObjectMeta: meta}, Containers: appContainers}, objs: []client.Object{
 			runningJob, finishedJob, otherJob,
 			kindPod("owned", jobLabel("web-1"), ptr.To(ownerRef("Job", "web-1", "job-1-uid"))),
@@ -163,7 +178,7 @@ func (a *podActions) record(list *[]string, name string) {
 func testScheme(t *testing.T) *runtime.Scheme {
 	t.Helper()
 	scheme := runtime.NewScheme()
-	for _, add := range []func(*runtime.Scheme) error{corev1.AddToScheme, appsv1.AddToScheme, batchv1.AddToScheme, policyv1.AddToScheme} {
+	for _, add := range []func(*runtime.Scheme) error{corev1.AddToScheme, appsv1.AddToScheme, batchv1.AddToScheme, policyv1.AddToScheme, rolloutsv1alpha1.AddToScheme} {
 		if err := add(scheme); err != nil {
 			t.Fatal(err)
 		}
@@ -185,7 +200,7 @@ func (a *podActions) client(t *testing.T, objs ...client.Object) client.Client {
 				return nil
 			}
 			a.record(&a.evicted, obj.GetName())
-			return inner.Delete(ctx, obj)
+			return replaceEvicted(ctx, inner, obj, obj.GetName()+"-new", obj.GetUID()+"-new", applyRecs)
 		},
 		Patch: func(_ context.Context, _ client.WithWatch, obj client.Object, _ client.Patch, _ ...client.PatchOption) error {
 			a.record(&a.writes, obj.GetName())
@@ -198,33 +213,48 @@ func (a *podActions) client(t *testing.T, objs ...client.Object) client.Client {
 	}).Build()
 }
 
-// Every kind under the three ways a pass runs: which pods it touches, how,
-// what it counts, and which family the kind belongs to.
+// Every kind under the ways a pass runs: which pods it touches, how, what it
+// counts, and which family the kind belongs to. Each member has one pod, Ready:
+// a kind that evicts keeps it unless the Policy lets the last Ready pod go
+// (docs/adr/0013), and an in-place-only kind never evicts it either way.
 func TestApply_EveryKindUnderEveryMode(t *testing.T) {
 	inPlaceOnly := map[string]bool{"CronJob": true, "Job": true, "Pod": true}
+	none := func(string) []string { return nil }
+	evicting := func(kind string) []string {
+		if inPlaceOnly[kind] {
+			return nil
+		}
+		return []string{"owned"}
+	}
 	modes := []struct {
-		name     string
-		inPlace  bool
-		dryRun   bool
-		resized  func(kind string) []string
-		evicted  func(kind string) []string
-		wantPods func(kind string) PodCounts
+		name           string
+		inPlace        bool
+		dryRun         bool
+		evictLastReady bool
+		resized        func(kind string) []string
+		evicted        func(kind string) []string
+		kept           func(kind string) []string
+		wantPods       func(kind string) PodCounts
 	}{
 		{
 			name: "Ongoing in-place", inPlace: true,
 			resized:  func(string) []string { return []string{"owned"} },
-			evicted:  func(string) []string { return nil },
+			evicted:  none,
+			kept:     none,
 			wantPods: func(string) PodCounts { return PodCounts{Total: 1, Stale: 0} },
 		},
 		{
-			name:    "Ongoing eviction",
-			resized: func(string) []string { return nil },
-			evicted: func(kind string) []string {
-				if inPlaceOnly[kind] {
-					return nil
-				}
-				return []string{"owned"}
-			},
+			name:     "Ongoing eviction, the last Ready pod kept",
+			resized:  none,
+			evicted:  none,
+			kept:     evicting,
+			wantPods: func(string) PodCounts { return PodCounts{Total: 1, Stale: 1} },
+		},
+		{
+			name: "Ongoing eviction, the last Ready pod evicted", evictLastReady: true,
+			resized: none,
+			evicted: evicting,
+			kept:    none,
 			wantPods: func(kind string) PodCounts {
 				if inPlaceOnly[kind] {
 					return PodCounts{Total: 1, Stale: 1}
@@ -234,8 +264,9 @@ func TestApply_EveryKindUnderEveryMode(t *testing.T) {
 		},
 		{
 			name: "OnCreate dry run", inPlace: true, dryRun: true,
-			resized:  func(string) []string { return nil },
-			evicted:  func(string) []string { return nil },
+			resized:  none,
+			evicted:  none,
+			kept:     none,
 			wantPods: func(string) PodCounts { return PodCounts{Total: 1, Stale: 1} },
 		},
 	}
@@ -252,7 +283,7 @@ func TestApply_EveryKindUnderEveryMode(t *testing.T) {
 				var acts podActions
 				p := New(acts.client(t, fx.objs...), mode.inPlace, testEvictionOpts()...)
 
-				out := p.Apply(context.Background(), fx.member, applyRecs, ApplySettings{DryRun: mode.dryRun})
+				out := p.Apply(context.Background(), fx.member, Recommendation{AllNodes: applyRecs}, ApplySettings{DryRun: mode.dryRun, EvictLastReady: mode.evictLastReady})
 				if out.Err != nil {
 					t.Fatalf("Apply: %v", out.Err)
 				}
@@ -268,12 +299,17 @@ func TestApply_EveryKindUnderEveryMode(t *testing.T) {
 				if !slices.Equal(out.Resized, mode.resized(kind)) || !slices.Equal(out.Evicted, mode.evicted(kind)) {
 					t.Errorf("result resized %v evicted %v, want what was done to the pods", out.Resized, out.Evicted)
 				}
-				wantContainers := []string{"app"}
-				if out.Changed() == 0 {
-					wantContainers = nil
+				if !slices.Equal(out.KeptLastReady, mode.kept(kind)) {
+					t.Errorf("result kept %v as the last Ready pod, want %v", out.KeptLastReady, mode.kept(kind))
 				}
-				if !slices.Equal(out.Containers, wantContainers) {
-					t.Errorf("containers = %v, want %v", out.Containers, wantContainers)
+				changedOn := func(pods []string) []string {
+					if len(pods) == 0 {
+						return nil
+					}
+					return []string{"app"}
+				}
+				if !slices.Equal(out.ResizedContainers, changedOn(out.Resized)) || !slices.Equal(out.EvictedContainers, changedOn(out.Evicted)) {
+					t.Errorf("containers resized %v evicted %v, want app where a pod was resized or evicted", out.ResizedContainers, out.EvictedContainers)
 				}
 				if !out.Counted || out.Pods != mode.wantPods(kind) {
 					t.Errorf("pods = %+v (counted %v), want %+v", out.Pods, out.Counted, mode.wantPods(kind))
@@ -308,7 +344,7 @@ func TestApply_RefusesMemberWithoutUID(t *testing.T) {
 			}
 			var acts podActions
 			p := New(acts.client(t, fx.objs...), true)
-			out := p.Apply(context.Background(), m, applyRecs, ApplySettings{})
+			out := p.Apply(context.Background(), m, Recommendation{AllNodes: applyRecs}, ApplySettings{})
 			if !errors.Is(out.Err, ErrRefused) {
 				t.Fatal("expected a member without UID to be refused")
 			}
@@ -329,7 +365,7 @@ func TestApply_RefusesWorkloadWithoutSelector(t *testing.T) {
 	p := New(acts.client(t, cpuPod("a", "50m")), true)
 	m := testMember()
 	m.Object.(*appsv1.DaemonSet).Spec.Selector = nil
-	if err := p.Apply(context.Background(), m, applyRecs, ApplySettings{}).Err; !errors.Is(err, ErrRefused) {
+	if err := p.Apply(context.Background(), m, Recommendation{AllNodes: applyRecs}, ApplySettings{}).Err; !errors.Is(err, ErrRefused) {
 		t.Fatal("expected a workload without selector to be refused")
 	}
 }
@@ -338,7 +374,7 @@ func TestApply_RefusesKindWithoutRule(t *testing.T) {
 	var acts podActions
 	p := New(acts.client(t), true)
 	m := Member{Kind: "ReplicaSet", Object: &appsv1.ReplicaSet{ObjectMeta: metav1.ObjectMeta{Name: "rs", UID: "rs-uid"}}, Containers: appContainers}
-	if err := p.Apply(context.Background(), m, applyRecs, ApplySettings{}).Err; !errors.Is(err, ErrRefused) {
+	if err := p.Apply(context.Background(), m, Recommendation{AllNodes: applyRecs}, ApplySettings{}).Err; !errors.Is(err, ErrRefused) {
 		t.Fatal("expected a kind without apply rule to be refused")
 	}
 }
@@ -347,7 +383,7 @@ func TestApply_RefusesObjectOfAnotherKind(t *testing.T) {
 	var acts podActions
 	p := New(acts.client(t), true)
 	m := Member{Kind: "CronJob", Object: &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: "j", UID: "j-uid"}}, Containers: appContainers}
-	if err := p.Apply(context.Background(), m, applyRecs, ApplySettings{}).Err; !errors.Is(err, ErrRefused) {
+	if err := p.Apply(context.Background(), m, Recommendation{AllNodes: applyRecs}, ApplySettings{}).Err; !errors.Is(err, ErrRefused) {
 		t.Fatal("expected a CronJob member carrying a Job to be refused")
 	}
 }
@@ -367,7 +403,7 @@ func TestApply_BarePodsAreNotListed(t *testing.T) {
 		},
 	})
 	p := New(c, true)
-	out := p.Apply(context.Background(), Member{Kind: "Pod", Pods: []*corev1.Pod{a, b}, Containers: appContainers}, applyRecs, ApplySettings{})
+	out := p.Apply(context.Background(), Member{Kind: "Pod", Pods: []*corev1.Pod{a, b}, Containers: appContainers}, Recommendation{AllNodes: applyRecs}, ApplySettings{})
 	if out.Err != nil {
 		t.Fatalf("Apply: %v", out.Err)
 	}
@@ -389,7 +425,7 @@ func TestApply_InPlaceOnlyMemberWithoutPods(t *testing.T) {
 		t.Run(m.Kind, func(t *testing.T) {
 			var acts podActions
 			p := New(acts.client(t, finishedRun), true)
-			out := p.Apply(context.Background(), m, applyRecs, ApplySettings{})
+			out := p.Apply(context.Background(), m, Recommendation{AllNodes: applyRecs}, ApplySettings{})
 			if out.Kind != ResultDone || out.Changed() != 0 || out.Pods != (PodCounts{}) {
 				t.Errorf("result = %+v, want a converged member with nothing changed and no pod counted", out)
 			}
@@ -415,7 +451,7 @@ func TestApply_InPlace_PendingPod(t *testing.T) {
 			var acts podActions
 			p := New(acts.client(t, fx.objs...), true, testEvictionOpts()...)
 
-			out := p.Apply(context.Background(), fx.member, applyRecs, ApplySettings{})
+			out := p.Apply(context.Background(), fx.member, Recommendation{AllNodes: applyRecs}, ApplySettings{})
 			if out.Err != nil {
 				t.Fatalf("Apply: %v", out.Err)
 			}
@@ -438,7 +474,11 @@ func TestApply_InPlace_PendingPod(t *testing.T) {
 
 func TestApplySettingsFor(t *testing.T) {
 	ongoing, onCreate := sustainv1alpha1.UpdateModeOngoing, sustainv1alpha1.UpdateModeOnCreate
-	defaults := Tolerance{CPUPercent: 5, CPUFloor: resource.MustParse("10m"), MemPercent: 5, MemFloor: resource.MustParse("15Mi")}
+	band := func(percent int32, floor string) Band {
+		return Band{Percent: percent, Floor: resource.MustParse(floor)}
+	}
+	defaultBands := Thresholds{CPU: band(5, "10m"), Memory: band(5, "15Mi")}
+	defaults := Tolerance{Downsize: defaultBands, Upsize: defaultBands}
 	cases := []struct {
 		name   string
 		kind   string
@@ -468,28 +508,69 @@ func TestApplySettingsFor(t *testing.T) {
 			want: ApplySettings{IgnoreSafeToEvict: true, Tolerance: defaults},
 		},
 		{
-			name: "a threshold overrides its resource's defaults only", kind: "Deployment",
+			name: "the last Ready pod kept, said outright", kind: "Deployment",
+			mutate: func(rs *sustainv1alpha1.RightSizingSpec) {
+				rs.Update.Eviction.LastReadyPod = sustainv1alpha1.LastReadyPodKeep
+			},
+			want: ApplySettings{Tolerance: defaults},
+		},
+		{
+			name: "the last Ready pod evicted", kind: "Deployment",
+			mutate: func(rs *sustainv1alpha1.RightSizingSpec) {
+				rs.Update.Eviction.LastReadyPod = sustainv1alpha1.LastReadyPodEvict
+			},
+			want: ApplySettings{EvictLastReady: true, Tolerance: defaults},
+		},
+		{
+			name: "a downsize threshold overrides its resource's defaults only", kind: "Deployment",
 			mutate: func(rs *sustainv1alpha1.RightSizingSpec) {
 				rs.ResourcesConfigs.CPU.DownsizeThreshold = &sustainv1alpha1.DownsizeThreshold{Percent: ptr.To[int32](20), MinDecrease: ptr.To(resource.MustParse("50m"))}
 			},
-			want: ApplySettings{Tolerance: Tolerance{CPUPercent: 20, CPUFloor: resource.MustParse("50m"), MemPercent: 5, MemFloor: resource.MustParse("15Mi")}},
+			want: ApplySettings{Tolerance: Tolerance{Downsize: Thresholds{CPU: band(20, "50m"), Memory: band(5, "15Mi")}, Upsize: defaultBands}},
 		},
 		{
-			name: "an unset half of a threshold keeps its default", kind: "Deployment",
+			name: "an unset half of a downsize threshold keeps its default", kind: "Deployment",
 			mutate: func(rs *sustainv1alpha1.RightSizingSpec) {
 				rs.ResourcesConfigs.CPU.DownsizeThreshold = &sustainv1alpha1.DownsizeThreshold{Percent: ptr.To[int32](30)}
 				rs.ResourcesConfigs.Memory.DownsizeThreshold = &sustainv1alpha1.DownsizeThreshold{MinDecrease: ptr.To(resource.MustParse("40Mi"))}
 			},
-			want: ApplySettings{Tolerance: Tolerance{CPUPercent: 30, CPUFloor: resource.MustParse("10m"), MemPercent: 5, MemFloor: resource.MustParse("40Mi")}},
+			want: ApplySettings{Tolerance: Tolerance{Downsize: Thresholds{CPU: band(30, "10m"), Memory: band(5, "40Mi")}, Upsize: defaultBands}},
 		},
 		{
-			name: "zero thresholds act on every decrease", kind: "Deployment",
+			name: "zero downsize thresholds act on every decrease", kind: "Deployment",
 			mutate: func(rs *sustainv1alpha1.RightSizingSpec) {
 				zero := &sustainv1alpha1.DownsizeThreshold{Percent: ptr.To[int32](0), MinDecrease: ptr.To(resource.MustParse("0"))}
 				rs.ResourcesConfigs.CPU.DownsizeThreshold, rs.ResourcesConfigs.Memory.DownsizeThreshold = zero, zero
 			},
-			want: ApplySettings{Tolerance: Tolerance{CPUFloor: resource.MustParse("0"), MemFloor: resource.MustParse("0")}},
+			want: ApplySettings{Tolerance: Tolerance{Downsize: Thresholds{CPU: band(0, "0"), Memory: band(0, "0")}, Upsize: defaultBands}},
 		},
+		{
+			name: "an upsize threshold overrides its resource's defaults only", kind: "Deployment",
+			mutate: func(rs *sustainv1alpha1.RightSizingSpec) {
+				rs.ResourcesConfigs.Memory.UpsizeThreshold = &sustainv1alpha1.UpsizeThreshold{Percent: ptr.To[int32](20), MinIncrease: ptr.To(resource.MustParse("64Mi"))}
+			},
+			want: ApplySettings{Tolerance: Tolerance{Downsize: defaultBands, Upsize: Thresholds{CPU: band(5, "10m"), Memory: band(20, "64Mi")}}},
+		},
+		{
+			name: "an unset half of an upsize threshold keeps its default", kind: "Deployment",
+			mutate: func(rs *sustainv1alpha1.RightSizingSpec) {
+				rs.ResourcesConfigs.CPU.UpsizeThreshold = &sustainv1alpha1.UpsizeThreshold{Percent: ptr.To[int32](30)}
+				rs.ResourcesConfigs.Memory.UpsizeThreshold = &sustainv1alpha1.UpsizeThreshold{MinIncrease: ptr.To(resource.MustParse("40Mi"))}
+			},
+			want: ApplySettings{Tolerance: Tolerance{Downsize: defaultBands, Upsize: Thresholds{CPU: band(30, "10m"), Memory: band(5, "40Mi")}}},
+		},
+		{
+			name: "zero upsize thresholds evict for every increase", kind: "Deployment",
+			mutate: func(rs *sustainv1alpha1.RightSizingSpec) {
+				zero := &sustainv1alpha1.UpsizeThreshold{Percent: ptr.To[int32](0), MinIncrease: ptr.To(resource.MustParse("0"))}
+				rs.ResourcesConfigs.CPU.UpsizeThreshold, rs.ResourcesConfigs.Memory.UpsizeThreshold = zero, zero
+			},
+			want: ApplySettings{Tolerance: Tolerance{Downsize: defaultBands, Upsize: Thresholds{CPU: band(0, "0"), Memory: band(0, "0")}}},
+		},
+	}
+	sameBands := func(a, b Thresholds) bool {
+		same := func(a, b Band) bool { return a.Percent == b.Percent && a.Floor.Cmp(b.Floor) == 0 }
+		return same(a.CPU, b.CPU) && same(a.Memory, b.Memory)
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -500,11 +581,11 @@ func TestApplySettingsFor(t *testing.T) {
 				tc.mutate(&policy.Spec.RightSizing)
 			}
 			got := ApplySettingsFor(policy, tc.kind, tc.flag)
-			if got.RecommendOnly != tc.want.RecommendOnly || got.DryRun != tc.want.DryRun || got.IgnoreSafeToEvict != tc.want.IgnoreSafeToEvict {
+			if got.RecommendOnly != tc.want.RecommendOnly || got.DryRun != tc.want.DryRun ||
+				got.IgnoreSafeToEvict != tc.want.IgnoreSafeToEvict || got.EvictLastReady != tc.want.EvictLastReady {
 				t.Errorf("settings = %+v, want %+v", got, tc.want)
 			}
-			g, w := got.Tolerance, tc.want.Tolerance
-			if g.CPUPercent != w.CPUPercent || g.MemPercent != w.MemPercent || g.CPUFloor.Cmp(w.CPUFloor) != 0 || g.MemFloor.Cmp(w.MemFloor) != 0 {
+			if g, w := got.Tolerance, tc.want.Tolerance; !sameBands(g.Downsize, w.Downsize) || !sameBands(g.Upsize, w.Upsize) {
 				t.Errorf("tolerance = %+v, want %+v", g, w)
 			}
 		})
@@ -530,7 +611,7 @@ func TestApply_NothingToApplyIsIdle(t *testing.T) {
 					return errors.New("no pod may be read")
 				},
 			})
-			out := New(c, true).Apply(context.Background(), testMember(), tc.recs, tc.s)
+			out := New(c, true).Apply(context.Background(), testMember(), Recommendation{AllNodes: tc.recs}, tc.s)
 			if out.Kind != ResultIdle || out.Err != nil || out.Counted {
 				t.Errorf("result = %+v, want idle, uncounted", out)
 			}
@@ -547,7 +628,7 @@ func TestApply_DryRunThatCannotListCountsNothing(t *testing.T) {
 			return apierrors.NewServiceUnavailable("apiserver unavailable")
 		},
 	})
-	out := New(c, true).Apply(context.Background(), testMember(), applyRecs, ApplySettings{DryRun: true})
+	out := New(c, true).Apply(context.Background(), testMember(), Recommendation{AllNodes: applyRecs}, ApplySettings{DryRun: true})
 	if out.Kind != ResultCountedOnly || out.Err != nil || out.Counted {
 		t.Errorf("result = %+v, want counted-only without counts or error", out)
 	}
@@ -578,7 +659,7 @@ func TestApply_FailureNamesItsStep(t *testing.T) {
 		t.Run(tc.kind, func(t *testing.T) {
 			fx := kindFixtures()[tc.kind]
 			c := interceptor.NewClient(fake.NewClientBuilder().WithScheme(testScheme(t)).WithObjects(fx.objs...).Build(), failPods)
-			out := New(c, tc.inPlace, testEvictionOpts()...).Apply(context.Background(), fx.member, applyRecs, ApplySettings{})
+			out := New(c, tc.inPlace, testEvictionOpts()...).Apply(context.Background(), fx.member, Recommendation{AllNodes: applyRecs}, ApplySettings{EvictLastReady: true})
 			if out.Kind != ResultFailed || out.Step != tc.want || !errors.Is(out.Err, unavailable) {
 				t.Errorf("result = %+v, want failed on %s", out, tc.want)
 			}
@@ -586,7 +667,7 @@ func TestApply_FailureNamesItsStep(t *testing.T) {
 	}
 	t.Run("kind without a rule", func(t *testing.T) {
 		m := Member{Kind: "ReplicaSet", Object: &appsv1.ReplicaSet{ObjectMeta: metav1.ObjectMeta{Name: "rs", UID: "rs-uid"}}, Containers: appContainers}
-		if out := New(fake.NewClientBuilder().Build(), true).Apply(context.Background(), m, applyRecs, ApplySettings{}); out.Step != StepPatch {
+		if out := New(fake.NewClientBuilder().Build(), true).Apply(context.Background(), m, Recommendation{AllNodes: applyRecs}, ApplySettings{}); out.Step != StepPatch {
 			t.Errorf("step = %q, want %q", out.Step, StepPatch)
 		}
 	})
@@ -594,7 +675,8 @@ func TestApply_FailureNamesItsStep(t *testing.T) {
 
 // The changed containers are what the pass did to each pod, not a guess from
 // the template: a container already at its Recommendation on every pod is not
-// one, and the union runs across pods.
+// one, the union runs across pods, and those of resized pods are told apart
+// from those of evicted ones.
 func TestApply_ContainersAreWhatChangedOnThePods(t *testing.T) {
 	twoContainers := func(name, app, side string) *corev1.Pod {
 		pod := runningPod(name, corev1.ResourceList{corev1.ResourceCPU: resource.MustParse(app)})
@@ -617,30 +699,43 @@ func TestApply_ContainersAreWhatChangedOnThePods(t *testing.T) {
 		{"one container stale, evicted", false, []*corev1.Pod{twoContainers("a", "50m", "20m")}, []string{"app"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			objs := make([]client.Object, len(tc.pods))
-			for i, pod := range tc.pods {
-				objs[i] = pod
+			objs := []client.Object{testMember().Object}
+			for _, pod := range tc.pods {
+				objs = append(objs, pod)
 			}
 			var acts podActions
 			p := New(acts.client(t, objs...), tc.inPlace, testEvictionOpts()...)
-			out := p.Apply(context.Background(), declaring(testMember(), tc.pods[0]), recs, ApplySettings{})
+			out := p.Apply(context.Background(), declaring(testMember(), tc.pods[0]), Recommendation{AllNodes: recs}, ApplySettings{EvictLastReady: true})
 			if out.Err != nil {
 				t.Fatalf("Apply: %v", out.Err)
 			}
-			if !slices.Equal(out.Containers, tc.want) {
-				t.Errorf("containers = %v, want %v", out.Containers, tc.want)
+			wantResized, wantEvicted := tc.want, []string(nil)
+			if !tc.inPlace {
+				wantResized, wantEvicted = nil, tc.want
+			}
+			if !slices.Equal(out.ResizedContainers, wantResized) || !slices.Equal(out.EvictedContainers, wantEvicted) {
+				t.Errorf("containers resized %v evicted %v, want %v and %v", out.ResizedContainers, out.EvictedContainers, wantResized, wantEvicted)
 			}
 		})
 	}
 }
 
-// A change to limits alone never evicts a pod (docs/adr/0009): it is resized
-// in place where the cluster supports it, and otherwise waits for the pod's
-// replacement, which the webhook gives the new limits. Either way the pod is
-// not stale. A limit the guard raises with a rising request belongs to a
-// request change, applied as any other.
-func TestApply_LimitsAloneNeverEvict(t *testing.T) {
+// A change that never evicts, limits alone (docs/adr/0009) or a request
+// increase below the upsize threshold (docs/adr/0012), is resized in place
+// where the cluster supports it, and otherwise waits for the pod's
+// replacement, which the webhook gives the Recommendation. Either way the pod
+// is not stale, and an increase left unapplied is counted as suppressed. An
+// increase at the threshold in any container makes the whole pod a request
+// change, and so does a limit the guard raises with such a request.
+//
+// The pod runs "app" at 100m CPU (limit 200m) and 100Mi memory: under tol5 its
+// CPU request may rise by less than 10m without an eviction.
+func TestApply_ChangesThatNeverEvict(t *testing.T) {
+	cpu := func(request string) map[string]ContainerRecommendation {
+		return map[string]ContainerRecommendation{"app": {CPURequest: qtyp(request)}}
+	}
 	limitsAlone := map[string]ContainerRecommendation{"app": {CPURequest: qtyp("100m"), CPULimit: qtyp("400m")}}
+	heldCPUIncrease := map[Suppression]int{{corev1.ResourceCPU, Increase}: 1}
 	invalid := apierrors.NewInvalid(corev1.SchemeGroupVersion.WithKind("Pod").GroupKind(), "p", nil)
 	for _, tc := range []struct {
 		name         string
@@ -648,10 +743,16 @@ func TestApply_LimitsAloneNeverEvict(t *testing.T) {
 		inPlace      bool
 		pending      bool
 		rejectResize bool
-		recs         map[string]ContainerRecommendation
-		wantResized  []string
-		wantEvicted  []string
-		wantStale    int
+		// side, when set, is the CPU request of a second container, "side".
+		side        string
+		safeToEvict string
+		// tol defaults to tol5.
+		tol            *Tolerance
+		recs           map[string]ContainerRecommendation
+		wantResized    []string
+		wantEvicted    []string
+		wantStale      int
+		wantSuppressed map[Suppression]int
 	}{
 		{name: "limits alone, resized in place", member: testMember(), inPlace: true, recs: limitsAlone, wantResized: []string{"p"}},
 		{name: "limits alone without in-place resize", member: testMember(), recs: limitsAlone},
@@ -659,16 +760,75 @@ func TestApply_LimitsAloneNeverEvict(t *testing.T) {
 		{name: "limits alone, resize rejected", member: testMember(), inPlace: true, rejectResize: true, recs: limitsAlone},
 		{
 			name: "limits alone beside a request decrease the tolerance withholds", member: testMember(),
-			recs: map[string]ContainerRecommendation{"app": {CPURequest: qtyp("98m"), CPULimit: qtyp("400m")}},
+			recs:           map[string]ContainerRecommendation{"app": {CPURequest: qtyp("98m"), CPULimit: qtyp("400m")}},
+			wantSuppressed: map[Suppression]int{{corev1.ResourceCPU, Decrease}: 1},
 		},
 		{name: "limits alone on an in-place-only kind without in-place resize", member: jobMember(), recs: limitsAlone},
 		{
 			name: "a request rising past the limit the guard raises, evicted", member: testMember(),
-			recs: map[string]ContainerRecommendation{"app": {CPURequest: qtyp("300m")}}, wantEvicted: []string{"p"},
+			recs: cpu("300m"), wantEvicted: []string{"p"},
 		},
 		{
 			name: "a request rising past the limit the guard raises, resized", member: testMember(), inPlace: true,
-			recs: map[string]ContainerRecommendation{"app": {CPURequest: qtyp("300m")}}, wantResized: []string{"p"},
+			recs: cpu("300m"), wantResized: []string{"p"},
+		},
+
+		{name: "a small increase without in-place resize", member: testMember(), recs: cpu("101m"), wantSuppressed: heldCPUIncrease},
+		{name: "a small increase, resized in place", member: testMember(), inPlace: true, recs: cpu("101m"), wantResized: []string{"p"}},
+		{name: "a small increase on a Pending pod", member: testMember(), inPlace: true, pending: true, recs: cpu("101m"), wantSuppressed: heldCPUIncrease},
+		{name: "a small increase on a Pending pod without in-place resize", member: testMember(), pending: true, recs: cpu("101m"), wantSuppressed: heldCPUIncrease},
+		{
+			name: "a small increase, resize rejected", member: testMember(), inPlace: true, rejectResize: true,
+			recs: cpu("101m"), wantSuppressed: heldCPUIncrease,
+		},
+		{name: "a small increase on an in-place-only kind without in-place resize", member: jobMember(), recs: cpu("101m")},
+		{name: "a small increase on an in-place-only kind, resized", member: jobMember(), inPlace: true, recs: cpu("101m"), wantResized: []string{"p"}},
+		{
+			name: "a small increase on an in-place-only kind, resize rejected", member: jobMember(), inPlace: true, rejectResize: true,
+			recs: cpu("101m"), wantSuppressed: heldCPUIncrease,
+		},
+		{name: "an increase just below the threshold", member: testMember(), recs: cpu("109m"), wantSuppressed: heldCPUIncrease},
+		{name: "an increase at the threshold, evicted", member: testMember(), recs: cpu("110m"), wantEvicted: []string{"p"}},
+		{name: "an increase at the threshold, resized", member: testMember(), inPlace: true, recs: cpu("110m"), wantResized: []string{"p"}},
+		{
+			name: "an increase at the threshold, resize rejected", member: testMember(), inPlace: true, rejectResize: true,
+			recs: cpu("110m"), wantEvicted: []string{"p"},
+		},
+		{name: "an increase at the threshold on a Pending pod", member: testMember(), inPlace: true, pending: true, recs: cpu("110m"), wantEvicted: []string{"p"}},
+		{
+			name: "a small increase beside a decrease the tolerance withholds", member: testMember(),
+			recs:           map[string]ContainerRecommendation{"app": {CPURequest: qtyp("101m"), MemoryRequest: qtyp("99Mi")}},
+			wantSuppressed: map[Suppression]int{{corev1.ResourceCPU, Increase}: 1, {corev1.ResourceMemory, Decrease}: 1},
+		},
+		{
+			name: "a small increase beside a decrease past its threshold", member: testMember(),
+			recs:        map[string]ContainerRecommendation{"app": {CPURequest: qtyp("101m"), MemoryRequest: qtyp("50Mi")}},
+			wantEvicted: []string{"p"},
+		},
+		{
+			name: "one container's small increase beside another's large one, evicted", member: testMember(), side: "100m",
+			recs:        map[string]ContainerRecommendation{"app": {CPURequest: qtyp("101m")}, "side": {CPURequest: qtyp("200m")}},
+			wantEvicted: []string{"p"},
+		},
+		{
+			name: "one container's small increase beside another's large one, resized", member: testMember(), inPlace: true, side: "100m",
+			recs:        map[string]ContainerRecommendation{"app": {CPURequest: qtyp("101m")}, "side": {CPURequest: qtyp("200m")}},
+			wantResized: []string{"p"},
+		},
+		{
+			// What keeps the pod as it is is not the upsize threshold.
+			name: "one container's small increase beside another's large one, the pod not safe to evict", member: testMember(), side: "100m", safeToEvict: "false",
+			recs:      map[string]ContainerRecommendation{"app": {CPURequest: qtyp("101m")}, "side": {CPURequest: qtyp("200m")}},
+			wantStale: 1,
+		},
+		{
+			name: "small increases in two containers", member: testMember(), side: "100m",
+			recs:           map[string]ContainerRecommendation{"app": {CPURequest: qtyp("101m")}, "side": {CPURequest: qtyp("101m")}},
+			wantSuppressed: heldCPUIncrease,
+		},
+		{
+			name: "a small increase, the upsize threshold at zero", member: testMember(), tol: &Tolerance{Downsize: bands5},
+			recs: cpu("101m"), wantEvicted: []string{"p"},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -676,13 +836,22 @@ func TestApply_LimitsAloneNeverEvict(t *testing.T) {
 			if tc.member.Kind == "Job" {
 				newPod = jobPod
 			}
-			pod := newPod("p", corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("100m")})
+			pod := newPod("p", corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("100m"), corev1.ResourceMemory: resource.MustParse("100Mi")})
 			pod.Spec.Containers[0].Resources.Limits = corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("200m")}
+			if tc.side != "" {
+				pod.Spec.Containers = append(pod.Spec.Containers, corev1.Container{
+					Name:      "side",
+					Resources: corev1.ResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse(tc.side)}},
+				})
+			}
 			if tc.pending {
 				pod.Status.Phase, pod.Status.Conditions = corev1.PodPending, nil
 			}
+			if tc.safeToEvict != "" {
+				withSafeToEvictAnnotation(pod, tc.safeToEvict)
+			}
 			var acts podActions
-			c := acts.client(t, pod)
+			c := acts.client(t, pod, tc.member.Object)
 			if tc.rejectResize {
 				c = interceptor.NewClient(c.(client.WithWatch), interceptor.Funcs{
 					SubResourcePatch: func(context.Context, client.Client, string, client.Object, client.Patch, ...client.SubResourcePatchOption) error {
@@ -690,8 +859,12 @@ func TestApply_LimitsAloneNeverEvict(t *testing.T) {
 					},
 				})
 			}
+			tol := tol5
+			if tc.tol != nil {
+				tol = *tc.tol
+			}
 
-			out := New(c, tc.inPlace, testEvictionOpts()...).Apply(context.Background(), tc.member, tc.recs, ApplySettings{Tolerance: tol5})
+			out := New(c, tc.inPlace, testEvictionOpts()...).Apply(context.Background(), declaring(tc.member, pod), Recommendation{AllNodes: tc.recs}, ApplySettings{Tolerance: tol, EvictLastReady: true})
 
 			if out.Kind != ResultDone {
 				t.Fatalf("result = %+v, want done", out)
@@ -702,42 +875,8 @@ func TestApply_LimitsAloneNeverEvict(t *testing.T) {
 			if out.Pods != (PodCounts{Total: 1, Stale: tc.wantStale}) {
 				t.Errorf("counts = %+v, want {1 %d}", out.Pods, tc.wantStale)
 			}
-		})
-	}
-}
-
-// A staged resize the kubelet cannot enact is evicted only when it changes a
-// request: the spec already carries the target, so the resources the kubelet
-// reports it enacted tell what is at stake.
-func TestApply_StagedResizeOfLimitsAloneIsNotEvicted(t *testing.T) {
-	enacted := func(request, limit string) *corev1.ResourceRequirements {
-		return &corev1.ResourceRequirements{
-			Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse(request)},
-			Limits:   corev1.ResourceList{corev1.ResourceCPU: resource.MustParse(limit)},
-		}
-	}
-	for _, tc := range []struct {
-		name        string
-		running     *corev1.ResourceRequirements
-		wantEvicted []string
-	}{
-		{name: "limits alone", running: enacted("100m", "200m")},
-		{name: "a request", running: enacted("50m", "200m"), wantEvicted: []string{"p"}},
-		{name: "nothing reported", wantEvicted: []string{"p"}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			pod := withResizeErrorCondition(runningPod("p", corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("100m")}))
-			pod.Spec.Containers[0].Resources.Limits = corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("400m")}
-			pod.Status.ContainerStatuses = []corev1.ContainerStatus{{Name: "app", Resources: tc.running}}
-			var acts podActions
-			p := New(acts.client(t, pod), true, testEvictionOpts()...)
-			recs := map[string]ContainerRecommendation{"app": {CPURequest: qtyp("100m"), CPULimit: qtyp("400m")}}
-
-			if out := p.Apply(context.Background(), testMember(), recs, ApplySettings{}); out.Err != nil {
-				t.Fatalf("Apply: %v", out.Err)
-			}
-			if !slices.Equal(acts.evicted, tc.wantEvicted) {
-				t.Errorf("evicted %v, want %v", acts.evicted, tc.wantEvicted)
+			if !maps.Equal(out.Suppressed, tc.wantSuppressed) {
+				t.Errorf("suppressed = %v, want %v", out.Suppressed, tc.wantSuppressed)
 			}
 		})
 	}

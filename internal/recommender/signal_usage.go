@@ -20,6 +20,9 @@ type usage struct {
 	// rule holds, per identity and container, the busiest pod's usage at each
 	// minute.
 	rule string
+	// sizeRule is rule's per-size form: the busiest pod among those on nodes
+	// of one size.
+	sizeRule string
 	// scraped is the cAdvisor metric rule computes usage from.
 	scraped string
 }
@@ -30,11 +33,13 @@ var (
 	cpuUsage = usage{
 		resource: cpuResource,
 		rule:     promclient.MetricWorkloadMaxPodCPUCores,
+		sizeRule: promclient.MetricWorkloadMaxPodCPUByNodeSizeCores,
 		scraped:  "container_cpu_usage_seconds_total",
 	}
 	memoryUsage = usage{
 		resource: memoryResource,
 		rule:     promclient.MetricWorkloadMaxPodMemoryBytes,
+		sizeRule: promclient.MetricWorkloadMaxPodMemoryByNodeSizeBytes,
 		scraped:  "container_memory_working_set_bytes",
 	}
 )
@@ -100,23 +105,31 @@ func (u usage) samplesPerContainer(cfg sustainv1alpha1.ResourcesConfigs) int {
 	return promclient.WindowMinutes(u.window(cfg))
 }
 
-func (u usage) query(cfg sustainv1alpha1.ResourcesConfigs, shard promclient.Shard) string {
+// query reads the same percentile of the per-size rule as of the rule: the
+// two never share a series, a per-size one naming its size, so `or` keeps
+// them all.
+func (u usage) query(cfg sustainv1alpha1.ResourcesConfigs, shard promclient.Shard, perNodeSize bool) string {
 	quantile := PercentileQuantile(u.resource.config(cfg).Requests.Percentile)
-	return promclient.QuantileOverTime(quantile, u.rule, shard.Selector(), u.window(cfg))
+	q := promclient.QuantileOverTime(quantile, u.rule, shard.Selector(), u.window(cfg))
+	if !perNodeSize {
+		return q
+	}
+	return q + " or " + promclient.QuantileOverTime(quantile, u.sizeRule, shard.Selector(), u.window(cfg))
 }
 
 func (usage) historyQuery(promclient.Shard, time.Duration) string { return "" }
 
 // contract: the rule is read as a plain range vector, so its evaluation
 // interval is the percentile's sample resolution and what samplesPerContainer
-// counts.
+// counts. The per-size rule is read the same way.
 func (u usage) contract() PromContract {
 	return PromContract{
 		Rules:            []string{u.rule},
 		Labels:           shardLabels,
 		Interval:         time.Minute,
+		NodeSizeRules:    []string{u.sizeRule},
 		CAdvisor:         []string{u.scraped},
-		KubeStateMetrics: podWorkloadMetrics,
+		KubeStateMetrics: slices.Concat(podWorkloadMetrics, nodeSizeMetrics),
 	}
 }
 

@@ -4,7 +4,7 @@
 # is never used for the Prometheus identity or the WorkloadRecommendation —
 # the override renames both to "renamed-app". Otherwise behaves exactly like
 # `steady`: CPU request drops from 500m to ~220m and memory request from
-# 256Mi to ~110Mi within ~WINDOW + reconcile_interval. Pod is recycled
+# 256Mi to ~128Mi within ~WINDOW + reconcile_interval. Pod is recycled
 # exactly once.
 #
 # Verify the rename (status.sh's generic table queries recommendations by

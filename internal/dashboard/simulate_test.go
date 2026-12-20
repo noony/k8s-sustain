@@ -14,6 +14,7 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	autoscalingv2 "k8s.io/api/autoscaling/v2"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/clock"
 	clocktesting "k8s.io/utils/clock/testing"
@@ -70,7 +71,7 @@ func newCoordinatedSimulateServer(t *testing.T) *Server {
 	inputs := recommendertest.NewStaticInputs().Set(
 		promclient.WorkloadIdentity{Namespace: "default", OwnerKind: "Deployment", OwnerName: "web"},
 		recommender.WithCPUUsage(promclient.ContainerValues{"main": 1}))
-	return &Server{Policies: governance.NewPolicyLister(nil), Clock: clock.RealClock{}, K8sClient: c, PromClient: &fakePromClient{}, Inputs: inputs, Logger: testLogger(t)}
+	return &Server{Policies: governance.NewPolicyLister(nil), Clock: clock.RealClock{}, K8sClient: c, PromClient: &fakePromClient{}, Inputs: inputs, Capacity: recommendertest.StaticCapacity{}, Bounds: recommendertest.StaticBounds{}, Logger: testLogger(t)}
 }
 
 // The override merges onto the governing Policy: what it leaves alone is the
@@ -114,6 +115,72 @@ func TestRunSimulation_StartsFromTheChosenPolicy(t *testing.T) {
 	}
 	if got := res.Containers["main"].CPURequest; res.Policy != "flat" || got != "1" {
 		t.Errorf("policy %q, cpu %q; want flat's uncoordinated 1 core", res.Policy, got)
+	}
+}
+
+// A Simulation is fitted to the largest node as the controller's
+// Recommendation is, and shows what the Policy would recommend with the fit
+// disabled.
+func TestRunSimulation_FitsTheLargestNodeUnlessTheOverrideDisablesIt(t *testing.T) {
+	srv := newCoordinatedSimulateServer(t)
+	srv.Capacity = recommendertest.StaticCapacity{Capacity: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("2")}}
+	web := simulateRequest{Namespace: "default", OwnerKind: "Deployment", OwnerName: "web"}
+
+	fitted, err := srv.runSimulation(context.Background(), web)
+	if err != nil {
+		t.Fatalf("runSimulation: %v", err)
+	}
+	if got := fitted.Containers["main"].CPURequest; got != "2" || fitted.Effective.NodeFit != sustainv1alpha1.NodeFitLargest {
+		t.Errorf("cpu = %q under nodeFit %q, want the coordinated 2200m fitted to the node's 2 cores under Largest", got, fitted.Effective.NodeFit)
+	}
+
+	web.Override = json.RawMessage(`{"nodeFit":"Disabled"}`)
+	unfitted, err := srv.runSimulation(context.Background(), web)
+	if err != nil {
+		t.Fatalf("runSimulation with the fit disabled: %v", err)
+	}
+	if got := unfitted.Containers["main"].CPURequest; got != "2200m" || unfitted.Effective.NodeFit != sustainv1alpha1.NodeFitDisabled {
+		t.Errorf("cpu = %q under nodeFit %q, want the coordinated 2200m under Disabled", got, unfitted.Effective.NodeFit)
+	}
+}
+
+// A Simulation keeps integer CPU once the override asks for it, with a
+// CPU limit that follows the request, and refuses the setting without one.
+func TestRunSimulation_KeepsIntegerCPUWhenTheOverrideAsks(t *testing.T) {
+	srv := newCoordinatedSimulateServer(t)
+	two := corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("2")}
+	d := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "db"}}
+	d.Spec.Template.Annotations = map[string]string{sustainv1alpha1.PolicyAnnotation: "p"}
+	d.Spec.Template.Spec.Containers = []corev1.Container{{Name: "main", Resources: corev1.ResourceRequirements{Requests: two, Limits: two}}}
+	if err := srv.K8sClient.Create(context.Background(), d); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	srv.Inputs.(*recommendertest.StaticInputs).Set(
+		promclient.WorkloadIdentity{Namespace: "default", OwnerKind: "Deployment", OwnerName: "db"},
+		recommender.WithCPUUsage(promclient.ContainerValues{"main": 1.2}))
+	db := simulateRequest{Namespace: "default", OwnerKind: "Deployment", OwnerName: "db"}
+
+	asIs, err := srv.runSimulation(context.Background(), db)
+	if err != nil {
+		t.Fatalf("runSimulation: %v", err)
+	}
+	if got := asIs.Containers["main"].CPURequest; got != "1200m" || asIs.Effective.KeepIntegerCPU {
+		t.Errorf("cpu = %q, keepIntegerCPU %v; want the Policy's unrounded 1200m", got, asIs.Effective.KeepIntegerCPU)
+	}
+
+	db.Override = json.RawMessage(`{"keepIntegerCPU":true,"resourcesConfigs":{"cpu":{"limits":{"equalsToRequest":true}}}}`)
+	rounded, err := srv.runSimulation(context.Background(), db)
+	if err != nil {
+		t.Fatalf("runSimulation keeping integer CPU: %v", err)
+	}
+	if got := rounded.Containers["main"]; got.CPURequest != "2" || got.CPULimit != "2" || !rounded.Effective.KeepIntegerCPU {
+		t.Errorf("cpu = %q, limit %q, keepIntegerCPU %v; want 2 CPUs for both", got.CPURequest, got.CPULimit, rounded.Effective.KeepIntegerCPU)
+	}
+
+	db.Override = json.RawMessage(`{"keepIntegerCPU":true}`)
+	var invalid *settingsError
+	if _, err := srv.runSimulation(context.Background(), db); !errors.As(err, &invalid) || invalid.field != "keepIntegerCPU" {
+		t.Errorf("keepIntegerCPU over the Policy's kept CPU limit = %v, want it refused on keepIntegerCPU", err)
 	}
 }
 

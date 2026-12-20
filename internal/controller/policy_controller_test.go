@@ -467,9 +467,10 @@ func TestReconcile_ForbiddenEvictionBlocksAndWarnsOnce(t *testing.T) {
 	}
 }
 
-// Two failed attempts are Warned about separately, each naming when the next
-// pass runs, and that pass is the one Reconcile schedules.
-func TestReconcile_RetryEventNamesTheScheduledPass(t *testing.T) {
+// Two failed attempts are Warned about separately, with one note: the
+// recorder counts the second under the note of the first, so it names neither
+// the attempt nor when the next pass runs. Reconcile schedules that pass.
+func TestReconcile_EveryFailedAttemptIsWarnedAboutAlike(t *testing.T) {
 	inputs := recommendertest.NewStaticInputs().Fail(identityOf("default", "Deployment", "web"), errors.New("prometheus down"))
 	r := reconcilerWithInputs(t, inputs, true, ongoingDeployments("p"), establishedDeployment("default", "web", "p"))
 	clk := clocktesting.NewFakePassiveClock(time.Now())
@@ -484,11 +485,9 @@ func TestReconcile_RetryEventNamesTheScheduledPass(t *testing.T) {
 		if res.RequeueAfter != wantDelay {
 			t.Errorf("attempt %d: RequeueAfter = %v, want %v", attempt+1, res.RequeueAfter, wantDelay)
 		}
-		due := clk.Now().Add(wantDelay).Format(time.RFC3339)
-		if !slices.ContainsFunc(drainEvents(rec), func(e string) bool {
-			return strings.Contains(e, "ReconciliationRetryScheduled") && strings.Contains(e, due)
-		}) {
-			t.Errorf("attempt %d: want a ReconciliationRetryScheduled event naming %s", attempt+1, due)
+		const want = "Warning ReconciliationRetryScheduled Fetch Prometheus query failed: prometheus down. Transient error, retried with backoff"
+		if evs := drainEvents(rec); !slices.Contains(evs, want) {
+			t.Errorf("attempt %d: events = %v, want %q", attempt+1, evs, want)
 		}
 		clk.SetTime(clk.Now().Add(res.RequeueAfter))
 	}

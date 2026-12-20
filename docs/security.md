@@ -11,7 +11,7 @@ The project is pre-1.0 and under active development. The earliest tags predate s
 The chart creates two ServiceAccounts, each bound to a ClusterRole (`charts/k8s-sustain/templates/rbac.yaml`):
 
 - **`<fullname>`**, shared by the controller and the webhook.
-- **`<fullname>-dashboard`**, for the dashboard (only when `dashboard.enabled`), with a strictly narrower role: `get`/`list`/`watch` only, no pod patch, resize or eviction, and no writes to any k8s-sustain resource.
+- **`<fullname>-dashboard`**, for the dashboard (only when `dashboard.enabled`), with a strictly narrower role: `get`/`list`/`watch` only, no pod patch, resize or eviction, and no writes to any k8s-sustain resource. It reads `nodes` and `limitranges` as the controller does, so a Simulation is fitted to the largest node its pod can land on, assembled per node size for a DaemonSet, and kept within its namespace's LimitRanges as a Recommendation is.
 
 The controller/webhook ClusterRole grants:
 
@@ -26,6 +26,8 @@ The controller/webhook ClusterRole grants:
 | `pods/eviction` | create | PDB-respecting eviction |
 | Deployments, StatefulSets, DaemonSets, ReplicaSets, Jobs, CronJobs, Argo Rollouts, Namespaces | get, list, watch | discovery and owner resolution — workload specs are never written |
 | HPAs, KEDA `ScaledObject`s | get, list, watch | [autoscaler coordination](concepts/autoscaler-coordination.md) |
+| `nodes` | get, list, watch | what each node a pod can land on has left (its allocatable, with its labels, taints and `Ready` condition to tell which pods it admits), which requests are [fitted](concepts/recommendation-pipeline.md#node-fit) to, and each node's size, which a DaemonSet's [variants](concepts/recommendation-pipeline.md#variants) are computed and fitted per and which decides the variant each of its pods gets; the webhook caches of each node only its name and its CPU and memory capacity — nodes are never written |
+| `limitranges` | get, list, watch | what a namespace's LimitRanges ask of its containers, which a Recommendation is [kept within](concepts/recommendation-pipeline.md#limitranges) — LimitRanges are never written |
 | `leases` | full | leader election |
 | `events` (core and `events.k8s.io`) | create, patch | reconcile and resize events |
 
@@ -42,7 +44,7 @@ A Policy can target every namespace, and `WorkloadRecommendation` is namespaced,
 ### Admission webhook
 
 - **Fails open.** `failurePolicy: Ignore` by default (`webhook.failurePolicy`): if the webhook is unreachable, errors or times out, the pod is admitted unmodified. Setting `Fail` makes pod creation in every covered namespace depend on the webhook's availability.
-- **Bounded latency.** The apiserver timeout is 5s; the handler enforces its own 4s deadline: 3s for the governance decision's reads, 2s per apiserver Get among them, and 1s for the `WorkloadRecommendation` read from its informer cache.
+- **Bounded latency.** The apiserver timeout is 5s; the handler enforces its own 4s deadline: 3s for the governance decision's reads, 2s per apiserver Get among them, and 1s for the `WorkloadRecommendation` read from its informer cache, with the read of a DaemonSet pod's Node from the same cache.
 - **Narrow scope.** It fires only on Pod `CREATE`, has `sideEffects: None`, and only ever patches container resources. The release namespace, `kube-system`, `kube-public` and `excludedNamespaces` are excluded by the `namespaceSelector`.
 - **TLS.** The API server must trust the webhook's certificate: either cert-manager issues it and injects the CA bundle (`webhook.certManager.enabled=true`, the default), or you set it to `false` and supply a TLS Secret (`webhook.tlsSecretName`) and its CA (`webhook.caBundle`). Rotated certificates are reloaded without a restart. See the [cert-manager guide](guides/cert-manager.md).
 

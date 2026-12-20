@@ -113,7 +113,7 @@ Flag semantics (rotation, conflicts, startup validation) are in the [CLI referen
 
 ## Controller
 
-The duration values (`reconcileInterval`, `recycleReplacementTimeout`, `recommendationRetention`) take any Go duration the binary's flags parse: a sequence of decimal numbers, each with an optional fraction and a unit (`ns`, `us`, `ms`, `s`, `m`, `h`), such as `90s`, `1.5h` or `1h30m`. There is no day unit: write a week as `168h`.
+The duration values (`reconcileInterval`, `recycleReplacementTimeout`, `resizeDeferredTimeout`, `recommendationRetention`) take any Go duration the binary's flags parse: a sequence of decimal numbers, each with an optional fraction and a unit (`ns`, `us`, `ms`, `s`, `m`, `h`), such as `90s`, `1.5h` or `1h30m`. There is no day unit: write a week as `168h`.
 
 | Value | Default | Description |
 |-------|---------|-------------|
@@ -125,7 +125,8 @@ The duration values (`reconcileInterval`, `recycleReplacementTimeout`, `recommen
 | `controller.reconcileInterval` | `5m` | How often each matched Policy is re-evaluated (Prometheus re-queried, recommendations refreshed, stale pods recycled). Must be greater than zero; a recommendation is served for the larger of 30 minutes and three intervals past its last computation. See [How long a recommendation is served](../concepts/workload-recommendations.md#how-long-a-recommendation-is-served). |
 | `controller.workloadConcurrencyLimit` | `5` | Maximum number of workloads processed in parallel per reconcile cycle |
 | `controller.policyConcurrencyLimit` | `10` | Maximum number of Policy objects reconciled in parallel |
-| `controller.recycleReplacementTimeout` | `5m` | In the eviction-fallback recycle path, how long to wait for a replacement pod to become Ready before aborting the loop. Increase on clusters where Karpenter / cluster-autoscaler node provisioning regularly takes longer. |
+| `controller.recycleReplacementTimeout` | `5m` | How long a replacement pod may take to arrive in the eviction path: how long to wait after an eviction for the workload to have its pods back and Ready before aborting the loop, and how long a pass holds its evictions back while a pod already running the recommendation is not Ready, whatever keeps it from being Ready (it cannot be scheduled, it has not started, its readiness probe fails), before the workload is Blocked. A pod on a node that is not Ready does not count. Increase on clusters where node autoscaling (Karpenter / cluster-autoscaler) regularly takes longer than the default. |
+| `controller.resizeDeferredTimeout` | `5m` | How long the kubelet may defer an in-place resize that raises a request before the pod is evicted, so the scheduler can place its replacement on a node with room (`--resize-deferred-timeout`). Pods of the kinds that are never evicted keep waiting. Must be greater than zero. See [Deferred resizes](../concepts/in-place-updates.md#deferred-resizes). |
 | `controller.recommendationRetention` | `168h` | How long a WorkloadRecommendation outlives its departed workload, or stays frozen for a Conflicted identity, and its recommendation is served, past its last computation; the controller's `--recommendation-retention`. Must be greater than zero. See [Retention for ephemeral workloads](../concepts/workload-recommendations.md#retention-for-ephemeral-workloads). |
 | `controller.prometheusMaxInflight` | `8` | Maximum concurrent Prometheus queries across the whole controller. Kept below Prometheus's own `--query.max-concurrency` (default 20) so k8s-sustain cannot starve the dashboards and alerting sharing that server. Lower this first if the controller is the reason your Prometheus is struggling. |
 | `controller.queryShardMaxSamples` | `10000000` | Projected sample budget (containers × samples per container, summed across a shard's workloads: window-minutes for the CPU and memory queries, one per rule for the OOM query) one batched query may reach before a new shard is started. Must stay under Prometheus's `--query.max-samples` (default `50000000`): that limit *rejects* an over-budget query outright, failing every workload in the shard rather than just the excess. The default leaves a 5x margin. |
@@ -361,9 +362,17 @@ extraManifests:
       podSelector:
         matchLabels:
           app.kubernetes.io/name: {{ include "k8s-sustain.name" . }}
+          app.kubernetes.io/instance: {{ .Release.Name }}
+          app.kubernetes.io/component: webhook
       ingress:
         - {}
 ```
+
+Every pod of the release carries `app.kubernetes.io/name`, `app.kubernetes.io/instance`
+and `app.kubernetes.io/component` (`controller`, `webhook` or `dashboard`), and each
+component's Deployment, Service, PodDisruptionBudget and ServiceMonitor select on all
+three. A manifest that targets one component must select on the component label too:
+the name and instance labels alone match all three components.
 
 ---
 

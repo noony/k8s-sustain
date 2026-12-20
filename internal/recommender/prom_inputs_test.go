@@ -524,8 +524,8 @@ func TestPromInputs_FetchHistoryRunsEachSignalsQueryOverTheSpan(t *testing.T) {
 			t.Errorf("%s ran over %s..%s every %s, want %s..%s every 60", q.signal, q.start, q.end, q.step, start, end)
 		}
 		single := promclient.Shard{Namespace: "prod", OwnerKind: "Deployment", Names: q.names}
-		if q.signal == "cpu" && q.expr != cpuUsage.query(cfg, single) {
-			t.Errorf("cpu ran %q, want the instant read's own query %q", q.expr, cpuUsage.query(cfg, single))
+		if q.signal == "cpu" && q.expr != cpuUsage.query(cfg, single, false) {
+			t.Errorf("cpu ran %q, want the instant read's own query %q", q.expr, cpuUsage.query(cfg, single, false))
 		}
 		if q.signal == "kills" && q.expr != (oomFloor{}).historyQuery(single, span.Step) {
 			t.Errorf("kills ran %q, want the OOM signal's history query %q", q.expr, (oomFloor{}).historyQuery(single, span.Step))

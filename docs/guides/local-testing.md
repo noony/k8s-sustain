@@ -39,11 +39,11 @@ make test-kind-down                     # tear it all down
 | `test-kind-down` | Delete the kind cluster |
 | `test-reboot` | Clean every scenario and Policy, uninstall the release, then run `test-kind-up` again |
 | `test-scenario-<name>` | Apply one scenario from the [catalog](#scenario-catalog) |
-| `test-scenario-all` | Apply every scenario back-to-back (`WAIT` pauses between them) |
+| `test-scenario-all` | Apply every scenario back-to-back (`WAIT` pauses between them), except those that fill the node ([`resize-deferred`](#resize-deferred)) |
+| `test-scenario-clean` | Delete every `scenario-*` namespace, its Policy, and the scenarios' PriorityClasses |
 | `test-scenario-status` | Current vs. recommended table (`hack/scenarios/status.sh`) |
 | `test-scenario-watch` | List pods in every scenario namespace |
 | `test-scenario-logs` | Tail controller, webhook and dashboard logs |
-| `test-scenario-clean` | Delete every `scenario-*` namespace and its Policy |
 
 ## Context safety
 
@@ -65,6 +65,7 @@ SKIP_CONTEXT_CHECK=1 make test-scenario-steady
 | ---------------------- | ------------------------ | ----------------------------------------------------------- |
 | `WINDOW`               | `10m`                    | Policy `window` value, templated into each scenario YAML.  |
 | `RECONCILE`            | `30s`                    | Controller `--reconcile-interval`, set via helm `--set`.   |
+| `RESIZE_DEFERRED_TIMEOUT` | `1m`                  | Controller `--resize-deferred-timeout`, set via helm `--set`. Short, so [`resize-deferred`](#resize-deferred) shows its eviction quickly. |
 | `TEST_IMG`             | `k8s-sustain:dev`        | Image built and loaded into kind.                          |
 | `WAIT`                 | `0`                      | Optional pause between scenarios in `test-scenario-all`. Scenarios are isolated by namespace and don't interfere; only set this if you want staggered apply timing. |
 | `CLUSTER_NAME`         | `k8s-sustain`            | Kind cluster name (context becomes `kind-<name>`).         |
@@ -96,14 +97,14 @@ Single Deployment producing ~200m CPU and ~100MiB memory. Initial requests
 are deliberately oversized at `500m / 256Mi`.
 
 **Expected:** CPU request drops to ~`220m`, memory request drops to
-~`110Mi`, within `WINDOW + reconcile_interval`.
+~`128Mi`, within `WINDOW + reconcile_interval`.
 
 ### `overprovisioned`
 
-Same shape as `steady` but with extreme oversizing: `1000m / 512Mi`
+Same shape as `steady` but with extreme oversizing: `300m / 512Mi`
 requests for ~`50m / 40Mi` of usage.
 
-**Expected:** Aggressive downsizing — CPU to ~`60m`, memory to ~`50Mi`.
+**Expected:** Aggressive downsizing — CPU to ~`55m`, memory to ~`50Mi`.
 
 ### `underprovisioned`
 
@@ -173,7 +174,9 @@ Single Deployment whose pod template includes:
 
 **Expected:** `app` and `log-shipper` receive recommendations
 (`kubectl get wlrec -n scenario-init-containers -o yaml`). Drift in either
-triggers a pod recycle (in-place on k8s ≥ 1.33, eviction otherwise).
+triggers a pod recycle: in place on k8s ≥ 1.33. On an older cluster the
+pod, the Deployment's only Ready one, is kept unless the policy sets
+`eviction.lastReadyPod: Evict` (see [`single-replica`](#single-replica)).
 
 `migrate` receives **no** recommendation: a ~5-second lifetime leaves no
 usage series in Prometheus for the recommender to read. Even if it had one,
@@ -183,7 +186,7 @@ while the pod is Running.
 Inspect the `container_kind` label on emitted gauges:
 
 ```bash
-kubectl --raw \
+kubectl get --raw \
   /api/v1/namespaces/k8s-sustain/services/k8s-sustain-metrics:8080/proxy/metrics \
   | grep 'k8s_sustain_recommended_cpu_cores{.*container_kind="init"'
 ```
@@ -201,7 +204,8 @@ subresource when the cluster supports it; otherwise they finish on their
 existing resources. New runs (every two minutes) spawn with updated
 requests injected by the webhook at admission. After
 `WINDOW + reconcile_interval` the CPU request drops to ~`220m` and
-memory to ~`110Mi`.
+memory to ~`120Mi`: a 90-second run's working set stays near `104Mi`, below
+the `111Mi` the same load settles at in a long-lived pod.
 
 ```bash
 # CronJob spec is unchanged across reconciles (no controller patches)
@@ -249,9 +253,9 @@ kubectl get pod -n scenario-cronjob-long-running $POD \
 ### `cronjob-overprovisioned`
 
 CronJob analogue of the `overprovisioned` Deployment scenario. Initial
-requests `1000m / 512Mi`, actual per-run usage ~`50m / 40Mi` for ~90s.
+requests `300m / 512Mi`, actual per-run usage ~`50m / 40Mi` for ~90s.
 
-**Expected:** Aggressive downsizing — CPU to ~`60m`, memory to ~`50Mi`,
+**Expected:** Aggressive downsizing — CPU to ~`55m`, memory to ~`50Mi`,
 observed on each new run's pod (webhook-injected). The CronJob spec
 itself is unchanged.
 
@@ -267,7 +271,7 @@ it into the next run's pod. Under `OnCreate` the running pod is never touched
 (no history yet); the webhook creates a cold-start stub
 `WorkloadRecommendation` (`job-oneshot`). Re-apply the Job after `WINDOW`
 elapses — once the controller has filled the stub, the new run's pod is
-injected with the percentile-based recommendation (~`60m / 35Mi`).
+injected with the percentile-based recommendation (~`55m / 39Mi`).
 
 The re-applied Job object is only seconds old, but the 10-minute
 workload-age gate keys on the earlier of the Job's creation time and its
@@ -275,7 +279,27 @@ workload-age gate keys on the earlier of the Job's creation time and its
 across runs.
 
 ```bash
-kubectl delete -f hack/scenarios/job.yaml
+kubectl delete job oneshot -n scenario-job --ignore-not-found
+make test-scenario-job
+kubectl get pod -n scenario-job -l app=stress \
+  -o jsonpath='{.items[0].spec.containers[0].resources}{"\n"}'
+```
+
+**Once the run has left the window.** A finished run's CPU samples leave
+`WINDOW` before its memory samples do. A reconcile in between has data for
+memory alone: it recomputes memory and
+[keeps the stored CPU request](../concepts/workload-recommendations.md#a-resource-without-data),
+whose trace then ends with a `retained` stage. Once memory has left too, the
+outcome is `NoData` and the whole Recommendation is kept. Re-apply the Job at
+either point: the new run must be admitted with both the CPU and the memory
+Recommendation, never with the template's `500m` beside a recommended memory.
+
+```bash
+# Wait for the run's CPU samples to leave WINDOW: the CPU trace ends with
+# "retained" while memory is still computed, or the outcome is NoData.
+kubectl get wlrec -n scenario-job job-oneshot \
+  -o jsonpath='{.status.outcome}{" "}{.status.containers.stress}{"\n"}{.status.trace.stress.cpu.request[-1:]}{"\n"}'
+kubectl delete job oneshot -n scenario-job --ignore-not-found
 make test-scenario-job
 kubectl get pod -n scenario-job -l app=stress \
   -o jsonpath='{.items[0].spec.containers[0].resources}{"\n"}'
@@ -346,7 +370,7 @@ oversized requests (`500m / 256Mi`) and ~`200m / ~100Mi` of actual load.
     | grep -E 'evict|recycle|replacement'
   ```
 
-- The CPU request drops to ~`220m` and memory to ~`110Mi` on every
+- The CPU request drops to ~`220m` and memory to ~`128Mi` on every
   replacement pod. Confirm uniformly across ordinals:
 
   ```bash
@@ -388,7 +412,7 @@ Deployment's own name is never used for Prometheus queries or the
   ```
 
 - After `WINDOW + reconcile_interval`, CPU request drops to ~`220m` and
-  memory to ~`110Mi` (identical target to `steady`, since the load profile
+  memory to ~`128Mi` (identical target to `steady`, since the load profile
   and `resourcesConfigs` match) — and the recommendation is only queryable
   under the renamed identity (`make port-forward` serves the dashboard on
   `:8090`):
@@ -449,7 +473,7 @@ container, Kubernetes restarts it, and the cycle repeats.
 
 ```bash
 kubectl get wlrec -n scenario-oom-kill deployment-stress -o yaml
-kubectl --raw \
+kubectl get --raw \
   /api/v1/namespaces/k8s-sustain/services/k8s-sustain-metrics:8080/proxy/metrics \
   | grep 'k8s_sustain_oom_floor_applied_total'
 ```
@@ -496,7 +520,7 @@ Burstable, which Kubernetes forbids through the `/resize` subresource.
   eviction blocked by the PDB (429) is skipped and retried on the next
   reconcile.
 - The replacement pods run `Burstable` with CPU request ~`220m` (no limit)
-  and memory request ~`110Mi` (limit ~`165Mi`).
+  and memory request ~`120Mi` (limit ~`180Mi`).
 
 ```bash
 # Guaranteed before the recycle, Burstable after
@@ -514,6 +538,148 @@ On clusters without in-place support (< 1.33) the scenario still converges —
 stale pods are evicted directly — but the interesting branch (the `Invalid`
 rejection on `/resize`) is never exercised.
 
+### `quota-reject`
+
+3-replica Deployment, **no PodDisruptionBudget**, requesting `100m` CPU per
+pod for ~`300m` of load, in a namespace whose ResourceQuota allows `400m` of
+CPU requests: room for the three pods as deployed, not for one of them at the
+recommended ~`330m`. The pods are Burstable and the policy sets every limit
+equal to its request, which would make them Guaranteed: the `/resize`
+subresource refuses a QoS class change, so the controller evicts on every
+Kubernetes version.
+
+**Expected:**
+
+- The controller evicts **one** pod, which a `ResourcesUpdated` event on the
+  Deployment reports (`Evicted pods …`) although the reconcile then fails.
+  The ReplicaSet's replacement, with the recommendation injected by the
+  webhook, is rejected by the API server for exceeding the quota
+  (`FailedCreate`), so no pod appears.
+- After `--recycle-replacement-timeout` the controller stops and the
+  workload is Blocked (`patch`), with a Warning event saying the replacement
+  was not created. The following reconciles find the Deployment short of a
+  pod and evict nothing.
+- Two pods keep running on their original `100m` request throughout.
+
+```bash
+# two pods left, still at 100m
+kubectl get pods -n scenario-quota-reject -l app=stress \
+  -o custom-columns=NAME:.metadata.name,CPU:.spec.containers[0].resources.requests.cpu,PHASE:.status.phase
+# the eviction
+kubectl get events -n scenario-quota-reject --field-selector reason=ResourcesUpdated
+# why no replacement appears
+kubectl get events -n scenario-quota-reject --field-selector reason=FailedCreate
+# the controller stopping, and why
+kubectl get events -n scenario-quota-reject --field-selector reason=ReconciliationRetryScheduled
+kubectl logs -n k8s-sustain deploy/k8s-sustain --since=15m \
+  | grep -E 'replacement not created|fewer live pods'
+```
+
+Raise the quota and the workload converges, one pod at a time:
+
+```bash
+kubectl patch resourcequota -n scenario-quota-reject cpu-requests \
+  --type merge -p '{"spec":{"hard":{"requests.cpu":"2"}}}'
+```
+
+Allow several minutes: nothing tells the ReplicaSet controller that the quota
+changed, so the missing pod comes back at its next retry, and the controller
+evicts the next pod at its own next retry, both of which have backed off by
+then.
+
+### `single-replica`
+
+1-replica Deployment, **no PodDisruptionBudget**, requesting `100m` CPU for
+~`300m` of load. As in [`quota-reject`](#quota-reject), the pod is Burstable
+and the policy sets every limit equal to its request, so the recommendation
+cannot be resized in place on any Kubernetes version and the controller falls
+back to eviction. That eviction would take the Deployment's last Ready pod,
+and the policy leaves `update.eviction.lastReadyPod` at its default, `Keep`.
+
+**Expected:**
+
+- **No pod is evicted.** The pod keeps serving on its original `100m` request:
+  same name, same start time.
+- The workload is **Drifted** (1 stale pod of 1) and not Blocked: no Warning
+  event, no `k8s_sustain_workload_retry_state` series.
+- The controller logs the pod it kept at `info`, on every reconcile.
+
+```bash
+# the pod is never replaced and stays at 100m
+kubectl get pods -n scenario-single-replica -l app=stress \
+  -o custom-columns=NAME:.metadata.name,CPU:.spec.containers[0].resources.requests.cpu,STARTED:.status.startTime
+# the rejected resize and the withheld eviction
+kubectl logs -n k8s-sustain deploy/k8s-sustain --since=15m \
+  | grep -E 'rejected as invalid|no Ready pod'
+```
+
+A rollout replaces the pod with no downtime and the webhook gives the
+replacement the recommendation; or let the controller evict the pod, and
+accept the downtime:
+
+```bash
+kubectl rollout restart -n scenario-single-replica deployment/stress
+# or
+kubectl patch policy scenario-single-replica --type merge \
+  -p '{"spec":{"rightSizing":{"update":{"eviction":{"lastReadyPod":"Evict"}}}}}'
+```
+
+### `resize-deferred`
+
+Requires k8s ≥ 1.33. 2-replica Deployment requesting `100m` CPU per pod for
+~`700m` of load, on a node a pool of idle filler pods keeps full: the fillers
+request `500m` each and more of them are asked for than the node fits, so the
+node has less than `500m` free and the fillers left Pending take any CPU that
+frees up. The fillers run at a negative priority. This scenario defers every
+other scenario's request increases while it runs, so `make test-scenario-all`
+leaves it out: apply it by name, on its own.
+
+**Expected:**
+
+- The controller resizes both pods in place to ~`770m`. The node has no room
+  for the increase, so the kubelet reports each resize `Deferred`: the pods'
+  specs show ~`770m` while they still run `100m`.
+- Meanwhile the pods count stale and the workload is **Drifted**, although
+  their specs match the recommendation.
+- Once the resizes have been deferred for longer than
+  `--resize-deferred-timeout` (`RESIZE_DEFERRED_TIMEOUT`, `1m` in the
+  harness), the controller evicts one pod, the first by name. The scheduler
+  preempts fillers for its replacement, which the webhook gives ~`770m`: more
+  of them than that request alone needs, since it counts both stress pods at
+  the ~`770m` their specs carry, not at the `100m` they run.
+- The room the preempted fillers leave serves the second pod too: within
+  seconds the kubelet enacts the resize it had deferred, and that pod runs
+  ~`770m` without a restart. The controller waits for the replacement to be
+  Ready, reads the second pod again, finds it running the recommendation and
+  leaves it alone. Only a second pod whose resize is still `Deferred` after
+  the wait is evicted in turn.
+- So expect one eviction, not two. `kubectl get pods` shows one stress pod
+  seconds old and one as old as the scenario, neither restarted; in the
+  custom-columns command below both show `RUNS` equal to `SPEC` and no
+  `VERDICT`. The controller logs one `evicting pod` line with
+  `deferred for`, the fillers carry `Preempted` events, and the Deployment's
+  `ResourcesUpdated` events tell the same: `Resized pods in place …` first,
+  then one `Evicted pods …`. A later `Resized pods in place …` is the
+  recommendation moving with the short window.
+- Both pods end on ~`770m` and the workload is Safe.
+
+```bash
+# the node is full: cpu requests close to 100%
+kubectl describe node | grep -A8 'Allocated resources'
+# what each pod's spec asks, what it runs, the kubelet's verdict and since when
+kubectl get pods -n scenario-resize-deferred -l app=stress \
+  -o custom-columns='NAME:.metadata.name,SPEC:.spec.containers[0].resources.requests.cpu,RUNS:.status.containerStatuses[0].resources.requests.cpu,VERDICT:.status.conditions[?(@.type=="PodResizePending")].reason,SINCE:.status.conditions[?(@.type=="PodResizePending")].lastTransitionTime'
+# the eviction past the deadline, and the fillers preempted for the replacement
+kubectl logs -n k8s-sustain deploy/k8s-sustain --since=15m | grep 'deferred for'
+kubectl get events -n scenario-resize-deferred --field-selector reason=Preempted
+# the outcome: one new stress pod, one that kept its age, then what was applied
+kubectl get pods -n scenario-resize-deferred -l app=stress
+kubectl get events -n scenario-resize-deferred --field-selector reason=ResourcesUpdated
+```
+
+On a node with more than 32 CPUs, raise the filler Deployment's `replicas`
+until some fillers stay Pending.
+
 ### `recommend-only`
 
 Clone of `steady` — same `500m / 256Mi` requests, same ~`200m / ~100Mi`
@@ -527,7 +693,7 @@ coexist.
 **Expected:**
 
 - A `WorkloadRecommendation` is computed and cached with the same
-  convergence target as `steady` (~`220m` / ~`110Mi`):
+  convergence target as `steady` (~`220m` / ~`128Mi`):
 
   ```bash
   kubectl get wlrec -n scenario-recommend-only deployment-stress -o yaml
@@ -580,13 +746,26 @@ alone. `recurring.yaml`'s header holds the measured chronologies.
 - The first ~6 runs are admitted at the template's `500m / 256Mi` while the
   10-minute workload-age gate holds
   (`recommendation_skipped_total{reason="workload_too_young"}` climbs).
-- After the gate the percentile is computed over a mostly-empty series (a
-  ~30s pod every 120s): at `WINDOW=10m` CPU floors to `1m` with realistic
-  memory; at `WINDOW=2m` memory also collapses and every run is OOM-killed at
-  start. This is a known limitation of duty-cycled identities, not rescued by
-  the OOM floor (a `restartPolicy: Never` pod never gets a
-  `LastTerminationState`); use a window that spans several runs. See
+- After the gate each run counts for one CPU point, and a low one. A run is
+  over within a minute, before the
+  [CPU rate rule](../reference/recording-rules.md#k8s_sustaincontainer_cpu_usagerate1m)
+  is evaluated again, so the rule reads it once, through `rate()` over the two
+  samples it left: a third to two thirds of the ~`200m` it uses while it
+  runs. At `WINDOW=10m` the CPU request moves between ~`75m` and ~`130m` from
+  run to run, with realistic memory (~`62Mi`). At `WINDOW=2m` the window holds
+  a single run and the request follows its one point (~`60m` to ~`95m`). Every
+  run starts at the same second of the minute and reads low the same way, so
+  a longer window does not raise it. See
   [Standalone Pods & Identity Grouping](standalone-pods-and-grouping.md).
+- A run is counted only when kube-state-metrics is scraped while its pod
+  exists: that scrape is how `k8s_sustain:pod_workload` learns which identity
+  the pod reports into. The pod exists ~40s of every 120s and the bundled
+  scrape interval is 1m. When the scrape falls in the gap between two runs, no
+  run is mapped: the identity has no usage, `pod-etl-recurring` stays `NoData`
+  with no `status.containers`, and every run is admitted at the template's
+  `500m / 256Mi`. Which of the two an install gets depends on the second of
+  the minute at which its Prometheus scrapes kube-state-metrics, and holds
+  until Prometheus restarts.
 
 ```bash
 kubectl get pods -n scenario-recurring -l app=etl-recurring
@@ -610,7 +789,7 @@ reference](../reference/annotation.md)).
 **Expected:**
 
 - `web`: CPU request drops from `500m` to ~`220m`, memory from `256Mi` to
-  ~`110Mi`, within `WINDOW + reconcile_interval` — exactly like `steady`,
+  ~`128Mi`, within `WINDOW + reconcile_interval` — exactly like `steady`,
   despite carrying no annotation of its own anywhere.
 - `opted-out`: requests stay pinned at `500m / 256Mi` forever; it is never
   reconciled.
@@ -620,14 +799,42 @@ reference](../reference/annotation.md)).
     -o jsonpath='{range .items[*]}{.metadata.name}{"\t"}{.spec.template.spec.containers[0].resources.requests}{"\n"}{end}'
   ```
 
+### `limitrange`
+
+One Deployment in a namespace whose LimitRange caps a container at `200m` /
+`512Mi`, allows a limit of at most twice its request, and defaults limits of
+`200m` / `256Mi`. The container declares requests of `100m` / `128Mi` and no
+limit, and keeps a whole core busy, throttled at its `200m` limit. The policy
+sets `noLimit` on CPU and a memory limit of three times the request.
+
+**Expected:**
+
+- CPU request `200m`: usage plus headroom asks for ~`220m`, the LimitRange's
+  `max` caps it.
+- CPU limit `200m`: the namespace defaults a limit, so `noLimit` cannot remove
+  it and the limit is the `max`.
+- Memory request ~`180Mi`, memory limit twice that (~`360Mi`): the
+  LimitRange's ratio, not the policy's `3`.
+- The pod is resized or replaced with those values and admitted; the workload
+  is never Blocked.
+
+```bash
+# limitRange stages: on the CPU request and limit (max: 200m), on the memory
+# limit (ratio: "2")
+kubectl get wlrec -n scenario-limitrange -o yaml
+
+kubectl get pod -n scenario-limitrange -l app=stress \
+  -o jsonpath='{.items[0].spec.containers[0].resources}{"\n"}'
+```
+
 ## Observability
 
 `make test-scenario-status` prints a table:
 
 ```text
 NAMESPACE                    POD                    CPUreq    CPUrec    MEMreq    MEMrec    RECYCLED
-scenario-overprovisioned     stress-xxxxx           1000m     62m       512Mi     48Mi      yes
-scenario-steady              stress-yyyyy           500m      230m      256Mi     115Mi     yes
+scenario-overprovisioned     stress-xxxxx           300m      54m       512Mi     48Mi      yes
+scenario-steady              stress-yyyyy           500m      217m      256Mi     128Mi     yes
 ```
 
 The dashboard remains the richer source of truth — start a port-forward

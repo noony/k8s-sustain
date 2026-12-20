@@ -253,7 +253,9 @@ func BindControllerFlags(cmd *cobra.Command) {
 	bindInt(flags, "prometheus-max-inflight", "prometheus-max-inflight", 8,
 		"Maximum concurrent Prometheus queries across the whole controller. Kept below Prometheus's own --query.max-concurrency (default 20) so k8s-sustain does not starve dashboards and alerting")
 	bindDuration(flags, "recycle-replacement-timeout", "recycle-replacement-timeout", 5*time.Minute,
-		"In the eviction-fallback recycle path, how long to wait for a replacement pod to become Ready before aborting the loop. Increase on clusters where node autoscaling (Karpenter / cluster-autoscaler) takes several minutes.")
+		"How long a replacement pod may take to arrive in the eviction path: how long to wait after an eviction for the workload to have its pods back and Ready before aborting the loop, and how long a pass holds its evictions back while a pod already running the recommendation is not Ready, whatever keeps it from being Ready (it cannot be scheduled, it has not started, its readiness probe fails), before the workload is Blocked. A pod on a node that is not Ready does not count. Increase on clusters where node autoscaling (Karpenter / cluster-autoscaler) regularly takes longer than the default.")
+	bindDuration(flags, "resize-deferred-timeout", "resize-deferred-timeout", 5*time.Minute,
+		"How long the kubelet may defer an in-place resize that raises a request before the pod is evicted, so the scheduler can place its replacement on a node with room. Pods of kinds that are never evicted (CronJob, Job, bare Pod) keep waiting. Checked once per reconcile, so the effective delay is this timeout rounded up to a reconcile. Must be greater than zero.")
 	bindDuration(flags, "recommendation-retention", "recommendation-retention", wlrcache.DefaultRetention,
 		"How long a Departed identity's WorkloadRecommendation (ephemeral bare pods, deleted or terminal Jobs) is kept and its recommendation served, past its last computation. Also decides whether a RECURRING ephemeral identity is rightsized at admission on its next run: the webhook's only recommendation source is this object, so an identity whose gap between runs exceeds this window cold-starts every time. Set it above the longest expected inter-run gap (the 7d default covers weekly batch). It also bounds how long a Conflicted identity's frozen recommendation is kept and served. The dashboard shows retained entries as Departed workloads. Must be greater than zero.")
 	bindInt(flags, "query-shard-max-samples", "query-shard-max-samples", DefaultQueryShardMaxSamples,
@@ -274,6 +276,7 @@ type ControllerConfig struct {
 	PolicyConcurrencyLimit    int
 	PrometheusMaxInflight     int
 	RecycleReplacementTimeout time.Duration
+	ResizeDeferredTimeout     time.Duration
 	RecommendationRetention   time.Duration
 	QueryShardMaxSamples      int
 }
@@ -282,7 +285,9 @@ type ControllerConfig struct {
 // ControllerConfig. It fails on a malformed --prometheus-headers entry, and on
 // a --reconcile-interval or --recommendation-retention of zero or less: the
 // controller stamps every Recommendation servable for a window derived from
-// them, so either would stop the webhook injecting anything.
+// them, so either would stop the webhook injecting anything. It fails on a
+// --resize-deferred-timeout of zero or less too, which would evict every pod
+// the moment the kubelet defers its resize.
 func LoadControllerConfig() (ControllerConfig, error) {
 	prometheus, err := loadPrometheusConnection()
 	if err != nil {
@@ -294,6 +299,9 @@ func LoadControllerConfig() (ControllerConfig, error) {
 	if d := viper.GetDuration("recommendation-retention"); d <= 0 {
 		return ControllerConfig{}, fmt.Errorf("invalid --recommendation-retention %s: must be greater than zero, "+
 			"it is how long a Departed or Conflicted identity's Recommendation is served and kept", d)
+	}
+	if d := viper.GetDuration("resize-deferred-timeout"); d <= 0 {
+		return ControllerConfig{}, fmt.Errorf("invalid --resize-deferred-timeout %s: must be greater than zero", d)
 	}
 	return ControllerConfig{
 		ClusterScope:              loadClusterScope(),
@@ -308,6 +316,7 @@ func LoadControllerConfig() (ControllerConfig, error) {
 		PolicyConcurrencyLimit:    viper.GetInt("policy-concurrency-limit"),
 		PrometheusMaxInflight:     viper.GetInt("prometheus-max-inflight"),
 		RecycleReplacementTimeout: viper.GetDuration("recycle-replacement-timeout"),
+		ResizeDeferredTimeout:     viper.GetDuration("resize-deferred-timeout"),
 		RecommendationRetention:   viper.GetDuration("recommendation-retention"),
 		QueryShardMaxSamples:      viper.GetInt("query-shard-max-samples"),
 	}, nil

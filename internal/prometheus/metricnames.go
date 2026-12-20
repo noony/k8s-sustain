@@ -1,5 +1,10 @@
 package prometheus
 
+// LabelNodeSize is the label every per-size recording rule adds to the labels
+// of the rule it is the per-size form of: the size of the nodes its pods run
+// on, as k8s_sustain:node_size writes it.
+const LabelNodeSize = "node_size"
+
 // k8s_sustain_* names are emitted directly by the Go code; k8s_sustain:*
 // recording rules are defined in charts/k8s-sustain/values.yaml under
 // `prometheusRule.groups` — adding one means updating both places. A rule a
@@ -36,6 +41,15 @@ const (
 	MetricContainerOOMLimit24hBytes         = "k8s_sustain:container_oom_limit_24h:bytes"
 	MetricContainerOOMKills                 = "k8s_sustain:container_oom_kills"
 	MetricPodWorkload                       = "k8s_sustain:pod_workload"
+
+	// The node-size rules and the per-size forms of the rules above, which
+	// add LabelNodeSize to their labels (docs/adr/0016).
+	MetricNodeSize                              = "k8s_sustain:node_size"
+	MetricWorkloadMaxPodCPUByNodeSizeCores      = "k8s_sustain:workload_max_pod_cpu_by_node_size:cores"
+	MetricWorkloadMaxPodMemoryByNodeSizeBytes   = "k8s_sustain:workload_max_pod_memory_by_node_size:bytes"
+	MetricWorkloadOOMByNodeSize24h              = "k8s_sustain:workload_oom_by_node_size_24h"
+	MetricContainerPeakMemoryByNodeSize24hBytes = "k8s_sustain:container_peak_memory_by_node_size_24h:bytes"
+	MetricContainerOOMLimitByNodeSize24hBytes   = "k8s_sustain:container_oom_limit_by_node_size_24h:bytes"
 
 	MetricContainerCPURequestsByWorkloadCores    = "k8s_sustain:container_cpu_requests_by_workload:cores"
 	MetricContainerMemoryRequestsByWorkloadBytes = "k8s_sustain:container_memory_requests_by_workload:bytes"

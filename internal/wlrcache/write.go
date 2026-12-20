@@ -7,6 +7,7 @@ import (
 	"maps"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -219,8 +220,16 @@ type Decision struct {
 	// Recs is the Recommendation and Traces how it was derived, for Computed.
 	Recs   map[string]workload.ContainerRecommendation
 	Traces map[string]sustainv1alpha1.ContainerTrace
+	// WithoutData names, per container the identity declares, the resources
+	// a Computed pass had no data for: each keeps what the object holds for
+	// it (docs/adr/0017).
+	WithoutData map[string][]corev1.ResourceName
 	// Departed says the identity has no live member left.
 	Departed bool
+	// Variants is what the pass decided for the identity's variants. Nil
+	// leaves the stored ones as they are, for a pass that computed nothing
+	// for the identity: its inputs could not be read, or it is Conflicted.
+	Variants *Variants
 }
 
 // Record stores d into known: the object Ensure returned or, for an identity
@@ -229,10 +238,14 @@ type Decision struct {
 // marks an identity departed.
 //
 // A Computed decision is attributed to the Policy the object names
-// (status.computedBy). Every other outcome keeps the last Recommendation, its
+// (status.computedBy), and replaces the Recommendation and its trace, except
+// that a resource the pass had no data for keeps the request, limit and trace
+// the object holds, when those are that Policy's and still servable (merged,
+// docs/adr/0017). Every other outcome keeps the last Recommendation, its
 // trace, observedAt and computedBy: a departed identity is recomputed until its
 // samples age out of the query window, and clearing the Recommendation then
-// would strip exactly what retention exists to preserve.
+// would strip exactly what retention exists to preserve. A DaemonSet's
+// variants are stored with it (recordVariants).
 //
 // A record stamps servableUntil from what it stores and l: past observedAt by
 // the staleness budget for a live identity, by the retention window for a
@@ -244,36 +257,45 @@ type Decision struct {
 // observedAt, and so servableUntil, once it is RefreshInterval old, so a
 // stable Recommendation never goes stale. A missing object is an error, never
 // a silent no-op: the caller must not act as if the decision were stored.
-func Record(ctx context.Context, c client.Client, known *sustainv1alpha1.WorkloadRecommendation, d Decision, now time.Time, l Lifetimes) error {
+//
+// It returns the object as stored, known itself when nothing was written:
+// what the webhook serves from now on, which the caller applies (Held)
+// without re-reading it.
+func Record(ctx context.Context, c client.Client, known *sustainv1alpha1.WorkloadRecommendation, d Decision, now time.Time, l Lifetimes) (*sustainv1alpha1.WorkloadRecommendation, error) {
 	if known == nil {
-		return errNotEnsured
+		return nil, errNotEnsured
 	}
 	desired := *known.Status.DeepCopy()
 	desired.Outcome = d.Outcome
 	desired.Departed = d.Departed
+	desired.Variants = recordVariants(known, d, now, l)
 	if d.Outcome == sustainv1alpha1.OutcomeComputed {
 		// Only the governing Policy records, and Ensure or the departed rule
 		// made it the one the object names.
 		desired.ComputedBy = known.Spec.Policy
-		desired.Trace = d.Traces
-		desired.Containers = make(map[string]sustainv1alpha1.ContainerRecommendation, len(d.Recs))
-		for name, rec := range d.Recs {
-			desired.Containers[name] = sustainv1alpha1.ContainerRecommendation(rec)
+		var held map[string]sustainv1alpha1.ContainerRecommendation
+		var heldTrace map[string]sustainv1alpha1.ContainerTrace
+		if retains(known, now) {
+			held, heldTrace = desired.Containers, desired.Trace
 		}
-		if !statusEquivalent(known.Status, desired) || now.Sub(known.Status.ObservedAt.Time) >= RefreshInterval {
-			desired.ObservedAt = metav1.NewTime(now)
-		}
+		desired.Containers, desired.Trace = merged(held, heldTrace,
+			computation{recs: d.Recs, traces: d.Traces, withoutData: d.WithoutData}, now)
+	}
+	changed := !statusEquivalent(known.Status, desired) || !retainedAlike(known.Status, desired)
+	if d.Outcome == sustainv1alpha1.OutcomeComputed && (changed || now.Sub(known.Status.ObservedAt.Time) >= RefreshInterval) {
+		desired.ObservedAt = metav1.NewTime(now)
 	}
 	desired.ServableUntil = l.stamp(known, desired, d.Outcome == sustainv1alpha1.OutcomeComputed)
-	if statusEquivalent(known.Status, desired) &&
+	if !changed &&
 		desired.ObservedAt.Equal(&known.Status.ObservedAt) &&
-		desired.ServableUntil.Equal(&known.Status.ServableUntil) {
-		return nil
+		desired.ServableUntil.Equal(&known.Status.ServableUntil) &&
+		variantsSeenAlike(known.Status.Variants, desired.Variants) {
+		return known, nil
 	}
 	patched := known.DeepCopy()
 	patched.Status = desired
 	if err := c.Status().Patch(ctx, patched, client.MergeFrom(known)); err != nil {
-		return fmt.Errorf("recording %s into WorkloadRecommendation %s/%s: %w", d.Outcome, known.Namespace, known.Name, err)
+		return nil, fmt.Errorf("recording %s into WorkloadRecommendation %s/%s: %w", d.Outcome, known.Namespace, known.Name, err)
 	}
-	return nil
+	return patched, nil
 }

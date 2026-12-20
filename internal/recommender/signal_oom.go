@@ -47,6 +47,13 @@ var oomRules = []string{
 	promclient.MetricContainerOOMLimit24hBytes,
 }
 
+// oomSizeRules are the per-size forms of oomRules, in their order.
+var oomSizeRules = []string{
+	promclient.MetricWorkloadOOMByNodeSize24h,
+	promclient.MetricContainerPeakMemoryByNodeSize24hBytes,
+	promclient.MetricContainerOOMLimitByNodeSize24hBytes,
+}
+
 // OOM is one container's OOM kills: those the 24h recording rules saw, the
 // one the OOM Pod watcher saw, or both. A recently killed container's memory
 // request is floored at max(PeakBytes, LimitBytes × 1.20), headroom applied
@@ -130,7 +137,10 @@ func (oomFloor) samplesPerContainer(sustainv1alpha1.ResourcesConfigs) int {
 	return len(oomRules)
 }
 
-func (oomFloor) query(_ sustainv1alpha1.ResourcesConfigs, shard promclient.Shard) string {
+func (oomFloor) query(_ sustainv1alpha1.ResourcesConfigs, shard promclient.Shard, perNodeSize bool) string {
+	if perNodeSize {
+		return shard.MetricsSelector(slices.Concat(oomRules, oomSizeRules)...)
+	}
 	return shard.MetricsSelector(oomRules...)
 }
 
@@ -142,24 +152,25 @@ func (oomFloor) historyQuery(shard promclient.Shard, step time.Duration) string 
 
 // contract: the rules are read as an instant vector, so the cost does not
 // depend on their evaluation interval. The history read also reads the kill
-// rule they derive from, for the kills a chart marks.
+// rule they derive from, for the kills a chart marks, and stays all-nodes.
 func (oomFloor) contract() PromContract {
 	return PromContract{
-		Rules:        oomRules,
-		Labels:       shardLabels,
-		HistoryRules: []string{promclient.MetricContainerOOMKills},
+		Rules:         oomRules,
+		Labels:        shardLabels,
+		NodeSizeRules: oomSizeRules,
+		HistoryRules:  []string{promclient.MetricContainerOOMKills},
 		CAdvisor: []string{
 			"container_memory_max_usage_bytes",
 			"container_memory_peak_working_set_bytes",
 			"container_memory_working_set_bytes",
 			"container_spec_memory_limit_bytes",
 		},
-		KubeStateMetrics: append([]string{
+		KubeStateMetrics: slices.Concat([]string{
 			"kube_pod_container_status_restarts_total",
 			"kube_pod_container_status_last_terminated_reason",
 			"kube_pod_container_status_terminated_reason",
 			"kube_pod_restart_policy",
-		}, podWorkloadMetrics...),
+		}, podWorkloadMetrics, nodeSizeMetrics),
 		CAdvisorPerInstance: []string{"container_spec_memory_limit_bytes"},
 	}
 }
@@ -198,21 +209,22 @@ func (v oomValues) excusesAge() bool {
 
 // collect sums kill counts and keeps the highest peak and limit of each
 // container, collapsing the duplicate series several kube-state-metrics
-// replicas produce.
+// replicas produce. A per-size rule's sample reads as the rule's it is the
+// per-size form of.
 func (oomFloor) collect(samples []promclient.ShardSample) signalValues {
 	ooms := make(oomValues)
 	for _, s := range samples {
 		o := ooms[s.Container]
 		switch s.Metric {
-		case promclient.MetricWorkloadOOM24h:
+		case promclient.MetricWorkloadOOM24h, promclient.MetricWorkloadOOMByNodeSize24h:
 			o.Kills += s.Value
 		case promclient.MetricContainerOOMKills:
 			o.KillsInStep += s.Value
-		case promclient.MetricContainerPeakMemory24hBytes:
+		case promclient.MetricContainerPeakMemory24hBytes, promclient.MetricContainerPeakMemoryByNodeSize24hBytes:
 			if !o.HasPeak || s.Value > o.PeakBytes {
 				o.PeakBytes, o.HasPeak = s.Value, true
 			}
-		case promclient.MetricContainerOOMLimit24hBytes:
+		case promclient.MetricContainerOOMLimit24hBytes, promclient.MetricContainerOOMLimitByNodeSize24hBytes:
 			o.LimitBytes = max(o.LimitBytes, s.Value)
 		default:
 			continue
@@ -314,7 +326,10 @@ func WithLiveOOMs(inputs InputsFetcher, source oomwatch.Source) InputsFetcher {
 }
 
 // FetchInputs merges every fetched identity's kills as of at into its inputs.
-// An identity whose inputs could not be read stays failed.
+// An identity whose inputs could not be read stays failed. For an identity
+// asked for per node size, a kill counts for the size of the node it happened
+// on as well: it is merged into that size's inputs, which a size with nothing
+// else to read yet gets from the kill alone.
 func (l *liveOOMInputs) FetchInputs(
 	ctx context.Context,
 	at time.Time,
@@ -322,12 +337,42 @@ func (l *liveOOMInputs) FetchInputs(
 	reqs []InputsRequest,
 ) map[promclient.WorkloadIdentity]InputsResult {
 	out := l.inputs.FetchInputs(ctx, at, cfg, reqs)
+	perNodeSize := make(map[promclient.WorkloadIdentity]bool)
+	for _, req := range reqs {
+		perNodeSize[req.Identity] = perNodeSize[req.Identity] || req.NodeSizes > 0
+	}
 	for id, r := range out {
 		if r.Inputs == nil {
 			continue
 		}
 		r.Inputs = withLiveOOMs(r.Inputs, l.source.ByWorkload(id), at)
+		if perNodeSize[id] {
+			r.BySize = withLiveOOMsBySize(r.BySize, l.source.BySize(id), at)
+		}
 		out[id] = r
+	}
+	return out
+}
+
+// withLiveOOMsBySize returns bySize with the watcher's kills as of at on
+// nodes of each size merged into that size's inputs, as withLiveOOMs merges
+// them. A size bySize lacks is added when a kill on it counts as of at.
+// bySize itself is left untouched.
+func withLiveOOMsBySize(bySize map[string]*WorkloadInputs, live map[string]map[string]*oomwatch.OOMRecord, at time.Time) map[string]*WorkloadInputs {
+	if len(live) == 0 {
+		return bySize
+	}
+	out := make(map[string]*WorkloadInputs, len(bySize)+len(live))
+	maps.Copy(out, bySize)
+	for size, records := range live {
+		in, known := out[size]
+		if !known {
+			in = emptyInputs()
+		}
+		merged := withLiveOOMs(in, records, at)
+		if known || valuesOf[oomValues](merged, oomFloor{}).excusesAge() {
+			out[size] = merged
+		}
 	}
 	return out
 }

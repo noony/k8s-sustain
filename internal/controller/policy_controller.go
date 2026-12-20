@@ -54,14 +54,26 @@ type PolicyReconciler struct {
 	// Inputs fetches the recommendation inputs of a Policy's identities,
 	// live OOM kills included when it is decorated by recommender.WithLiveOOMs.
 	Inputs recommender.InputsFetcher
+	// Capacity reads what the nodes a pod can land on hold, which a Policy's
+	// Recommendations are fitted to. Required: one capacity.Reader for the
+	// process, so every pass within its lifetime shares one read.
+	Capacity recommender.Capacity
+	// Bounds reads what a namespace's LimitRanges ask of its containers,
+	// which a Policy's Recommendations are kept within. Required.
+	Bounds recommender.Bounds
 	// Clock dates a pass: its snapshot, the instant its recommendations are
-	// computed and its inputs fetched as of, and its records. Required.
-	Clock clock.PassiveClock
+	// computed and its inputs fetched as of, and its records. The patcher's
+	// waits and ages run on it too. Required.
+	Clock clock.Clock
 
 	// RecycleReplacementTimeout caps how long the patcher waits for a replacement
 	// pod to become Ready; it must cover node-autoscaling latency. Zero uses the
 	// patcher default.
 	RecycleReplacementTimeout time.Duration
+
+	// ResizeDeferredTimeout is how long the kubelet may defer a request
+	// increase before the pod is evicted. Zero uses the patcher default.
+	ResizeDeferredTimeout time.Duration
 
 	// RecommendationRetention is how long a Departed or Conflicted identity's
 	// Recommendation is served and its WorkloadRecommendation kept, past its
@@ -101,11 +113,10 @@ func (r *PolicyReconciler) ObserveOOM(ctx context.Context, policy string, id pro
 
 // SetupWithManager registers the PolicyReconciler with the given manager.
 func (r *PolicyReconciler) SetupWithManager(mgr ctrl.Manager) error {
-	var patcherOpts []workload.Option
-	if r.RecycleReplacementTimeout > 0 {
-		patcherOpts = append(patcherOpts, workload.WithReadyTimeout(r.RecycleReplacementTimeout))
-	}
-	r.patcher = workload.New(r.Client, r.InPlaceUpdates, patcherOpts...)
+	r.patcher = workload.New(r.Client, r.InPlaceUpdates,
+		workload.WithClock(r.Clock),
+		workload.WithReadyTimeout(r.RecycleReplacementTimeout),
+		workload.WithResizeDeferredTimeout(r.ResizeDeferredTimeout))
 	r.recorder = mgr.GetEventRecorder("k8s-sustain")
 	r.ledger = ledger.New(clock.RealClock{})
 	r.applyTuningDefaults()
@@ -157,6 +168,12 @@ func (r *PolicyReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 
 	if r.Inputs == nil {
 		return ctrl.Result{}, fmt.Errorf("recommendation inputs fetcher not configured")
+	}
+	if r.Capacity == nil {
+		return ctrl.Result{}, fmt.Errorf("node capacity reader not configured")
+	}
+	if r.Bounds == nil {
+		return ctrl.Result{}, fmt.Errorf("LimitRange reader not configured")
 	}
 	if r.Clock == nil {
 		return ctrl.Result{}, fmt.Errorf("clock not configured")
@@ -260,10 +277,14 @@ func (r *PolicyReconciler) warn(ctx context.Context, report passReport, events m
 				continue
 			}
 			t := res.member
-			logger.Error(res.Err, "applying the recommendation failed",
-				"kind", t.Kind, "name", t.Name, "namespace", t.Namespace, "step", res.Step)
-			if ev, ok := events[t.key()]; ok {
-				r.recorder.Eventf(t.Object, nil, corev1.EventTypeWarning, ev.Reason, ev.Reason, "%s", ev.Message)
+			ev, warned := events[t.key()]
+			kv := []any{"kind", t.Kind, "name", t.Name, "namespace", t.Namespace, "step", res.Step}
+			if warned && ev.Attempt > 0 {
+				kv = append(kv, "attempt", ev.Attempt, "retryAt", ev.RetryAt.Format(time.RFC3339))
+			}
+			logger.Error(res.Err, "applying the recommendation failed", kv...)
+			if warned {
+				r.recorder.Eventf(t.Object, nil, corev1.EventTypeWarning, ev.Reason, ev.Action, "%s", ev.Message)
 			}
 		}
 	}

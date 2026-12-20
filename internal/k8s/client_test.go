@@ -17,13 +17,16 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	toolscache "k8s.io/client-go/tools/cache"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/yaml"
 
 	sustainv1alpha1 "github.com/noony/k8s-sustain/api/v1alpha1"
+	"github.com/noony/k8s-sustain/internal/capacity"
 )
 
 // Compile-level contract test only. The two contexts are the load-bearing part
@@ -47,8 +50,8 @@ var _ func(context.Context, context.Context, *runtime.Scheme) (client.Client, er
 // cluster — what DisableFor exists to prevent.
 func TestCachedKindsArePreWarmed(t *testing.T) {
 	got := cachedKinds()
-	if len(got) != 3 {
-		t.Fatalf("cachedKinds: got %d kinds, want 3 (Policy, WorkloadRecommendation, Namespace)", len(got))
+	if len(got) != 4 {
+		t.Fatalf("cachedKinds: got %d kinds, want 4 (Policy, WorkloadRecommendation, Namespace, Node)", len(got))
 	}
 	if _, ok := got[0].(*sustainv1alpha1.Policy); !ok {
 		t.Errorf("cachedKinds[0]: got %T, want *v1alpha1.Policy", got[0])
@@ -58,6 +61,50 @@ func TestCachedKindsArePreWarmed(t *testing.T) {
 	}
 	if _, ok := got[2].(*corev1.Namespace); !ok {
 		t.Errorf("cachedKinds[2]: got %T, want *corev1.Namespace", got[2])
+	}
+	if _, ok := got[3].(*corev1.Node); !ok {
+		t.Errorf("cachedKinds[3]: got %T, want *corev1.Node", got[3])
+	}
+}
+
+// The webhook's Node informer keeps of each node what its size is read from
+// and drops the rest: an admission sizes the pod's node and reads nothing
+// else of it.
+func TestAdmissionCache_KeepsOfANodeOnlyItsSize(t *testing.T) {
+	var transform func(any) (any, error)
+	for obj, by := range admissionCache(runtime.NewScheme()).ByObject {
+		if _, ok := obj.(*corev1.Node); ok {
+			transform = by.Transform
+		}
+	}
+	if transform == nil {
+		t.Fatal("admissionCache sets no transform for Nodes")
+	}
+	capacityOf := corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("8"), corev1.ResourceMemory: resource.MustParse("32561Mi")}
+	node := &corev1.Node{Status: corev1.NodeStatus{
+		Capacity:    capacityOf,
+		Allocatable: capacityOf,
+		Conditions:  []corev1.NodeCondition{{Type: corev1.NodeReady, Status: corev1.ConditionTrue}},
+		Images:      []corev1.ContainerImage{{Names: []string{"registry.example/app:1"}, SizeBytes: 1 << 30}},
+	}}
+	node.Name = "small"
+	node.Labels = map[string]string{"pool": "general"}
+
+	out, err := transform(node)
+	if err != nil {
+		t.Fatalf("transform: %v", err)
+	}
+	got := out.(*corev1.Node)
+	if size, ok := capacity.NodeSize(got); !ok || size != "8c-32Gi" || got.Name != "small" {
+		t.Errorf("cached node %q sized %q (%v), want small at 8c-32Gi", got.Name, size, ok)
+	}
+	if got.Labels != nil || got.Status.Allocatable != nil || got.Status.Conditions != nil || got.Status.Images != nil {
+		t.Errorf("cached node = %+v, want nothing kept but its name and capacity", got)
+	}
+
+	tombstone := toolscache.DeletedFinalStateUnknown{Key: "small", Obj: node}
+	if out, err := transform(tombstone); err != nil || out != any(tombstone) {
+		t.Errorf("transform(tombstone) = %v, %v; want it passed through", out, err)
 	}
 }
 
@@ -351,4 +398,40 @@ users:
 		t.Fatalf("writing stub kubeconfig: %v", err)
 	}
 	return path
+}
+
+// The manager's Node informer drops each node's image list and nothing else:
+// the capacity read needs the allocatable resources and conditions.
+func TestManagerCache_KeepsNodesWithoutTheirImages(t *testing.T) {
+	var transform func(any) (any, error)
+	for obj, by := range ManagerCache().ByObject {
+		if _, ok := obj.(*corev1.Node); ok {
+			transform = by.Transform
+		}
+	}
+	if transform == nil {
+		t.Fatal("ManagerCache sets no transform for Nodes")
+	}
+	node := &corev1.Node{Status: corev1.NodeStatus{
+		Allocatable: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("4")},
+		Conditions:  []corev1.NodeCondition{{Type: corev1.NodeReady, Status: corev1.ConditionTrue}},
+		Images:      []corev1.ContainerImage{{Names: []string{"registry.example/app:1"}, SizeBytes: 1 << 30}},
+	}}
+
+	out, err := transform(node)
+	if err != nil {
+		t.Fatalf("transform: %v", err)
+	}
+	got := out.(*corev1.Node)
+	if len(got.Status.Images) != 0 {
+		t.Errorf("images = %v, want none", got.Status.Images)
+	}
+	if cpu := got.Status.Allocatable[corev1.ResourceCPU]; cpu.Cmp(resource.MustParse("4")) != 0 || len(got.Status.Conditions) != 1 {
+		t.Errorf("status = %+v, want allocatable and conditions kept", got.Status)
+	}
+
+	tombstone := toolscache.DeletedFinalStateUnknown{Key: "node-a", Obj: node}
+	if out, err := transform(tombstone); err != nil || out != any(tombstone) {
+		t.Errorf("transform(tombstone) = %v, %v; want it passed through", out, err)
+	}
 }

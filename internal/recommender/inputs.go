@@ -85,12 +85,22 @@ type InputsRequest struct {
 	// Containers is the identity's container count, a size hint for batching.
 	// Zero means unknown.
 	Containers int
+	// NodeSizes asks, when positive, for the identity's inputs per node size
+	// beside its inputs over all nodes, as a DaemonSet sized per node size
+	// needs them (docs/adr/0016). It is how many node sizes the cluster has:
+	// like Containers a size hint for batching, each size costing as much as
+	// the all-nodes inputs do.
+	NodeSizes int
 }
 
 // InputsResult is one identity's inputs, or the error that made them
 // unavailable. Inputs is non-nil exactly when Err is nil.
 type InputsResult struct {
 	Inputs *WorkloadInputs
+	// BySize holds, for a request asking for them (NodeSizes), the identity's
+	// inputs from its pods on the nodes of each size it has a sample for, by
+	// node size: every signal read as Inputs reads it over all nodes.
+	BySize map[string]*WorkloadInputs
 	Err    error
 }
 
@@ -103,6 +113,7 @@ type InputsFetcher interface {
 	// then.
 	FetchInputs(ctx context.Context, at time.Time, cfg sustainv1alpha1.ResourcesConfigs, reqs []InputsRequest) map[promclient.WorkloadIdentity]InputsResult
 	// FetchHistory fetches them at every instant of span, each as FetchInputs
-	// would as of it, with what a signal's history reads besides.
+	// would as of it, with what a signal's history reads besides. A history
+	// is over all nodes: it never reads a request's per-size inputs.
 	FetchHistory(ctx context.Context, span Span, cfg sustainv1alpha1.ResourcesConfigs, reqs []InputsRequest) map[promclient.WorkloadIdentity]HistoryResult
 }

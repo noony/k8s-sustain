@@ -5,15 +5,16 @@ metadata:
   namespace: {{ .Release.Namespace }}
   labels:
     {{- include "k8s-sustain.labels" . | nindent 4 }}
+    app.kubernetes.io/component: controller
 spec:
   replicas: {{ .Values.controller.replicaCount }}
   selector:
     matchLabels:
-      {{- include "k8s-sustain.selectorLabels" . | nindent 6 }}
+      {{- include "k8s-sustain.controllerSelectorLabels" . | nindent 6 }}
   template:
     metadata:
       labels:
-        {{- include "k8s-sustain.selectorLabels" . | nindent 8 }}
+        {{- include "k8s-sustain.controllerSelectorLabels" . | nindent 8 }}
     spec:
       {{- with .Values.imagePullSecrets }}
       imagePullSecrets:
@@ -55,6 +56,9 @@ spec:
                    instead falls through to the binary's own default, which
                    hack/docscheck pins to the values.yaml default of every
                    value rendered this way. */}}
+            {{- with .Values.controller.resizeDeferredTimeout }}
+            - --resize-deferred-timeout={{ . }}
+            {{- end }}
             {{- with .Values.controller.prometheusMaxInflight }}
             - --prometheus-max-inflight={{ . }}
             {{- end }}

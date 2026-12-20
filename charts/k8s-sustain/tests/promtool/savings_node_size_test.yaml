@@ -1,0 +1,58 @@
+# The savings rules subtract a member's recommended value from its template
+# request, one series against one. A DaemonSet's recommended gauges carry one
+# more series per node size it holds a variant for, under the same container:
+# the rules read the value over all nodes alone (an empty node_size, which
+# Prometheus stores as no label), so the DaemonSet counts once and the match
+# stays one-to-one.
+rule_files:
+  - rules-only.yaml
+
+evaluation_interval: 1m
+
+tests:
+  - interval: 1m
+    input_series:
+      - series: 'k8s_sustain_workload_template_cpu_cores{namespace="a",owner_kind="DaemonSet",owner_name="agent",container="main",container_kind="regular",policy="p"}'
+        values: '4x5'
+      - series: 'k8s_sustain_recommended_cpu_cores{namespace="a",owner_kind="DaemonSet",owner_name="agent",container="main",container_kind="regular",policy="p"}'
+        values: '2x5'
+      - series: 'k8s_sustain_recommended_cpu_cores{namespace="a",owner_kind="DaemonSet",owner_name="agent",container="main",container_kind="regular",policy="p",node_size="8c-32Gi"}'
+        values: '0.2x5'
+      - series: 'k8s_sustain_recommended_cpu_cores{namespace="a",owner_kind="DaemonSet",owner_name="agent",container="main",container_kind="regular",policy="p",node_size="64c-256Gi"}'
+        values: '2x5'
+      - series: 'k8s_sustain_workload_template_cpu_cores{namespace="a",owner_kind="Deployment",owner_name="web",container="main",container_kind="regular",policy="p"}'
+        values: '1x5'
+      - series: 'k8s_sustain_recommended_cpu_cores{namespace="a",owner_kind="Deployment",owner_name="web",container="main",container_kind="regular",policy="p"}'
+        values: '0.5x5'
+      - series: 'k8s_sustain_workload_template_memory_bytes{namespace="a",owner_kind="DaemonSet",owner_name="agent",container="main",container_kind="regular",policy="p"}'
+        values: '1000x5'
+      - series: 'k8s_sustain_recommended_memory_bytes{namespace="a",owner_kind="DaemonSet",owner_name="agent",container="main",container_kind="regular",policy="p"}'
+        values: '800x5'
+      - series: 'k8s_sustain_recommended_memory_bytes{namespace="a",owner_kind="DaemonSet",owner_name="agent",container="main",container_kind="regular",policy="p",node_size="8c-32Gi"}'
+        values: '100x5'
+    promql_expr_test:
+      - expr: k8s_sustain:cluster_cpu_savings_cores
+        eval_time: 2m
+        exp_samples:
+          - labels: 'k8s_sustain:cluster_cpu_savings_cores'
+            value: 2.5
+      - expr: k8s_sustain:policy_cpu_savings_cores
+        eval_time: 2m
+        exp_samples:
+          - labels: 'k8s_sustain:policy_cpu_savings_cores{policy="p",resource="cpu"}'
+            value: 2.5
+      - expr: k8s_sustain:cluster_cpu_savings_ratio
+        eval_time: 3m
+        exp_samples:
+          - labels: 'k8s_sustain:cluster_cpu_savings_ratio'
+            value: 0.5
+      - expr: k8s_sustain:cluster_memory_savings_bytes
+        eval_time: 2m
+        exp_samples:
+          - labels: 'k8s_sustain:cluster_memory_savings_bytes'
+            value: 200
+      - expr: k8s_sustain:policy_memory_savings_bytes
+        eval_time: 2m
+        exp_samples:
+          - labels: 'k8s_sustain:policy_memory_savings_bytes{policy="p",resource="memory"}'
+            value: 200

@@ -1,0 +1,169 @@
+# Unit test for k8s_sustain:workload_max_pod_cpu_by_node_size:cores and
+# k8s_sustain:workload_max_pod_memory_by_node_size:bytes, the usage signals'
+# input for a DaemonSet's variants.
+#
+# Each records, per node size, the busiest pod among a DaemonSet's pods on
+# nodes of that size, under the labels of the all-nodes rule plus `node_size`.
+# The all-nodes rules still record the busiest pod over every node, a workload
+# of another kind has no per-size series, and neither has a pod on a node
+# whose size is unknown.
+rule_files:
+  - rules-only.yaml
+
+evaluation_interval: 1m
+
+tests:
+  # 10s samples line up with the CPU rate's [1m:10s] subquery, so a counter
+  # rising at a constant rate reads back exactly that rate.
+  - interval: 10s
+    input_series:
+      # Two small nodes whose memory rounds to the same GiB, one large node,
+      # and a node kube-state-metrics reports no capacity for.
+      - series: 'kube_node_status_capacity{node="small-a",resource="cpu"}'
+        values: '8x60'
+      - series: 'kube_node_status_capacity{node="small-a",resource="memory"}'
+        values: '33339683635x60'
+      - series: 'kube_node_status_capacity{node="small-b",resource="cpu"}'
+        values: '8x60'
+      - series: 'kube_node_status_capacity{node="small-b",resource="memory"}'
+        values: '33715493478x60'
+      - series: 'kube_node_status_capacity{node="large",resource="cpu"}'
+        values: '64x60'
+      - series: 'kube_node_status_capacity{node="large",resource="memory"}'
+        values: '270582939648x60'
+
+      # DaemonSet agent: one pod per node. The large node's is the busiest by
+      # far; of the two small nodes', a is the busier on CPU and b on memory.
+      - series: 'kube_pod_owner{namespace="kube-system",pod="agent-a",owner_kind="DaemonSet",owner_name="agent",owner_is_controller="true"}'
+        values: '1x60'
+      - series: 'kube_pod_info{namespace="kube-system",pod="agent-a",node="small-a"}'
+        values: '1x60'
+      - series: 'container_cpu_usage_seconds_total{namespace="kube-system",pod="agent-a",container="agent",image="agent:v1",node="small-a"}'
+        values: '0+2x60'
+      - series: 'container_memory_working_set_bytes{namespace="kube-system",pod="agent-a",container="agent",image="agent:v1",node="small-a"}'
+        values: '104857600x60'
+      - series: 'kube_pod_owner{namespace="kube-system",pod="agent-b",owner_kind="DaemonSet",owner_name="agent",owner_is_controller="true"}'
+        values: '1x60'
+      - series: 'kube_pod_info{namespace="kube-system",pod="agent-b",node="small-b"}'
+        values: '1x60'
+      - series: 'container_cpu_usage_seconds_total{namespace="kube-system",pod="agent-b",container="agent",image="agent:v1",node="small-b"}'
+        values: '0+1x60'
+      - series: 'container_memory_working_set_bytes{namespace="kube-system",pod="agent-b",container="agent",image="agent:v1",node="small-b"}'
+        values: '125829120x60'
+      - series: 'kube_pod_owner{namespace="kube-system",pod="agent-l",owner_kind="DaemonSet",owner_name="agent",owner_is_controller="true"}'
+        values: '1x60'
+      - series: 'kube_pod_info{namespace="kube-system",pod="agent-l",node="large"}'
+        values: '1x60'
+      - series: 'container_cpu_usage_seconds_total{namespace="kube-system",pod="agent-l",container="agent",image="agent:v1",node="large"}'
+        values: '0+10x60'
+      - series: 'container_memory_working_set_bytes{namespace="kube-system",pod="agent-l",container="agent",image="agent:v1",node="large"}'
+        values: '838860800x60'
+      # Its pod on the node without a capacity is the busiest of all: it
+      # counts over all nodes and for no size.
+      - series: 'kube_pod_owner{namespace="kube-system",pod="agent-u",owner_kind="DaemonSet",owner_name="agent",owner_is_controller="true"}'
+        values: '1x60'
+      - series: 'kube_pod_info{namespace="kube-system",pod="agent-u",node="unsized"}'
+        values: '1x60'
+      - series: 'container_cpu_usage_seconds_total{namespace="kube-system",pod="agent-u",container="agent",image="agent:v1",node="unsized"}'
+        values: '0+20x60'
+      - series: 'container_memory_working_set_bytes{namespace="kube-system",pod="agent-u",container="agent",image="agent:v1",node="unsized"}'
+        values: '1073741824x60'
+
+      # Two DaemonSets grouped under one owner-name: one identity, sized per
+      # node size from the pods of both.
+      - series: 'kube_pod_owner{namespace="kube-system",pod="proxy-blue-a",owner_kind="DaemonSet",owner_name="proxy-blue",owner_is_controller="true"}'
+        values: '1x60'
+      - series: 'kube_pod_annotations{namespace="kube-system",pod="proxy-blue-a",annotation_k8s_sustain_io_owner_name="proxy"}'
+        values: '1x60'
+      - series: 'kube_pod_info{namespace="kube-system",pod="proxy-blue-a",node="small-a"}'
+        values: '1x60'
+      - series: 'container_cpu_usage_seconds_total{namespace="kube-system",pod="proxy-blue-a",container="proxy",image="proxy:v1",node="small-a"}'
+        values: '0+1x60'
+      - series: 'container_memory_working_set_bytes{namespace="kube-system",pod="proxy-blue-a",container="proxy",image="proxy:v1",node="small-a"}'
+        values: '10485760x60'
+      - series: 'kube_pod_owner{namespace="kube-system",pod="proxy-green-l",owner_kind="DaemonSet",owner_name="proxy-green",owner_is_controller="true"}'
+        values: '1x60'
+      - series: 'kube_pod_annotations{namespace="kube-system",pod="proxy-green-l",annotation_k8s_sustain_io_owner_name="proxy"}'
+        values: '1x60'
+      - series: 'kube_pod_info{namespace="kube-system",pod="proxy-green-l",node="large"}'
+        values: '1x60'
+      - series: 'container_cpu_usage_seconds_total{namespace="kube-system",pod="proxy-green-l",container="proxy",image="proxy:v1",node="large"}'
+        values: '0+3x60'
+      - series: 'container_memory_working_set_bytes{namespace="kube-system",pod="proxy-green-l",container="proxy",image="proxy:v1",node="large"}'
+        values: '31457280x60'
+
+      # A Deployment's pod on the large node.
+      - series: 'kube_pod_owner{namespace="shop",pod="web-7d4-a",owner_kind="ReplicaSet",owner_name="web-7d4",owner_is_controller="true"}'
+        values: '1x60'
+      - series: 'kube_replicaset_owner{namespace="shop",replicaset="web-7d4",owner_kind="Deployment",owner_name="web",owner_is_controller="true"}'
+        values: '1x60'
+      - series: 'kube_pod_info{namespace="shop",pod="web-7d4-a",node="large"}'
+        values: '1x60'
+      - series: 'container_cpu_usage_seconds_total{namespace="shop",pod="web-7d4-a",container="app",image="app:v1",node="large"}'
+        values: '0+5x60'
+      - series: 'container_memory_working_set_bytes{namespace="shop",pod="web-7d4-a",container="app",image="app:v1",node="large"}'
+        values: '209715200x60'
+
+    promql_expr_test:
+      - expr: k8s_sustain:workload_max_pod_cpu_by_node_size:cores
+        eval_time: 5m
+        exp_samples:
+          - labels: 'k8s_sustain:workload_max_pod_cpu_by_node_size:cores{container="agent",namespace="kube-system",owner_kind="DaemonSet",owner_name="agent",node_size="8c-31Gi"}'
+            value: 0.2
+          - labels: 'k8s_sustain:workload_max_pod_cpu_by_node_size:cores{container="agent",namespace="kube-system",owner_kind="DaemonSet",owner_name="agent",node_size="64c-252Gi"}'
+            value: 1
+          - labels: 'k8s_sustain:workload_max_pod_cpu_by_node_size:cores{container="proxy",namespace="kube-system",owner_kind="DaemonSet",owner_name="proxy",node_size="8c-31Gi"}'
+            value: 0.1
+          - labels: 'k8s_sustain:workload_max_pod_cpu_by_node_size:cores{container="proxy",namespace="kube-system",owner_kind="DaemonSet",owner_name="proxy",node_size="64c-252Gi"}'
+            value: 0.3
+      - expr: k8s_sustain:workload_max_pod_memory_by_node_size:bytes
+        eval_time: 5m
+        exp_samples:
+          - labels: 'k8s_sustain:workload_max_pod_memory_by_node_size:bytes{container="agent",namespace="kube-system",owner_kind="DaemonSet",owner_name="agent",node_size="8c-31Gi"}'
+            value: 125829120
+          - labels: 'k8s_sustain:workload_max_pod_memory_by_node_size:bytes{container="agent",namespace="kube-system",owner_kind="DaemonSet",owner_name="agent",node_size="64c-252Gi"}'
+            value: 838860800
+          - labels: 'k8s_sustain:workload_max_pod_memory_by_node_size:bytes{container="proxy",namespace="kube-system",owner_kind="DaemonSet",owner_name="proxy",node_size="8c-31Gi"}'
+            value: 10485760
+          - labels: 'k8s_sustain:workload_max_pod_memory_by_node_size:bytes{container="proxy",namespace="kube-system",owner_kind="DaemonSet",owner_name="proxy",node_size="64c-252Gi"}'
+            value: 31457280
+      # The all-nodes rules are what they were: the busiest pod on any node.
+      - expr: k8s_sustain:workload_max_pod_cpu:cores{owner_kind="DaemonSet"}
+        eval_time: 5m
+        exp_samples:
+          - labels: 'k8s_sustain:workload_max_pod_cpu:cores{container="agent",namespace="kube-system",owner_kind="DaemonSet",owner_name="agent"}'
+            value: 2
+          - labels: 'k8s_sustain:workload_max_pod_cpu:cores{container="proxy",namespace="kube-system",owner_kind="DaemonSet",owner_name="proxy"}'
+            value: 0.3
+      - expr: k8s_sustain:workload_max_pod_memory:bytes{owner_kind="DaemonSet"}
+        eval_time: 5m
+        exp_samples:
+          - labels: 'k8s_sustain:workload_max_pod_memory:bytes{container="agent",namespace="kube-system",owner_kind="DaemonSet",owner_name="agent"}'
+            value: 1073741824
+          - labels: 'k8s_sustain:workload_max_pod_memory:bytes{container="proxy",namespace="kube-system",owner_kind="DaemonSet",owner_name="proxy"}'
+            value: 31457280
+
+  # Without the two kube-state-metrics series the per-size rules record
+  # nothing, and the all-nodes rules are untouched: every DaemonSet keeps its
+  # one Recommendation.
+  - interval: 10s
+    input_series:
+      - series: 'kube_pod_owner{namespace="kube-system",pod="agent-a",owner_kind="DaemonSet",owner_name="agent",owner_is_controller="true"}'
+        values: '1x60'
+      - series: 'container_cpu_usage_seconds_total{namespace="kube-system",pod="agent-a",container="agent",image="agent:v1",node="small-a"}'
+        values: '0+2x60'
+      - series: 'container_memory_working_set_bytes{namespace="kube-system",pod="agent-a",container="agent",image="agent:v1",node="small-a"}'
+        values: '104857600x60'
+
+    promql_expr_test:
+      - expr: k8s_sustain:workload_max_pod_cpu_by_node_size:cores
+        eval_time: 5m
+        exp_samples: []
+      - expr: k8s_sustain:workload_max_pod_memory_by_node_size:bytes
+        eval_time: 5m
+        exp_samples: []
+      - expr: k8s_sustain:workload_max_pod_cpu:cores
+        eval_time: 5m
+        exp_samples:
+          - labels: 'k8s_sustain:workload_max_pod_cpu:cores{container="agent",namespace="kube-system",owner_kind="DaemonSet",owner_name="agent"}'
+            value: 0.2

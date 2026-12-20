@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"cmp"
 	"context"
 	"slices"
 
@@ -37,9 +38,10 @@ type identityReport struct {
 	// members is one result per live member, backed-off ones included.
 	members []applyResult
 	// held is the Recommendation a live identity holds for the Policy after
-	// the pass: the one it recorded, or else the one its
-	// WorkloadRecommendation kept from the Policy's last computation.
-	held map[string]workload.ContainerRecommendation
+	// the pass, a DaemonSet's trusted variants included: the one it recorded,
+	// or else the one its WorkloadRecommendation kept from the Policy's last
+	// computation.
+	held workload.Recommendation
 	computed
 }
 
@@ -63,6 +65,14 @@ func (w passIdentity) fetched() bool {
 }
 
 type claimed struct {
+	wlr *sustainv1alpha1.WorkloadRecommendation
+	err error
+}
+
+// recorded is an identity's WorkloadRecommendation as its decision was stored
+// in it, or why the decision could not be stored. Both are unset for an
+// identity the pass did not fetch, which records nothing.
+type recorded struct {
 	wlr *sustainv1alpha1.WorkloadRecommendation
 	err error
 }
@@ -101,13 +111,14 @@ func (r *PolicyReconciler) runPass(ctx context.Context, policy *sustainv1alpha1.
 		switch {
 		case rep.departed:
 			if !shutdown {
-				rep.failed = recs[i].err != nil || stored[i] != nil
+				rep.failed = recs[i].err != nil || stored[i].err != nil
 				emitDepartedRefresh(ctx, w.id, rep)
 			}
-		case recs[i].outcome == sustainv1alpha1.OutcomeComputed && stored[i] == nil:
-			rep.held = recs[i].recs
 		default:
-			rep.held = recommendedOf(wlrcache.Held(w.id.Recommendation, policy.Name), recommender.ContainersOf(policy.Spec.RightSizing, w.id))
+			// The object as the pass stored it, when it stored one: a
+			// record that computes nothing can still drop a variant.
+			rep.held = wlrcache.Held(cmp.Or(stored[i].wlr, w.id.Recommendation), policy.Name)
+			rep.held.AllNodes = recommendedOf(rep.held.AllNodes, recommender.ContainersOf(policy.Spec.RightSizing, w.id))
 		}
 		report[i] = rep
 	}
@@ -170,9 +181,10 @@ func (r *PolicyReconciler) claim(ctx context.Context, policyName string, work []
 // Recommendation, so the webhook reads "nothing to inject" instead of
 // "undecided"; a departed identity's record also marks it departed, so the
 // webhook keeps serving its retained Recommendation. It returns, per
-// identity, why its decision could not be stored.
-func (r *PolicyReconciler) record(ctx context.Context, work []passIdentity, claims []claimed, recs []recommendation) []error {
-	errs := make([]error, len(work))
+// identity, the object as stored, which is what the webhook serves from then
+// on, or why its decision could not be stored.
+func (r *PolicyReconciler) record(ctx context.Context, work []passIdentity, claims []claimed, recs []recommendation) []recorded {
+	out := make([]recorded, len(work))
 	now := r.Clock.Now()
 	var g errgroup.Group
 	g.SetLimit(r.WorkloadConcurrencyLimit)
@@ -180,17 +192,17 @@ func (r *PolicyReconciler) record(ctx context.Context, work []passIdentity, clai
 		switch {
 		case !w.fetched():
 		case claims[i].err != nil:
-			errs[i] = claims[i].err
+			out[i].err = claims[i].err
 		default:
 			d := recs[i].decision(w.id.Departed())
 			g.Go(func() error {
-				errs[i] = wlrcache.Record(ctx, r.Client, claims[i].wlr, d, now, r.lifetimes())
+				out[i].wlr, out[i].err = wlrcache.Record(ctx, r.Client, claims[i].wlr, d, now, r.lifetimes())
 				return nil
 			})
 		}
 	}
 	_ = g.Wait()
-	return errs
+	return out
 }
 
 // leftAlone turns the failures among results into members left alone, which
@@ -309,11 +321,15 @@ func (p passReport) publication(v ledger.Verdict) publication {
 	return pub
 }
 
-func memberSeriesOf(res applyResult, held map[string]workload.ContainerRecommendation) memberSeries {
+func memberSeriesOf(res applyResult, held workload.Recommendation) memberSeries {
 	t := res.member
 	m := memberSeries{kind: t.Kind, name: t.Name, suppressed: res.suppressed}
+	bySize := make(map[string]map[string]workload.ContainerRecommendation, len(held.Variants))
+	for size := range held.Variants {
+		bySize[size] = held.ForNodeSize(size)
+	}
 	for i, c := range slices.Concat(t.Containers, t.InitContainers) {
-		rec, ok := held[c.Name]
+		rec, ok := held.AllNodes[c.Name]
 		if !ok {
 			continue
 		}
@@ -321,7 +337,14 @@ func memberSeriesOf(res applyResult, held map[string]workload.ContainerRecommend
 		if i >= len(t.Containers) {
 			kind = containerKindInit
 		}
-		m.containers = append(m.containers, containerSeries{name: c.Name, kind: kind, rec: rec, template: c.Resources.Requests})
+		s := containerSeries{name: c.Name, kind: kind, rec: rec, template: c.Resources.Requests}
+		for size, recs := range bySize {
+			if s.bySize == nil {
+				s.bySize = make(map[string]workload.ContainerRecommendation, len(bySize))
+			}
+			s.bySize[size] = recs[c.Name]
+		}
+		m.containers = append(m.containers, s)
 	}
 	return m
 }

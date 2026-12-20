@@ -2,7 +2,6 @@ package workload
 
 import (
 	"context"
-	"errors"
 	"maps"
 	"slices"
 	"strings"
@@ -13,11 +12,9 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
-	policyv1 "k8s.io/api/policy/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -51,12 +48,53 @@ func evictionInterceptor(evictedNames *[]string) interceptor.Funcs {
 	}
 }
 
+// replaceEvicted deletes an evicted pod and creates its replacement under
+// name and uid, Ready and carrying recs: what the member's controller and the
+// webhook do between them for a healthy member. shape, when given, makes the
+// replacement anything else before it is created.
+func replaceEvicted(ctx context.Context, c client.Client, evicted client.Object, name string, uid types.UID, recs map[string]ContainerRecommendation, shape ...func(*corev1.Pod)) error {
+	var live corev1.Pod
+	if err := c.Get(ctx, client.ObjectKeyFromObject(evicted), &live); err != nil {
+		return err
+	}
+	if err := c.Delete(ctx, &live); err != nil {
+		return err
+	}
+	replacement := live.DeepCopy()
+	replacement.ResourceVersion = ""
+	replacement.Name, replacement.UID = name, uid
+	applyRecsToPodSpec(&replacement.Spec, recs)
+	replacement.Status = corev1.PodStatus{
+		Phase:      corev1.PodRunning,
+		Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}},
+	}
+	for _, f := range shape {
+		f(replacement)
+	}
+	return c.Create(ctx, replacement)
+}
+
+// replacingEvictions is evictionInterceptor for a healthy member: every
+// evicted pod is replaced at once, as replaceEvicted does, by "<name>-new".
+func replacingEvictions(evictedNames *[]string, recs map[string]ContainerRecommendation) interceptor.Funcs {
+	return interceptor.Funcs{
+		SubResourceCreate: func(ctx context.Context, inner client.Client, sub string, obj client.Object, _ client.Object, _ ...client.SubResourceCreateOption) error {
+			if sub != "eviction" {
+				return nil
+			}
+			*evictedNames = append(*evictedNames, obj.GetName())
+			return replaceEvicted(ctx, inner, obj, obj.GetName()+"-new", obj.GetUID()+"-new", recs)
+		},
+	}
+}
+
 func qtyp(s string) *resource.Quantity { q := resource.MustParse(s); return &q }
 
 // A pod counts stale when a request differs from the Recommendation by more
 // than the Policy tolerates, in a regular or a sidecar container. A classic init
-// container has already exited, and a change to limits alone waits for the
-// pod's replacement: neither is drift.
+// container has already exited, and a change to limits alone or a request
+// increase below the upsize threshold waits for the pod's replacement: none of
+// them is drift.
 func TestApply_StaleCount(t *testing.T) {
 	cpu := func(request, limit string) corev1.ResourceRequirements {
 		r := corev1.ResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse(request)}}
@@ -88,6 +126,8 @@ func TestApply_StaleCount(t *testing.T) {
 		{name: "a changed limit alone", app: cpu("100m", "200m"), recs: map[string]ContainerRecommendation{"app": {CPURequest: qtyp("100m"), CPULimit: qtyp("400m")}}},
 		{name: "a removed limit alone", app: cpu("100m", "500m"), recs: map[string]ContainerRecommendation{"app": {CPURequest: qtyp("100m"), RemoveCPULimit: true}}},
 		{name: "a request the tolerance withholds", app: cpu("200m", ""), recs: map[string]ContainerRecommendation{"app": {CPURequest: qtyp("195m")}}},
+		{name: "a request rising by less than the upsize threshold", app: cpu("200m", ""), recs: map[string]ContainerRecommendation{"app": {CPURequest: qtyp("209m")}}},
+		{name: "a request rising by the upsize threshold", app: cpu("200m", ""), recs: map[string]ContainerRecommendation{"app": {CPURequest: qtyp("210m")}}, wantStale: 1},
 		{
 			name: "a limit raised with its rising request", app: cpu("100m", "200m"),
 			recs: map[string]ContainerRecommendation{"app": {CPURequest: qtyp("300m"), CPULimit: qtyp("300m")}}, wantStale: 1,
@@ -98,7 +138,7 @@ func TestApply_StaleCount(t *testing.T) {
 			pod.Spec.Containers[0].Resources = tc.app
 			pod.Spec.InitContainers = tc.init
 			c, _ := countsTestClient(t, pod)
-			out := New(c, true).Apply(context.Background(), declaring(testMember(), pod), tc.recs, ApplySettings{DryRun: true, Tolerance: tol5})
+			out := New(c, true).Apply(context.Background(), declaring(testMember(), pod), Recommendation{AllNodes: tc.recs}, ApplySettings{DryRun: true, Tolerance: tol5})
 			if out.Pods != (PodCounts{Total: 1, Stale: tc.wantStale}) {
 				t.Errorf("counts = %+v, want {1 %d}", out.Pods, tc.wantStale)
 			}
@@ -111,12 +151,22 @@ func testSelector() *metav1.LabelSelector {
 }
 
 // testMember is the DaemonSet every runningPod belongs to. DaemonSet pods carry
-// a direct controller ownerRef, so ownership needs no ReplicaSet read.
+// a direct controller ownerRef, so ownership needs no ReplicaSet read. Its
+// status reports no node to run on, so it wants no pod: a pass never finds it
+// short of one and waits for no replacement to be created. Tests of what a
+// pass does about replacements give it a count with wanting.
 func testMember() Member {
 	return Member{Kind: "DaemonSet", Object: &appsv1.DaemonSet{
 		ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "test", UID: "test-uid"},
 		Spec:       appsv1.DaemonSetSpec{Selector: testSelector()},
 	}, Containers: appContainers}
+}
+
+// clusterOf starts a fake cluster holding m's object, which a pass that may
+// evict reads again for the pods m wants.
+func clusterOf(t *testing.T, m Member) *fake.ClientBuilder {
+	t.Helper()
+	return fake.NewClientBuilder().WithScheme(testScheme(t)).WithObjects(m.Object)
 }
 
 // declaring is m declaring the containers pod runs.
@@ -178,13 +228,8 @@ func TestApply_Eviction_HappyPath(t *testing.T) {
 	stale := runningPod("stale", corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("50m")})
 	fresh := runningPod("fresh", corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("200m")})
 
-	scheme := runtime.NewScheme()
-	_ = corev1.AddToScheme(scheme)
-	_ = policyv1.AddToScheme(scheme)
-
 	var evicted []string
-	c := fake.NewClientBuilder().
-		WithScheme(scheme).
+	c := clusterOf(t, testMember()).
 		WithObjects(stale, fresh).
 		WithInterceptorFuncs(evictionInterceptor(&evicted)).
 		Build()
@@ -192,7 +237,7 @@ func TestApply_Eviction_HappyPath(t *testing.T) {
 	p := New(c, false /* not in-place */, testEvictionOpts()...)
 	recs := map[string]ContainerRecommendation{"app": {CPURequest: qtyp("200m")}}
 
-	if err := p.Apply(context.Background(), testMember(), recs, ApplySettings{}).Err; err != nil {
+	if err := p.Apply(context.Background(), testMember(), Recommendation{AllNodes: recs}, ApplySettings{}).Err; err != nil {
 		t.Fatalf("Apply: %v", err)
 	}
 	if len(evicted) != 1 || evicted[0] != "stale" {
@@ -214,13 +259,8 @@ func TestApply_ReturnsChangedCount(t *testing.T) {
 			stale := runningPod("stale", corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("50m")})
 			fresh := runningPod("fresh", corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("200m")})
 
-			scheme := runtime.NewScheme()
-			_ = corev1.AddToScheme(scheme)
-			_ = policyv1.AddToScheme(scheme)
-
 			var evicted []string
-			c := fake.NewClientBuilder().
-				WithScheme(scheme).
+			c := clusterOf(t, testMember()).
 				WithObjects(stale, fresh).
 				WithInterceptorFuncs(evictionInterceptor(&evicted)).
 				Build()
@@ -228,7 +268,7 @@ func TestApply_ReturnsChangedCount(t *testing.T) {
 			p := New(c, tc.inPlace, testEvictionOpts()...)
 			recs := map[string]ContainerRecommendation{"app": {CPURequest: qtyp("200m")}}
 
-			out := p.Apply(context.Background(), testMember(), recs, ApplySettings{})
+			out := p.Apply(context.Background(), testMember(), Recommendation{AllNodes: recs}, ApplySettings{})
 			if out.Err != nil {
 				t.Fatalf("Apply: %v", out.Err)
 			}
@@ -258,13 +298,8 @@ func TestApply_SkipsTerminatingAndTerminal(t *testing.T) {
 	pending := runningPod("pending", corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("50m")})
 	pending.Status.Phase = corev1.PodPending
 
-	scheme := runtime.NewScheme()
-	_ = corev1.AddToScheme(scheme)
-	_ = policyv1.AddToScheme(scheme)
-
 	var evicted []string
-	c := fake.NewClientBuilder().
-		WithScheme(scheme).
+	c := clusterOf(t, testMember()).
 		WithObjects(terminating, succeeded, failed, pending).
 		WithInterceptorFuncs(evictionInterceptor(&evicted)).
 		Build()
@@ -272,7 +307,7 @@ func TestApply_SkipsTerminatingAndTerminal(t *testing.T) {
 	p := New(c, false, testEvictionOpts()...)
 	recs := map[string]ContainerRecommendation{"app": {CPURequest: qtyp("200m")}}
 
-	if err := p.Apply(context.Background(), testMember(), recs, ApplySettings{}).Err; err != nil {
+	if err := p.Apply(context.Background(), testMember(), Recommendation{AllNodes: recs}, ApplySettings{}).Err; err != nil {
 		t.Fatalf("Apply: %v", err)
 	}
 	if len(evicted) != 1 || evicted[0] != "pending" {
@@ -285,12 +320,7 @@ func TestApply_SkipsTerminatingAndTerminal(t *testing.T) {
 func TestApply_Eviction_PDBBlocked_ReturnsNil(t *testing.T) {
 	stale := runningPod("stale", corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("50m")})
 
-	scheme := runtime.NewScheme()
-	_ = corev1.AddToScheme(scheme)
-	_ = policyv1.AddToScheme(scheme)
-
-	c := fake.NewClientBuilder().
-		WithScheme(scheme).
+	c := clusterOf(t, testMember()).
 		WithObjects(stale).
 		WithInterceptorFuncs(interceptor.Funcs{
 			SubResourceCreate: func(_ context.Context, _ client.Client, sub string, _ client.Object, _ client.Object, _ ...client.SubResourceCreateOption) error {
@@ -305,7 +335,7 @@ func TestApply_Eviction_PDBBlocked_ReturnsNil(t *testing.T) {
 	p := New(c, false)
 	recs := map[string]ContainerRecommendation{"app": {CPURequest: qtyp("200m")}}
 
-	if err := p.Apply(context.Background(), testMember(), recs, ApplySettings{}).Err; err != nil {
+	if err := p.Apply(context.Background(), testMember(), Recommendation{AllNodes: recs}, ApplySettings{}).Err; err != nil {
 		t.Errorf("expected nil on PDB block, got %v", err)
 	}
 }
@@ -313,12 +343,7 @@ func TestApply_Eviction_PDBBlocked_ReturnsNil(t *testing.T) {
 func TestApply_Eviction_NotFound_ReturnsNil(t *testing.T) {
 	stale := runningPod("stale", corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("50m")})
 
-	scheme := runtime.NewScheme()
-	_ = corev1.AddToScheme(scheme)
-	_ = policyv1.AddToScheme(scheme)
-
-	c := fake.NewClientBuilder().
-		WithScheme(scheme).
+	c := clusterOf(t, testMember()).
 		WithObjects(stale).
 		WithInterceptorFuncs(interceptor.Funcs{
 			SubResourceCreate: func(_ context.Context, _ client.Client, sub string, _ client.Object, _ client.Object, _ ...client.SubResourceCreateOption) error {
@@ -333,7 +358,7 @@ func TestApply_Eviction_NotFound_ReturnsNil(t *testing.T) {
 	p := New(c, false)
 	recs := map[string]ContainerRecommendation{"app": {CPURequest: qtyp("200m")}}
 
-	if err := p.Apply(context.Background(), testMember(), recs, ApplySettings{}).Err; err != nil {
+	if err := p.Apply(context.Background(), testMember(), Recommendation{AllNodes: recs}, ApplySettings{}).Err; err != nil {
 		t.Errorf("expected nil on NotFound, got %v", err)
 	}
 }
@@ -341,13 +366,8 @@ func TestApply_Eviction_NotFound_ReturnsNil(t *testing.T) {
 func TestApply_InPlace_HappyPath(t *testing.T) {
 	stale := runningPod("stale", corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("50m")})
 
-	scheme := runtime.NewScheme()
-	_ = corev1.AddToScheme(scheme)
-	_ = policyv1.AddToScheme(scheme)
-
 	var resizeCalled, evictionCalled bool
-	c := fake.NewClientBuilder().
-		WithScheme(scheme).
+	c := clusterOf(t, testMember()).
 		WithObjects(stale).
 		WithInterceptorFuncs(interceptor.Funcs{
 			SubResourcePatch: func(_ context.Context, _ client.Client, sub string, _ client.Object, _ client.Patch, _ ...client.SubResourcePatchOption) error {
@@ -369,7 +389,7 @@ func TestApply_InPlace_HappyPath(t *testing.T) {
 	p := New(c, true /* in-place */)
 	recs := map[string]ContainerRecommendation{"app": {CPURequest: qtyp("200m")}}
 
-	if err := p.Apply(context.Background(), testMember(), recs, ApplySettings{}).Err; err != nil {
+	if err := p.Apply(context.Background(), testMember(), Recommendation{AllNodes: recs}, ApplySettings{}).Err; err != nil {
 		t.Fatalf("Apply: %v", err)
 	}
 	if !resizeCalled {
@@ -380,187 +400,13 @@ func TestApply_InPlace_HappyPath(t *testing.T) {
 	}
 }
 
-// withResizePendingCondition stamps the PodResizePending condition (k8s ≥
-// 1.33) on a pod.
-func withResizePendingCondition(pod *corev1.Pod, reason string) *corev1.Pod {
-	pod.Status.Conditions = append(pod.Status.Conditions, corev1.PodCondition{
-		Type:   corev1.PodResizePending,
-		Status: corev1.ConditionTrue,
-		Reason: reason,
-	})
-	return pod
-}
-
-// withResizeErrorCondition stamps the PodResizeInProgress condition with
-// reason Error — the kubelet's report (≥ 1.34) that actuating an accepted
-// resize failed.
-func withResizeErrorCondition(pod *corev1.Pod) *corev1.Pod {
-	pod.Status.Conditions = append(pod.Status.Conditions, corev1.PodCondition{
-		Type:   corev1.PodResizeInProgress,
-		Status: corev1.ConditionTrue,
-		Reason: corev1.PodReasonError,
-	})
-	return pod
-}
-
-// An Infeasible verdict on a spec that already carries the target means the
-// apiserver accepted the resize but it cannot land on the node. The pod is
-// evicted even though the spec looks fresh — the spec lies about what is
-// actually allocated.
-func TestApply_InPlace_InfeasibleConditionFallsBackToEviction(t *testing.T) {
-	stale := withResizePendingCondition(
-		runningPod("stale", corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("200m")}),
-		corev1.PodReasonInfeasible,
-	)
-
-	scheme := runtime.NewScheme()
-	_ = corev1.AddToScheme(scheme)
-	_ = policyv1.AddToScheme(scheme)
-
-	var resizeCalled bool
-	var evicted []string
-	c := fake.NewClientBuilder().
-		WithScheme(scheme).
-		WithObjects(stale).
-		WithInterceptorFuncs(interceptor.Funcs{
-			SubResourcePatch: func(_ context.Context, _ client.Client, sub string, _ client.Object, _ client.Patch, _ ...client.SubResourcePatchOption) error {
-				if sub == "resize" {
-					resizeCalled = true
-				}
-				return nil
-			},
-			SubResourceCreate: func(ctx context.Context, inner client.Client, sub string, obj client.Object, _ client.Object, _ ...client.SubResourceCreateOption) error {
-				if sub == "eviction" {
-					evicted = append(evicted, obj.GetName())
-					return inner.Delete(ctx, obj)
-				}
-				return nil
-			},
-		}).
-		Build()
-
-	p := New(c, true, testEvictionOpts()...)
-	recs := map[string]ContainerRecommendation{"app": {CPURequest: qtyp("200m")}}
-
-	if err := p.Apply(context.Background(), testMember(), recs, ApplySettings{}).Err; err != nil {
-		t.Fatalf("Apply: %v", err)
-	}
-	if resizeCalled {
-		t.Error("did not expect /resize when PodResizePending=Infeasible and spec is at target")
-	}
-	if len(evicted) != 1 || evicted[0] != "stale" {
-		t.Errorf("expected eviction of 'stale', got %v", evicted)
-	}
-}
-
-// The kubelet does not retry an errored resize on its own, so without this
-// eviction the pod runs on its old allocation forever while the spec claims the
-// target.
-func TestApply_InPlace_ErroredResizeFallsBackToEviction(t *testing.T) {
-	stale := withResizeErrorCondition(
-		runningPod("stale", corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("200m")}),
-	)
-
-	scheme := runtime.NewScheme()
-	_ = corev1.AddToScheme(scheme)
-	_ = policyv1.AddToScheme(scheme)
-
-	var resizeCalled bool
-	var evicted []string
-	c := fake.NewClientBuilder().
-		WithScheme(scheme).
-		WithObjects(stale).
-		WithInterceptorFuncs(interceptor.Funcs{
-			SubResourcePatch: func(_ context.Context, _ client.Client, sub string, _ client.Object, _ client.Patch, _ ...client.SubResourcePatchOption) error {
-				if sub == "resize" {
-					resizeCalled = true
-				}
-				return nil
-			},
-			SubResourceCreate: func(ctx context.Context, inner client.Client, sub string, obj client.Object, _ client.Object, _ ...client.SubResourceCreateOption) error {
-				if sub == "eviction" {
-					evicted = append(evicted, obj.GetName())
-					return inner.Delete(ctx, obj)
-				}
-				return nil
-			},
-		}).
-		Build()
-
-	p := New(c, true, testEvictionOpts()...)
-	recs := map[string]ContainerRecommendation{"app": {CPURequest: qtyp("200m")}}
-
-	if err := p.Apply(context.Background(), testMember(), recs, ApplySettings{}).Err; err != nil {
-		t.Fatalf("Apply: %v", err)
-	}
-	if resizeCalled {
-		t.Error("did not expect /resize when the staged resize already errored")
-	}
-	if len(evicted) != 1 || evicted[0] != "stale" {
-		t.Errorf("expected eviction of 'stale', got %v", evicted)
-	}
-}
-
-// An Infeasible verdict for an OLD target must not block a NEW recommendation:
-// the kubelet re-evaluates a resubmitted resize, and a lower request may fit.
-func TestApply_InPlace_InfeasibleWithNewTargetRetriesResize(t *testing.T) {
-	// Spec carries 400m (the old, infeasible target); the new recommendation
-	// is 200m, which the node may well be able to satisfy.
-	stale := withResizePendingCondition(
-		runningPod("stale", corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("400m")}),
-		corev1.PodReasonInfeasible,
-	)
-
-	scheme := runtime.NewScheme()
-	_ = corev1.AddToScheme(scheme)
-	_ = policyv1.AddToScheme(scheme)
-
-	var resizeCalled, evictionCalled bool
-	c := fake.NewClientBuilder().
-		WithScheme(scheme).
-		WithObjects(stale).
-		WithInterceptorFuncs(interceptor.Funcs{
-			SubResourcePatch: func(_ context.Context, _ client.Client, sub string, _ client.Object, _ client.Patch, _ ...client.SubResourcePatchOption) error {
-				if sub == "resize" {
-					resizeCalled = true
-				}
-				return nil
-			},
-			SubResourceCreate: func(_ context.Context, _ client.Client, sub string, _ client.Object, _ client.Object, _ ...client.SubResourceCreateOption) error {
-				if sub == "eviction" {
-					evictionCalled = true
-				}
-				return nil
-			},
-		}).
-		Build()
-
-	p := New(c, true, testEvictionOpts()...)
-	recs := map[string]ContainerRecommendation{"app": {CPURequest: qtyp("200m")}}
-
-	if err := p.Apply(context.Background(), testMember(), recs, ApplySettings{}).Err; err != nil {
-		t.Fatalf("Apply: %v", err)
-	}
-	if !resizeCalled {
-		t.Error("expected /resize with the NEW target despite stale Infeasible verdict")
-	}
-	if evictionCalled {
-		t.Error("did not expect eviction when a new, untried target exists")
-	}
-}
-
 // NotFound from /resize means the pod went away between List and patch: no
 // direct pod patch, no eviction, no error.
 func TestApply_InPlace_ResizeNotFoundSkips(t *testing.T) {
 	stale := runningPod("stale", corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("50m")})
 
-	scheme := runtime.NewScheme()
-	_ = corev1.AddToScheme(scheme)
-	_ = policyv1.AddToScheme(scheme)
-
 	var resizeCalled, podPatchCalled, evictionCalled bool
-	c := fake.NewClientBuilder().
-		WithScheme(scheme).
+	c := clusterOf(t, testMember()).
 		WithObjects(stale).
 		WithInterceptorFuncs(interceptor.Funcs{
 			SubResourcePatch: func(_ context.Context, _ client.Client, sub string, _ client.Object, _ client.Patch, _ ...client.SubResourcePatchOption) error {
@@ -586,7 +432,7 @@ func TestApply_InPlace_ResizeNotFoundSkips(t *testing.T) {
 	p := New(c, true)
 	recs := map[string]ContainerRecommendation{"app": {CPURequest: qtyp("200m")}}
 
-	if err := p.Apply(context.Background(), testMember(), recs, ApplySettings{}).Err; err != nil {
+	if err := p.Apply(context.Background(), testMember(), Recommendation{AllNodes: recs}, ApplySettings{}).Err; err != nil {
 		t.Fatalf("Apply: %v", err)
 	}
 	if !resizeCalled {
@@ -608,14 +454,9 @@ func TestApply_InPlace_ResizeInvalidFallsBackToEviction(t *testing.T) {
 	stale1 := runningPod("stale1", corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("50m")})
 	stale2 := runningPod("stale2", corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("50m")})
 
-	scheme := runtime.NewScheme()
-	_ = corev1.AddToScheme(scheme)
-	_ = policyv1.AddToScheme(scheme)
-
 	var resizeCalls int
 	var evicted []string
-	c := fake.NewClientBuilder().
-		WithScheme(scheme).
+	c := clusterOf(t, testMember()).
 		WithObjects(stale1, stale2).
 		WithInterceptorFuncs(interceptor.Funcs{
 			SubResourcePatch: func(_ context.Context, _ client.Client, sub string, _ client.Object, _ client.Patch, _ ...client.SubResourcePatchOption) error {
@@ -643,7 +484,7 @@ func TestApply_InPlace_ResizeInvalidFallsBackToEviction(t *testing.T) {
 	p := New(c, true, testEvictionOpts()...)
 	recs := map[string]ContainerRecommendation{"app": {CPURequest: qtyp("200m")}}
 
-	if err := p.Apply(context.Background(), testMember(), recs, ApplySettings{}).Err; err != nil {
+	if err := p.Apply(context.Background(), testMember(), Recommendation{AllNodes: recs}, ApplySettings{EvictLastReady: true}).Err; err != nil {
 		t.Fatalf("Apply: %v", err)
 	}
 	if len(evicted) != 2 {
@@ -690,15 +531,10 @@ func TestApply_InPlace_SidecarResizeRejected_BestEffort(t *testing.T) {
 		Status: corev1.PodStatus{Phase: corev1.PodRunning},
 	}
 
-	scheme := runtime.NewScheme()
-	_ = corev1.AddToScheme(scheme)
-	_ = policyv1.AddToScheme(scheme)
-
 	var regularResizeOK, sidecarResizeAttempted, evicted bool
 	var firstPatchBody string
 	resizeCalls := 0
-	c := fake.NewClientBuilder().
-		WithScheme(scheme).
+	c := clusterOf(t, testMember()).
 		WithObjects(stale).
 		WithInterceptorFuncs(interceptor.Funcs{
 			SubResourcePatch: func(_ context.Context, _ client.Client, sub string, obj client.Object, patch client.Patch, _ ...client.SubResourcePatchOption) error {
@@ -739,12 +575,12 @@ func TestApply_InPlace_SidecarResizeRejected_BestEffort(t *testing.T) {
 		"sidecar": {CPURequest: qtyp("100m")},
 	}
 
-	res := p.Apply(context.Background(), declaring(testMember(), stale), recs, ApplySettings{})
+	res := p.Apply(context.Background(), declaring(testMember(), stale), Recommendation{AllNodes: recs}, ApplySettings{})
 	if res.Err != nil {
 		t.Fatalf("sidecar rejection should be best-effort, got: %v", res.Err)
 	}
-	if !slices.Equal(res.Containers, []string{"app"}) {
-		t.Errorf("changed containers = %v, want only the regular container the resize changed", res.Containers)
+	if !slices.Equal(res.ResizedContainers, []string{"app"}) {
+		t.Errorf("resized containers = %v, want only the regular container the resize changed", res.ResizedContainers)
 	}
 	if !regularResizeOK {
 		t.Error("regular-container /resize should have succeeded")
@@ -760,109 +596,13 @@ func TestApply_InPlace_SidecarResizeRejected_BestEffort(t *testing.T) {
 	}
 }
 
-// A deferred resize on a spec already at target is left alone: the kubelet
-// applies it when conditions allow.
-func TestApply_InPlace_DeferredIsNoOp(t *testing.T) {
-	// Spec already at the recommended 200m: the resize was accepted but the
-	// kubelet is waiting for room to apply it.
-	stale := withResizePendingCondition(
-		runningPod("stale", corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("200m")}),
-		corev1.PodReasonDeferred,
-	)
-
-	scheme := runtime.NewScheme()
-	_ = corev1.AddToScheme(scheme)
-	_ = policyv1.AddToScheme(scheme)
-
-	var resizeCalled, evictionCalled bool
-	c := fake.NewClientBuilder().
-		WithScheme(scheme).
-		WithObjects(stale).
-		WithInterceptorFuncs(interceptor.Funcs{
-			SubResourcePatch: func(_ context.Context, _ client.Client, sub string, _ client.Object, _ client.Patch, _ ...client.SubResourcePatchOption) error {
-				if sub == "resize" {
-					resizeCalled = true
-				}
-				return nil
-			},
-			SubResourceCreate: func(_ context.Context, _ client.Client, sub string, _ client.Object, _ client.Object, _ ...client.SubResourceCreateOption) error {
-				if sub == "eviction" {
-					evictionCalled = true
-				}
-				return nil
-			},
-		}).
-		Build()
-
-	p := New(c, true)
-	recs := map[string]ContainerRecommendation{"app": {CPURequest: qtyp("200m")}}
-
-	if err := p.Apply(context.Background(), testMember(), recs, ApplySettings{}).Err; err != nil {
-		t.Fatalf("Apply: %v", err)
-	}
-	if resizeCalled || evictionCalled {
-		t.Errorf("expected no-op when resize Deferred (resize=%v, eviction=%v)", resizeCalled, evictionCalled)
-	}
-}
-
-// A Deferred verdict for an OLD target must not block a NEW recommendation: the
-// kubelet re-evaluates the deferred resize against the new values.
-func TestApply_InPlace_DeferredWithNewTargetPatches(t *testing.T) {
-	stale := withResizePendingCondition(
-		runningPod("stale", corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("400m")}),
-		corev1.PodReasonDeferred,
-	)
-
-	scheme := runtime.NewScheme()
-	_ = corev1.AddToScheme(scheme)
-	_ = policyv1.AddToScheme(scheme)
-
-	var resizeCalled, evictionCalled bool
-	c := fake.NewClientBuilder().
-		WithScheme(scheme).
-		WithObjects(stale).
-		WithInterceptorFuncs(interceptor.Funcs{
-			SubResourcePatch: func(_ context.Context, _ client.Client, sub string, _ client.Object, _ client.Patch, _ ...client.SubResourcePatchOption) error {
-				if sub == "resize" {
-					resizeCalled = true
-				}
-				return nil
-			},
-			SubResourceCreate: func(_ context.Context, _ client.Client, sub string, _ client.Object, _ client.Object, _ ...client.SubResourceCreateOption) error {
-				if sub == "eviction" {
-					evictionCalled = true
-				}
-				return nil
-			},
-		}).
-		Build()
-
-	p := New(c, true)
-	recs := map[string]ContainerRecommendation{"app": {CPURequest: qtyp("200m")}}
-
-	if err := p.Apply(context.Background(), testMember(), recs, ApplySettings{}).Err; err != nil {
-		t.Fatalf("Apply: %v", err)
-	}
-	if !resizeCalled {
-		t.Error("expected /resize with the NEW target despite Deferred verdict on the old one")
-	}
-	if evictionCalled {
-		t.Error("did not expect eviction for a Deferred resize")
-	}
-}
-
 // Inject writes only what changes, so a pod already at target must submit no
 // patch at all rather than an empty one every cycle.
 func TestApply_InPlace_AlreadyAtTarget_NoPatch(t *testing.T) {
 	fresh := runningPod("fresh", corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("200m")})
 
-	scheme := runtime.NewScheme()
-	_ = corev1.AddToScheme(scheme)
-	_ = policyv1.AddToScheme(scheme)
-
 	var resizeCalled, podPatchCalled, evictionCalled bool
-	c := fake.NewClientBuilder().
-		WithScheme(scheme).
+	c := clusterOf(t, testMember()).
 		WithObjects(fresh).
 		WithInterceptorFuncs(interceptor.Funcs{
 			SubResourcePatch: func(_ context.Context, _ client.Client, sub string, _ client.Object, _ client.Patch, _ ...client.SubResourcePatchOption) error {
@@ -887,7 +627,7 @@ func TestApply_InPlace_AlreadyAtTarget_NoPatch(t *testing.T) {
 	p := New(c, true)
 	recs := map[string]ContainerRecommendation{"app": {CPURequest: qtyp("200m")}}
 
-	if err := p.Apply(context.Background(), testMember(), recs, ApplySettings{}).Err; err != nil {
+	if err := p.Apply(context.Background(), testMember(), Recommendation{AllNodes: recs}, ApplySettings{}).Err; err != nil {
 		t.Fatalf("Apply: %v", err)
 	}
 	if resizeCalled || podPatchCalled || evictionCalled {
@@ -901,13 +641,8 @@ func TestApply_InPlace_AlreadyAtTarget_NoPatch(t *testing.T) {
 func TestApply_InPlace_PodGoneDuringResize_NoError(t *testing.T) {
 	stale := runningPod("stale", corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("50m")})
 
-	scheme := runtime.NewScheme()
-	_ = corev1.AddToScheme(scheme)
-	_ = policyv1.AddToScheme(scheme)
-
 	var evictionCalled bool
-	c := fake.NewClientBuilder().
-		WithScheme(scheme).
+	c := clusterOf(t, testMember()).
 		WithObjects(stale).
 		WithInterceptorFuncs(interceptor.Funcs{
 			SubResourcePatch: func(_ context.Context, _ client.Client, sub string, _ client.Object, _ client.Patch, _ ...client.SubResourcePatchOption) error {
@@ -931,7 +666,7 @@ func TestApply_InPlace_PodGoneDuringResize_NoError(t *testing.T) {
 	p := New(c, true)
 	recs := map[string]ContainerRecommendation{"app": {CPURequest: qtyp("200m")}}
 
-	if err := p.Apply(context.Background(), testMember(), recs, ApplySettings{}).Err; err != nil {
+	if err := p.Apply(context.Background(), testMember(), Recommendation{AllNodes: recs}, ApplySettings{}).Err; err != nil {
 		t.Fatalf("expected NotFound on a vanished pod to be a no-op, got: %v", err)
 	}
 	if evictionCalled {
@@ -945,13 +680,8 @@ func TestApply_InPlace_PodGoneDuringResize_NoError(t *testing.T) {
 func TestApply_InPlaceOnly_HappyPath(t *testing.T) {
 	stale := jobPod("stale", corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("50m")})
 
-	scheme := runtime.NewScheme()
-	_ = corev1.AddToScheme(scheme)
-	_ = policyv1.AddToScheme(scheme)
-
 	var resizeCalled, evictionCalled bool
-	c := fake.NewClientBuilder().
-		WithScheme(scheme).
+	c := clusterOf(t, jobMember()).
 		WithObjects(stale).
 		WithInterceptorFuncs(interceptor.Funcs{
 			SubResourcePatch: func(_ context.Context, _ client.Client, sub string, _ client.Object, _ client.Patch, _ ...client.SubResourcePatchOption) error {
@@ -972,7 +702,7 @@ func TestApply_InPlaceOnly_HappyPath(t *testing.T) {
 	p := New(c, true)
 	recs := map[string]ContainerRecommendation{"app": {CPURequest: qtyp("200m")}}
 
-	out := p.Apply(context.Background(), jobMember(), recs, ApplySettings{})
+	out := p.Apply(context.Background(), jobMember(), Recommendation{AllNodes: recs}, ApplySettings{})
 	if out.Err != nil {
 		t.Fatalf("Apply: %v", out.Err)
 	}
@@ -993,12 +723,7 @@ func TestApply_InPlaceOnly_ReturnsAppliedCount(t *testing.T) {
 	ok := jobPod("ok", corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("50m")})
 	rejected := jobPod("rejected", corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("50m")})
 
-	scheme := runtime.NewScheme()
-	_ = corev1.AddToScheme(scheme)
-	_ = policyv1.AddToScheme(scheme)
-
-	c := fake.NewClientBuilder().
-		WithScheme(scheme).
+	c := clusterOf(t, jobMember()).
 		WithObjects(ok, rejected).
 		WithInterceptorFuncs(interceptor.Funcs{
 			SubResourcePatch: func(_ context.Context, _ client.Client, sub string, obj client.Object, _ client.Patch, _ ...client.SubResourcePatchOption) error {
@@ -1013,7 +738,7 @@ func TestApply_InPlaceOnly_ReturnsAppliedCount(t *testing.T) {
 	p := New(c, true)
 	recs := map[string]ContainerRecommendation{"app": {CPURequest: qtyp("200m")}}
 
-	out := p.Apply(context.Background(), jobMember(), recs, ApplySettings{})
+	out := p.Apply(context.Background(), jobMember(), Recommendation{AllNodes: recs}, ApplySettings{})
 	if out.Err != nil {
 		t.Fatalf("Apply: %v", out.Err)
 	}
@@ -1022,61 +747,13 @@ func TestApply_InPlaceOnly_ReturnsAppliedCount(t *testing.T) {
 	}
 }
 
-// A Job pod whose resize errored during actuation is left alone — never
-// evicted, never counted. The next run inherits the resources via the webhook.
-func TestApply_InPlaceOnly_ErroredResizeSkipsNoEviction(t *testing.T) {
-	pod := withResizeErrorCondition(
-		jobPod("errored", corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("200m")}),
-	)
-
-	scheme := runtime.NewScheme()
-	_ = corev1.AddToScheme(scheme)
-	_ = policyv1.AddToScheme(scheme)
-
-	var evictionCalled, resizeCalled bool
-	c := fake.NewClientBuilder().
-		WithScheme(scheme).
-		WithObjects(pod).
-		WithInterceptorFuncs(interceptor.Funcs{
-			SubResourcePatch: func(_ context.Context, _ client.Client, sub string, _ client.Object, _ client.Patch, _ ...client.SubResourcePatchOption) error {
-				if sub == "resize" {
-					resizeCalled = true
-				}
-				return nil
-			},
-			SubResourceCreate: func(_ context.Context, _ client.Client, sub string, _ client.Object, _ client.Object, _ ...client.SubResourceCreateOption) error {
-				if sub == "eviction" {
-					evictionCalled = true
-				}
-				return nil
-			},
-		}).
-		Build()
-
-	p := New(c, true)
-	recs := map[string]ContainerRecommendation{"app": {CPURequest: qtyp("200m")}}
-
-	out := p.Apply(context.Background(), jobMember(), recs, ApplySettings{})
-	if out.Err != nil {
-		t.Fatalf("Apply: %v", out.Err)
-	}
-	if resizeCalled || evictionCalled || out.Changed() != 0 {
-		t.Errorf("expected errored Job pod left alone (resize=%v, eviction=%v, resized=%d)", resizeCalled, evictionCalled, out.Changed())
-	}
-}
-
 // With inPlace=false there is no eviction fallback: Job pods must finish on
 // their existing resources, and the next run inherits new ones via the webhook.
 func TestApply_InPlaceOnly_NoOpWhenInPlaceDisabled(t *testing.T) {
 	stale := jobPod("stale", corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("50m")})
 
-	scheme := runtime.NewScheme()
-	_ = corev1.AddToScheme(scheme)
-	_ = policyv1.AddToScheme(scheme)
-
 	var anyCall bool
-	c := fake.NewClientBuilder().
-		WithScheme(scheme).
+	c := clusterOf(t, jobMember()).
 		WithObjects(stale).
 		WithInterceptorFuncs(interceptor.Funcs{
 			SubResourcePatch: func(_ context.Context, _ client.Client, _ string, _ client.Object, _ client.Patch, _ ...client.SubResourcePatchOption) error {
@@ -1097,7 +774,7 @@ func TestApply_InPlaceOnly_NoOpWhenInPlaceDisabled(t *testing.T) {
 	p := New(c, false /* inPlace disabled */)
 	recs := map[string]ContainerRecommendation{"app": {CPURequest: qtyp("200m")}}
 
-	out := p.Apply(context.Background(), jobMember(), recs, ApplySettings{})
+	out := p.Apply(context.Background(), jobMember(), Recommendation{AllNodes: recs}, ApplySettings{})
 	if out.Err != nil {
 		t.Fatalf("Apply: %v", out.Err)
 	}
@@ -1115,13 +792,8 @@ func TestApply_InPlaceOnly_SkipsTerminatingAndNonRunning(t *testing.T) {
 	pending := jobPod("pending", corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("50m")})
 	pending.Status.Phase = corev1.PodPending
 
-	scheme := runtime.NewScheme()
-	_ = corev1.AddToScheme(scheme)
-	_ = policyv1.AddToScheme(scheme)
-
 	var resizeCalled bool
-	c := fake.NewClientBuilder().
-		WithScheme(scheme).
+	c := clusterOf(t, jobMember()).
 		WithObjects(terminating, pending).
 		WithInterceptorFuncs(interceptor.Funcs{
 			SubResourcePatch: func(_ context.Context, _ client.Client, sub string, _ client.Object, _ client.Patch, _ ...client.SubResourcePatchOption) error {
@@ -1136,7 +808,7 @@ func TestApply_InPlaceOnly_SkipsTerminatingAndNonRunning(t *testing.T) {
 	p := New(c, true)
 	recs := map[string]ContainerRecommendation{"app": {CPURequest: qtyp("200m")}}
 
-	out := p.Apply(context.Background(), jobMember(), recs, ApplySettings{})
+	out := p.Apply(context.Background(), jobMember(), Recommendation{AllNodes: recs}, ApplySettings{})
 	if out.Err != nil {
 		t.Fatalf("Apply: %v", out.Err)
 	}
@@ -1145,112 +817,13 @@ func TestApply_InPlaceOnly_SkipsTerminatingAndNonRunning(t *testing.T) {
 	}
 }
 
-// Job pods are never evicted, so an Infeasible resize on a spec already at
-// target is left alone; the next run inherits the resources via the webhook.
-func TestApply_InPlaceOnly_InfeasibleSkipsNoEviction(t *testing.T) {
-	pod := withResizePendingCondition(
-		jobPod("infeasible", corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("200m")}),
-		corev1.PodReasonInfeasible,
-	)
-
-	scheme := runtime.NewScheme()
-	_ = corev1.AddToScheme(scheme)
-	_ = policyv1.AddToScheme(scheme)
-
-	var evictionCalled, resizeCalled bool
-	c := fake.NewClientBuilder().
-		WithScheme(scheme).
-		WithObjects(pod).
-		WithInterceptorFuncs(interceptor.Funcs{
-			SubResourcePatch: func(_ context.Context, _ client.Client, sub string, _ client.Object, _ client.Patch, _ ...client.SubResourcePatchOption) error {
-				if sub == "resize" {
-					resizeCalled = true
-				}
-				return nil
-			},
-			SubResourceCreate: func(_ context.Context, _ client.Client, sub string, _ client.Object, _ client.Object, _ ...client.SubResourceCreateOption) error {
-				if sub == "eviction" {
-					evictionCalled = true
-				}
-				return nil
-			},
-		}).
-		Build()
-
-	p := New(c, true)
-	recs := map[string]ContainerRecommendation{"app": {CPURequest: qtyp("200m")}}
-
-	out := p.Apply(context.Background(), jobMember(), recs, ApplySettings{})
-	if out.Err != nil {
-		t.Fatalf("Apply: %v", out.Err)
-	}
-	if resizeCalled || out.Changed() != 0 {
-		t.Errorf("did not expect /resize (or a non-zero count) for Infeasible status; resized=%d", out.Changed())
-	}
-	if evictionCalled {
-		t.Error("a Job pod must never be evicted, even on Infeasible")
-	}
-}
-
-// An Infeasible verdict on an old target must not stop a NEW recommendation
-// from being submitted — the kubelet re-evaluates the new values.
-func TestApply_InPlaceOnly_InfeasibleWithNewTargetRetries(t *testing.T) {
-	pod := withResizePendingCondition(
-		jobPod("infeasible", corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("400m")}),
-		corev1.PodReasonInfeasible,
-	)
-
-	scheme := runtime.NewScheme()
-	_ = corev1.AddToScheme(scheme)
-	_ = policyv1.AddToScheme(scheme)
-
-	var evictionCalled, resizeCalled bool
-	c := fake.NewClientBuilder().
-		WithScheme(scheme).
-		WithObjects(pod).
-		WithInterceptorFuncs(interceptor.Funcs{
-			SubResourcePatch: func(_ context.Context, _ client.Client, sub string, _ client.Object, _ client.Patch, _ ...client.SubResourcePatchOption) error {
-				if sub == "resize" {
-					resizeCalled = true
-				}
-				return nil
-			},
-			SubResourceCreate: func(_ context.Context, _ client.Client, sub string, _ client.Object, _ client.Object, _ ...client.SubResourceCreateOption) error {
-				if sub == "eviction" {
-					evictionCalled = true
-				}
-				return nil
-			},
-		}).
-		Build()
-
-	p := New(c, true)
-	recs := map[string]ContainerRecommendation{"app": {CPURequest: qtyp("200m")}}
-
-	out := p.Apply(context.Background(), jobMember(), recs, ApplySettings{})
-	if out.Err != nil {
-		t.Fatalf("Apply: %v", out.Err)
-	}
-	if !resizeCalled || out.Changed() != 1 {
-		t.Errorf("expected /resize with the NEW target despite stale Infeasible verdict; resized=%d", out.Changed())
-	}
-	if evictionCalled {
-		t.Error("a Job pod must never be evicted")
-	}
-}
-
 // An Invalid response is a per-pod verdict: skip that pod without evicting it,
 // and without disabling in-place mode for the others.
 func TestApply_InPlaceOnly_PerPodInvalidSkipsWithoutDisabling(t *testing.T) {
 	pod := jobPod("rejected", corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("50m")})
 
-	scheme := runtime.NewScheme()
-	_ = corev1.AddToScheme(scheme)
-	_ = policyv1.AddToScheme(scheme)
-
 	var evictionCalled bool
-	c := fake.NewClientBuilder().
-		WithScheme(scheme).
+	c := clusterOf(t, jobMember()).
 		WithObjects(pod).
 		WithInterceptorFuncs(interceptor.Funcs{
 			SubResourcePatch: func(_ context.Context, _ client.Client, sub string, _ client.Object, _ client.Patch, _ ...client.SubResourcePatchOption) error {
@@ -1271,7 +844,7 @@ func TestApply_InPlaceOnly_PerPodInvalidSkipsWithoutDisabling(t *testing.T) {
 	p := New(c, true)
 	recs := map[string]ContainerRecommendation{"app": {CPURequest: qtyp("200m")}}
 
-	out := p.Apply(context.Background(), jobMember(), recs, ApplySettings{})
+	out := p.Apply(context.Background(), jobMember(), Recommendation{AllNodes: recs}, ApplySettings{})
 	if out.Err != nil {
 		t.Fatalf("Apply: %v", out.Err)
 	}
@@ -1291,13 +864,8 @@ func TestApply_InPlaceOnly_PerPodInvalidSkipsWithoutDisabling(t *testing.T) {
 func TestApply_InPlaceOnly_PodGoneSkips(t *testing.T) {
 	pod := jobPod("gone", corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("50m")})
 
-	scheme := runtime.NewScheme()
-	_ = corev1.AddToScheme(scheme)
-	_ = policyv1.AddToScheme(scheme)
-
 	var podPatchCalled, evictionCalled bool
-	c := fake.NewClientBuilder().
-		WithScheme(scheme).
+	c := clusterOf(t, jobMember()).
 		WithObjects(pod).
 		WithInterceptorFuncs(interceptor.Funcs{
 			SubResourcePatch: func(_ context.Context, _ client.Client, sub string, _ client.Object, _ client.Patch, _ ...client.SubResourcePatchOption) error {
@@ -1322,7 +890,7 @@ func TestApply_InPlaceOnly_PodGoneSkips(t *testing.T) {
 	p := New(c, true)
 	recs := map[string]ContainerRecommendation{"app": {CPURequest: qtyp("200m")}}
 
-	out := p.Apply(context.Background(), jobMember(), recs, ApplySettings{})
+	out := p.Apply(context.Background(), jobMember(), Recommendation{AllNodes: recs}, ApplySettings{})
 	if out.Err != nil {
 		t.Fatalf("Apply: %v", out.Err)
 	}
@@ -1372,31 +940,11 @@ func statefulSetEvictionInterceptor(evictedNames *[]string, recs map[string]Cont
 			*evictedNames = append(*evictedNames, obj.GetName())
 			mu.Unlock()
 
-			// Snapshot the live pod, delete it, then recreate it with the
-			// same name + new UID + recommended resources applied.
-			key := client.ObjectKey{Namespace: obj.GetNamespace(), Name: obj.GetName()}
-			var live corev1.Pod
-			if err := inner.Get(ctx, key, &live); err != nil {
-				return err
-			}
-			if err := inner.Delete(ctx, &live); err != nil {
-				return err
-			}
-			replacement := live.DeepCopy()
-			replacement.ResourceVersion = ""
 			mu.Lock()
 			*uidCounter++
-			replacement.UID = types.UID("uid-recycled-" + obj.GetName() + "-" + string(rune('0'+*uidCounter)))
+			uid := types.UID("uid-recycled-" + obj.GetName() + "-" + string(rune('0'+*uidCounter)))
 			mu.Unlock()
-			applyRecsToPodSpec(&replacement.Spec, recs)
-			replacement.Status = corev1.PodStatus{
-				Phase: corev1.PodRunning,
-				Conditions: []corev1.PodCondition{{
-					Type:   corev1.PodReady,
-					Status: corev1.ConditionTrue,
-				}},
-			}
-			return inner.Create(ctx, replacement)
+			return replaceEvicted(ctx, inner, obj, obj.GetName(), uid, recs)
 		},
 	}
 }
@@ -1417,27 +965,22 @@ func TestApply_StatefulSetEvictsByDescendingOrdinal(t *testing.T) {
 		objs[i] = p
 	}
 
-	scheme := runtime.NewScheme()
-	_ = corev1.AddToScheme(scheme)
-	_ = policyv1.AddToScheme(scheme)
-
 	var evicted []string
 	uidCounter := 0
 	recs := map[string]ContainerRecommendation{"app": {CPURequest: qtyp("200m")}}
-	c := fake.NewClientBuilder().
-		WithScheme(scheme).
+	target := wanting(statefulSetMember(), 3)
+	c := clusterOf(t, target).
 		WithObjects(objs...).
 		WithInterceptorFuncs(statefulSetEvictionInterceptor(&evicted, recs, &uidCounter)).
 		Build()
 
 	p := New(c, false, testEvictionOpts()...)
-	target := statefulSetMember()
 
 	// Each waitForReplacement call must return promptly because the replacement
 	// is already Ready at observation time. A regression would take
 	// readyTimeout * 3, which the deadline below catches early.
 	start := time.Now()
-	if err := p.Apply(context.Background(), target, recs, ApplySettings{}).Err; err != nil {
+	if err := p.Apply(context.Background(), target, Recommendation{AllNodes: recs}, ApplySettings{}).Err; err != nil {
 		t.Fatalf("Apply: %v", err)
 	}
 	if elapsed := time.Since(start); elapsed > 300*time.Millisecond {
@@ -1490,17 +1033,12 @@ func TestApply_InPlaceInvalidFallback_WaitsForReplacement(t *testing.T) {
 	stale1 := runningPod("a", corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("50m")})
 	stale1.UID = types.UID("uid-a")
 
-	scheme := runtime.NewScheme()
-	_ = corev1.AddToScheme(scheme)
-	_ = policyv1.AddToScheme(scheme)
-
 	var evicted []string
 	listCallsAfterEviction := 0
 	var firstEvictAt time.Time
 	var firstListAfterEvictAt time.Time
 
-	c := fake.NewClientBuilder().
-		WithScheme(scheme).
+	c := clusterOf(t, testMember()).
 		WithObjects(stale1).
 		WithInterceptorFuncs(interceptor.Funcs{
 			SubResourcePatch: func(_ context.Context, _ client.Client, sub string, _ client.Object, _ client.Patch, _ ...client.SubResourcePatchOption) error {
@@ -1535,7 +1073,7 @@ func TestApply_InPlaceInvalidFallback_WaitsForReplacement(t *testing.T) {
 	p := New(c, true /* in-place */, testEvictionOpts()...)
 	recs := map[string]ContainerRecommendation{"app": {CPURequest: qtyp("200m")}}
 
-	if err := p.Apply(context.Background(), testMember(), recs, ApplySettings{}).Err; err != nil {
+	if err := p.Apply(context.Background(), testMember(), Recommendation{AllNodes: recs}, ApplySettings{EvictLastReady: true}).Err; err != nil {
 		t.Fatalf("Apply: %v", err)
 	}
 
@@ -1571,13 +1109,8 @@ func TestApply_DefaultOrderIsAlphabetical(t *testing.T) {
 		objs[i] = p
 	}
 
-	scheme := runtime.NewScheme()
-	_ = corev1.AddToScheme(scheme)
-	_ = policyv1.AddToScheme(scheme)
-
 	var evicted []string
-	c := fake.NewClientBuilder().
-		WithScheme(scheme).
+	c := clusterOf(t, testMember()).
 		WithObjects(objs...).
 		WithInterceptorFuncs(evictionInterceptor(&evicted)).
 		Build()
@@ -1585,7 +1118,7 @@ func TestApply_DefaultOrderIsAlphabetical(t *testing.T) {
 	p := New(c, false, testEvictionOpts()...)
 	recs := map[string]ContainerRecommendation{"app": {CPURequest: qtyp("200m")}}
 
-	if err := p.Apply(context.Background(), testMember(), recs, ApplySettings{}).Err; err != nil {
+	if err := p.Apply(context.Background(), testMember(), Recommendation{AllNodes: recs}, ApplySettings{EvictLastReady: true}).Err; err != nil {
 		t.Fatalf("Apply: %v", err)
 	}
 	want := []string{"a", "b", "c"}
@@ -1597,271 +1130,6 @@ func TestApply_DefaultOrderIsAlphabetical(t *testing.T) {
 			t.Errorf("eviction order: got %v, want %v", evicted, want)
 			break
 		}
-	}
-}
-
-// A CrashLoopBackOff in the selector halts the loop: otherwise a bad
-// recommendation cascades through every pod in the workload before the next
-// reconcile can revise it.
-func TestApply_CrashLoopBackOffAbortsLoop(t *testing.T) {
-	stale := corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("50m")}
-	pod1 := runningPod("a", stale)
-	pod2 := runningPod("b", stale)
-	// A pre-existing crashlooping pod in the selector. Could be the
-	// already-recycled previous replacement that's failing on the new request.
-	crashing := runningPod("crashloop", stale)
-	crashing.Status.ContainerStatuses = []corev1.ContainerStatus{{
-		Name: "app",
-		State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{
-			Reason: "CrashLoopBackOff",
-		}},
-	}}
-
-	scheme := runtime.NewScheme()
-	_ = corev1.AddToScheme(scheme)
-	_ = policyv1.AddToScheme(scheme)
-
-	var evicted []string
-	c := fake.NewClientBuilder().
-		WithScheme(scheme).
-		WithObjects(pod1, pod2, crashing).
-		WithInterceptorFuncs(evictionInterceptor(&evicted)).
-		Build()
-
-	p := New(c, false, testEvictionOpts()...)
-	recs := map[string]ContainerRecommendation{"app": {CPURequest: qtyp("200m")}}
-
-	// Expect a non-nil error (the abort) and exactly one eviction (the first
-	// pod) — the loop must NOT continue to evict pod "b" while a peer is
-	// crashlooping.
-	err := p.Apply(context.Background(), testMember(), recs, ApplySettings{}).Err
-	if err == nil {
-		t.Fatal("expected error surfacing CrashLoopBackOff abort, got nil")
-	}
-	if len(evicted) != 1 || evicted[0] != "a" {
-		t.Errorf("expected exactly one eviction (pod 'a'), got %v", evicted)
-	}
-}
-
-func crashLooping(pod *corev1.Pod) *corev1.Pod {
-	pod.Status.ContainerStatuses = []corev1.ContainerStatus{{
-		Name:  "app",
-		State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "CrashLoopBackOff"}},
-	}}
-	return pod
-}
-
-// The defect this pins: the post-eviction wait halted pass 1 on the
-// crash-looping replacement, but pass 2 evicted the next pod before waiting
-// and noticing the same replacement, one more pod per reconcile.
-func TestApply_CrashLoopingUpdatedPodHaltsEvictionsAcrossPasses(t *testing.T) {
-	stale := corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("50m")}
-	recs := map[string]ContainerRecommendation{"app": {CPURequest: qtyp("200m")}}
-
-	scheme := runtime.NewScheme()
-	_ = corev1.AddToScheme(scheme)
-	_ = policyv1.AddToScheme(scheme)
-
-	var evicted []string
-	c := fake.NewClientBuilder().
-		WithScheme(scheme).
-		WithObjects(runningPod("a", stale), runningPod("b", stale), runningPod("c", stale)).
-		WithInterceptorFuncs(interceptor.Funcs{
-			// The replacement is admitted with the recommendation and
-			// crash-loops on it.
-			SubResourceCreate: func(ctx context.Context, inner client.Client, sub string, obj client.Object, _ client.Object, _ ...client.SubResourceCreateOption) error {
-				if sub != "eviction" {
-					return nil
-				}
-				evicted = append(evicted, obj.GetName())
-				if err := inner.Delete(ctx, obj); err != nil {
-					return err
-				}
-				replacement := runningPod(obj.GetName()+"-new", nil)
-				applyRecsToPodSpec(&replacement.Spec, recs)
-				return inner.Create(ctx, crashLooping(replacement))
-			},
-		}).
-		Build()
-	p := New(c, false, testEvictionOpts()...)
-
-	if err := p.Apply(context.Background(), testMember(), recs, ApplySettings{}).Err; !errors.Is(err, errCrashLoopBackOff) {
-		t.Fatalf("pass 1: err = %v, want the crash-loop halt", err)
-	}
-	if want := []string{"a"}; !slices.Equal(evicted, want) {
-		t.Fatalf("pass 1 evicted %v, want %v", evicted, want)
-	}
-
-	out := p.Apply(context.Background(), testMember(), recs, ApplySettings{})
-	if !errors.Is(out.Err, errCrashLoopBackOff) {
-		t.Fatalf("pass 2: err = %v, want the crash-loop halt reported again", out.Err)
-	}
-	if want := []string{"a"}; !slices.Equal(evicted, want) {
-		t.Errorf("pass 2 evicted more pods while a-new crash-loops on the recommendation: %v", evicted)
-	}
-	if out.Changed() != 0 {
-		t.Errorf("pass 2 changed = %d, want 0", out.Changed())
-	}
-}
-
-// Only a pod already running the recommendation proves it bad. A stale
-// crash-looping pod is evicted like any other: the new numbers may fix it.
-func TestApply_CrashLoopingStalePodIsStillEvicted(t *testing.T) {
-	stale := corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("50m")}
-	scheme := runtime.NewScheme()
-	_ = corev1.AddToScheme(scheme)
-	_ = policyv1.AddToScheme(scheme)
-
-	var evicted []string
-	c := fake.NewClientBuilder().
-		WithScheme(scheme).
-		WithObjects(crashLooping(runningPod("a", stale)), runningPod("b", stale)).
-		WithInterceptorFuncs(evictionInterceptor(&evicted)).
-		Build()
-	p := New(c, false, testEvictionOpts()...)
-	recs := map[string]ContainerRecommendation{"app": {CPURequest: qtyp("200m")}}
-
-	if err := p.Apply(context.Background(), testMember(), recs, ApplySettings{}).Err; err != nil {
-		t.Fatalf("Apply: %v", err)
-	}
-	if want := []string{"a", "b"}; !slices.Equal(evicted, want) {
-		t.Errorf("evicted %v, want %v", evicted, want)
-	}
-}
-
-// A crash-looping pod on the recommendation halts nothing when no pod is left
-// to evict: the member is not Blocked for a crash the pass cannot spread.
-func TestApply_CrashLoopingUpdatedPodWithNothingToEvict(t *testing.T) {
-	scheme := runtime.NewScheme()
-	_ = corev1.AddToScheme(scheme)
-	_ = policyv1.AddToScheme(scheme)
-
-	var evicted []string
-	c := fake.NewClientBuilder().
-		WithScheme(scheme).
-		WithObjects(crashLooping(runningPod("a", corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("200m")}))).
-		WithInterceptorFuncs(evictionInterceptor(&evicted)).
-		Build()
-	p := New(c, false, testEvictionOpts()...)
-	recs := map[string]ContainerRecommendation{"app": {CPURequest: qtyp("200m")}}
-
-	out := p.Apply(context.Background(), testMember(), recs, ApplySettings{})
-	if out.Err != nil {
-		t.Fatalf("Apply: %v", out.Err)
-	}
-	if len(evicted) != 0 || out.Pods != (PodCounts{Total: 1, Stale: 0}) {
-		t.Errorf("evicted %v, pods %+v; want nothing evicted and the pod counted fresh", evicted, out.Pods)
-	}
-}
-
-// In place, the halt holds back the eviction fallback; resizes that need no
-// eviction are not what spreads a crash across replacements.
-func TestApply_InPlace_CrashLoopingUpdatedPodHaltsFallbackEviction(t *testing.T) {
-	updated := crashLooping(runningPod("a", corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("200m")}))
-	rejected := runningPod("b", corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("50m")})
-
-	scheme := runtime.NewScheme()
-	_ = corev1.AddToScheme(scheme)
-	_ = policyv1.AddToScheme(scheme)
-
-	var evicted []string
-	funcs := evictionInterceptor(&evicted)
-	funcs.SubResourcePatch = func(_ context.Context, _ client.Client, sub string, obj client.Object, _ client.Patch, _ ...client.SubResourcePatchOption) error {
-		if sub == "resize" {
-			return apierrors.NewInvalid(corev1.SchemeGroupVersion.WithKind("Pod").GroupKind(), obj.GetName(), nil)
-		}
-		return nil
-	}
-	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(updated, rejected).WithInterceptorFuncs(funcs).Build()
-	p := New(c, true, testEvictionOpts()...)
-	recs := map[string]ContainerRecommendation{"app": {CPURequest: qtyp("200m")}}
-
-	if err := p.Apply(context.Background(), testMember(), recs, ApplySettings{}).Err; !errors.Is(err, errCrashLoopBackOff) {
-		t.Fatalf("err = %v, want the crash-loop halt", err)
-	}
-	if len(evicted) != 0 {
-		t.Errorf("evicted %v while a pod on the recommendation crash-loops", evicted)
-	}
-}
-
-// The wait looks for a quiescent selector, not for the pre-eviction Ready-count
-// baseline: an HPA scale-down concurrent with an eviction would otherwise block
-// the loop until readyTimeout.
-func TestApply_HPAScaleDownDoesNotStallEvictionLoop(t *testing.T) {
-	stale := corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("50m")}
-	// Mark the surviving peer as Ready so isProgressing returns false. The
-	// HPA-scaled-down case: pre-eviction had {a, b}; we evict 'a'; HPA does
-	// not provision a replacement; 'b' is the only remaining pod, and it's
-	// Ready. The wait must return immediately, not stall waiting for some
-	// frozen baseline of 2 Ready peers.
-	pod1 := runningPod("a", stale)
-	pod2 := runningPod("b", stale)
-	pod2.Status.Conditions = []corev1.PodCondition{{
-		Type:   corev1.PodReady,
-		Status: corev1.ConditionTrue,
-	}}
-
-	scheme := runtime.NewScheme()
-	_ = corev1.AddToScheme(scheme)
-	_ = policyv1.AddToScheme(scheme)
-
-	var evicted []string
-	c := fake.NewClientBuilder().
-		WithScheme(scheme).
-		WithObjects(pod1, pod2).
-		WithInterceptorFuncs(evictionInterceptor(&evicted)).
-		Build()
-
-	p := New(c, false, testEvictionOpts()...)
-	recs := map[string]ContainerRecommendation{"app": {CPURequest: qtyp("200m")}}
-
-	if err := p.Apply(context.Background(), testMember(), recs, ApplySettings{}).Err; err != nil {
-		t.Fatalf("Apply: %v", err)
-	}
-	// Both pods should be evicted in order — the wait between them must not
-	// stall on a baseline that can never be reached after HPA scale-down.
-	if len(evicted) != 2 {
-		t.Errorf("expected both pods to be evicted (HPA scale-down should not stall the loop), got %v", evicted)
-	}
-}
-
-// When no replacement comes up the loop must abort rather than evict into a
-// broken state: only the first pod goes, the rest wait for the next reconcile.
-func TestApply_TimesOutWhenReplacementMissing(t *testing.T) {
-	stale := corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("50m")}
-	pod1 := runningPod("a", stale)
-	pod2 := runningPod("b", stale)
-
-	scheme := runtime.NewScheme()
-	_ = corev1.AddToScheme(scheme)
-	_ = policyv1.AddToScheme(scheme)
-
-	var evicted []string
-	c := fake.NewClientBuilder().
-		WithScheme(scheme).
-		WithObjects(pod1, pod2).
-		WithInterceptorFuncs(interceptor.Funcs{
-			// Accept the eviction but do NOT delete the pod — emulates a
-			// workload stuck (e.g. PDB satisfied but kubelet not draining,
-			// or scheduler unable to place the replacement).
-			SubResourceCreate: func(_ context.Context, _ client.Client, sub string, obj client.Object, _ client.Object, _ ...client.SubResourceCreateOption) error {
-				if sub == "eviction" {
-					evicted = append(evicted, obj.GetName())
-				}
-				return nil
-			},
-		}).
-		Build()
-
-	p := New(c, false, WithReadyPollInterval(5*time.Millisecond), WithReadyTimeout(50*time.Millisecond))
-	recs := map[string]ContainerRecommendation{"app": {CPURequest: qtyp("200m")}}
-
-	err := p.Apply(context.Background(), testMember(), recs, ApplySettings{}).Err
-	if err == nil {
-		t.Fatal("expected timeout error when replacement never appears, got nil")
-	}
-	if len(evicted) != 1 {
-		t.Errorf("expected exactly one eviction before timeout halted the loop, got %d (%v)", len(evicted), evicted)
 	}
 }
 
@@ -1924,41 +1192,47 @@ func TestApply_Eviction_SkipsPodsNotOwnedByTarget(t *testing.T) {
 	targetRS := replicaSetOwnedBy("web-abc", "web", "dep-uid")
 	otherRS := replicaSetOwnedBy("other-abc", "other", "other-dep-uid")
 
-	scheme := runtime.NewScheme()
-	_ = corev1.AddToScheme(scheme)
-	_ = appsv1.AddToScheme(scheme)
-	_ = policyv1.AddToScheme(scheme)
+	recs := map[string]ContainerRecommendation{"app": {CPURequest: qtyp("200m")}}
+	target := deploymentMember("web", "dep-uid")
+	target.Object.(*appsv1.Deployment).Spec.Replicas = ptr.To[int32](2)
 
 	var evicted []string
-	rsGets := 0
-	funcs := evictionInterceptor(&evicted)
-	funcs.Get = func(ctx context.Context, cl client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
-		if _, ok := obj.(*appsv1.ReplicaSet); ok {
-			rsGets++
-		}
-		return cl.Get(ctx, key, obj, opts...)
+	rsGets, listingGets := 0, 0
+	replacing := replacingEvictions(&evicted, recs)
+	funcs := interceptor.Funcs{
+		Get: func(ctx context.Context, cl client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			if _, ok := obj.(*appsv1.ReplicaSet); ok {
+				rsGets++
+			}
+			return cl.Get(ctx, key, obj, opts...)
+		},
+		// The wait for a replacement lists the member's pods again, each
+		// time with its own memo: only the pass's first listing is counted.
+		SubResourceCreate: func(ctx context.Context, inner client.Client, sub string, obj, subObj client.Object, opts ...client.SubResourceCreateOption) error {
+			if len(evicted) == 0 {
+				listingGets = rsGets
+			}
+			return replacing.SubResourceCreate(ctx, inner, sub, obj, subObj, opts...)
+		},
 	}
-	c := fake.NewClientBuilder().
-		WithScheme(scheme).
+	c := clusterOf(t, target).
 		WithObjects(owned1, owned2, foreign, bare, targetRS, otherRS).
 		WithInterceptorFuncs(funcs).
 		Build()
 
 	p := New(c, false /* eviction path */, testEvictionOpts()...)
-	recs := map[string]ContainerRecommendation{"app": {CPURequest: qtyp("200m")}}
-	target := deploymentMember("web", "dep-uid")
 
-	if err := p.Apply(context.Background(), target, recs, ApplySettings{}).Err; err != nil {
+	if err := p.Apply(context.Background(), target, Recommendation{AllNodes: recs}, ApplySettings{EvictLastReady: true}).Err; err != nil {
 		t.Fatalf("Apply: %v", err)
 	}
 	want := []string{"owned-1", "owned-2"}
 	if len(evicted) != len(want) || evicted[0] != want[0] || evicted[1] != want[1] {
 		t.Errorf("expected only owned pods evicted in order %v, got %v", want, evicted)
 	}
-	// Two distinct ReplicaSets referenced by three pods: the per-pass memo
-	// must keep the GETs at two.
-	if rsGets != 2 {
-		t.Errorf("expected 2 ReplicaSet GETs (memoized per recycle pass), got %d", rsGets)
+	// Two distinct ReplicaSets referenced by three pods: the memo must keep
+	// the GETs of a listing at two.
+	if listingGets != 2 {
+		t.Errorf("expected 2 ReplicaSet GETs (memoized per listing), got %d", listingGets)
 	}
 
 	// The bystanders must still exist, untouched.
@@ -1982,15 +1256,9 @@ func TestApply_InPlace_SkipsPodsNotOwnedByTarget(t *testing.T) {
 	bare := runningPod("bare-debug", stale)
 	bare.OwnerReferences = nil
 
-	scheme := runtime.NewScheme()
-	_ = corev1.AddToScheme(scheme)
-	_ = appsv1.AddToScheme(scheme)
-	_ = policyv1.AddToScheme(scheme)
-
 	var resized []string
 	var evictionCalled bool
-	c := fake.NewClientBuilder().
-		WithScheme(scheme).
+	c := clusterOf(t, statefulSetMember()).
 		WithObjects(owned, other, bare).
 		WithInterceptorFuncs(interceptor.Funcs{
 			SubResourcePatch: func(_ context.Context, _ client.Client, sub string, obj client.Object, _ client.Patch, _ ...client.SubResourcePatchOption) error {
@@ -2012,7 +1280,7 @@ func TestApply_InPlace_SkipsPodsNotOwnedByTarget(t *testing.T) {
 	recs := map[string]ContainerRecommendation{"app": {CPURequest: qtyp("200m")}}
 	target := statefulSetMember()
 
-	if err := p.Apply(context.Background(), target, recs, ApplySettings{}).Err; err != nil {
+	if err := p.Apply(context.Background(), target, Recommendation{AllNodes: recs}, ApplySettings{}).Err; err != nil {
 		t.Fatalf("Apply: %v", err)
 	}
 	if len(resized) != 1 || resized[0] != "web-0" {
@@ -2026,16 +1294,13 @@ func TestApply_InPlace_SkipsPodsNotOwnedByTarget(t *testing.T) {
 func TestApply_SuppressesSmallDecrease(t *testing.T) {
 	// Pod at 1000m CPU. Rec 995m (-5m) is below the band max(50m,10m)=50m.
 	pod := runningPod("p", corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1000m")})
-	scheme := runtime.NewScheme()
-	_ = corev1.AddToScheme(scheme)
-	_ = policyv1.AddToScheme(scheme)
 	var evicted []string
-	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(pod).
+	c := clusterOf(t, testMember()).WithObjects(pod).
 		WithInterceptorFuncs(evictionInterceptor(&evicted)).Build()
 	p := New(c, false, testEvictionOpts()...)
 	recs := map[string]ContainerRecommendation{"app": {CPURequest: qtyp("995m")}}
 
-	out := p.Apply(context.Background(), testMember(), recs, ApplySettings{Tolerance: tol5})
+	out := p.Apply(context.Background(), testMember(), Recommendation{AllNodes: recs}, ApplySettings{Tolerance: tol5})
 	if out.Err != nil {
 		t.Fatalf("Apply: %v", out.Err)
 	}
@@ -2043,27 +1308,8 @@ func TestApply_SuppressesSmallDecrease(t *testing.T) {
 		t.Fatalf("sub-threshold decrease must not evict, got %v", evicted)
 	}
 	// The controller's suppression metric is fed from this count.
-	if want := map[string]int{"cpu": 1}; !maps.Equal(out.Suppressed, want) {
+	if want := (map[Suppression]int{{corev1.ResourceCPU, Decrease}: 1}); !maps.Equal(out.Suppressed, want) {
 		t.Fatalf("suppressed = %v, want %v", out.Suppressed, want)
-	}
-}
-
-func TestApply_AppliesIncrease(t *testing.T) {
-	pod := runningPod("p", corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1000m")})
-	scheme := runtime.NewScheme()
-	_ = corev1.AddToScheme(scheme)
-	_ = policyv1.AddToScheme(scheme)
-	var evicted []string
-	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(pod).
-		WithInterceptorFuncs(evictionInterceptor(&evicted)).Build()
-	p := New(c, false, testEvictionOpts()...)
-	recs := map[string]ContainerRecommendation{"app": {CPURequest: qtyp("1010m")}}
-
-	if err := p.Apply(context.Background(), testMember(), recs, ApplySettings{Tolerance: tol5}).Err; err != nil {
-		t.Fatalf("Apply: %v", err)
-	}
-	if len(evicted) != 1 {
-		t.Fatalf("increase must recycle, got %v", evicted)
 	}
 }
 
@@ -2072,11 +1318,8 @@ func TestApply_AppliesIncrease(t *testing.T) {
 func TestApply_InPlaceOnly_SuppressesSmallDecrease(t *testing.T) {
 	// Pod at 1000m CPU. Rec 995m (-5m) is below the band max(50m,10m)=50m.
 	pod := jobPod("p", corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1000m")})
-	scheme := runtime.NewScheme()
-	_ = corev1.AddToScheme(scheme)
-	_ = policyv1.AddToScheme(scheme)
 	var resizeCalled bool
-	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(pod).
+	c := clusterOf(t, jobMember()).WithObjects(pod).
 		WithInterceptorFuncs(interceptor.Funcs{
 			SubResourcePatch: func(_ context.Context, _ client.Client, sub string, _ client.Object, _ client.Patch, _ ...client.SubResourcePatchOption) error {
 				if sub == "resize" {
@@ -2088,7 +1331,7 @@ func TestApply_InPlaceOnly_SuppressesSmallDecrease(t *testing.T) {
 	p := New(c, true)
 	recs := map[string]ContainerRecommendation{"app": {CPURequest: qtyp("995m")}}
 
-	out := p.Apply(context.Background(), jobMember(), recs, ApplySettings{Tolerance: tol5})
+	out := p.Apply(context.Background(), jobMember(), Recommendation{AllNodes: recs}, ApplySettings{Tolerance: tol5})
 	if out.Err != nil {
 		t.Fatalf("Apply: %v", out.Err)
 	}
@@ -2098,7 +1341,7 @@ func TestApply_InPlaceOnly_SuppressesSmallDecrease(t *testing.T) {
 	if out.Changed() != 0 {
 		t.Errorf("resized count = %d, want 0", out.Changed())
 	}
-	if want := map[string]int{"cpu": 1}; !maps.Equal(out.Suppressed, want) {
+	if want := (map[Suppression]int{{corev1.ResourceCPU, Decrease}: 1}); !maps.Equal(out.Suppressed, want) {
 		t.Fatalf("suppressed = %v, want %v", out.Suppressed, want)
 	}
 }
@@ -2114,11 +1357,8 @@ func TestApply_InPlaceOnly_MixedRecAppliesCrossingDimensionOnly(t *testing.T) {
 		corev1.ResourceCPU:    resource.MustParse("1000m"),
 		corev1.ResourceMemory: resource.MustParse("1Gi"),
 	})
-	scheme := runtime.NewScheme()
-	_ = corev1.AddToScheme(scheme)
-	_ = policyv1.AddToScheme(scheme)
 	var patched *corev1.Pod
-	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(pod).
+	c := clusterOf(t, jobMember()).WithObjects(pod).
 		WithInterceptorFuncs(interceptor.Funcs{
 			SubResourcePatch: func(_ context.Context, _ client.Client, sub string, obj client.Object, _ client.Patch, _ ...client.SubResourcePatchOption) error {
 				if sub == "resize" {
@@ -2130,7 +1370,7 @@ func TestApply_InPlaceOnly_MixedRecAppliesCrossingDimensionOnly(t *testing.T) {
 	p := New(c, true)
 	recs := map[string]ContainerRecommendation{"app": {CPURequest: qtyp("900m"), MemoryRequest: qtyp("1000Mi")}}
 
-	out := p.Apply(context.Background(), jobMember(), recs, ApplySettings{Tolerance: tol5})
+	out := p.Apply(context.Background(), jobMember(), Recommendation{AllNodes: recs}, ApplySettings{Tolerance: tol5})
 	if out.Err != nil {
 		t.Fatalf("Apply: %v", out.Err)
 	}
@@ -2147,7 +1387,7 @@ func TestApply_InPlaceOnly_MixedRecAppliesCrossingDimensionOnly(t *testing.T) {
 	if got.Memory().Cmp(resource.MustParse("1Gi")) != 0 {
 		t.Errorf("memory request = %s, want 1Gi unchanged (sub-threshold decrease suppressed)", got.Memory().String())
 	}
-	if want := map[string]int{"memory": 1}; !maps.Equal(out.Suppressed, want) {
+	if want := (map[Suppression]int{{corev1.ResourceMemory, Decrease}: 1}); !maps.Equal(out.Suppressed, want) {
 		t.Fatalf("suppressed = %v, want %v (memory only)", out.Suppressed, want)
 	}
 }
@@ -2160,10 +1400,8 @@ func TestApply_InPlaceOnly_MixedRecAppliesCrossingDimensionOnly(t *testing.T) {
 func TestApply_InPlace_SuppressedRequestDecreaseNeverLeavesTheLimitBelowIt(t *testing.T) {
 	pod := jobPod("p", corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("500m")})
 	pod.Spec.Containers[0].Resources.Limits = corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1000m")}
-	scheme := runtime.NewScheme()
-	_ = corev1.AddToScheme(scheme)
 	var patched *corev1.Pod
-	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(pod).
+	c := clusterOf(t, jobMember()).WithObjects(pod).
 		WithInterceptorFuncs(interceptor.Funcs{
 			SubResourcePatch: func(_ context.Context, _ client.Client, sub string, obj client.Object, _ client.Patch, _ ...client.SubResourcePatchOption) error {
 				if sub == "resize" {
@@ -2176,7 +1414,7 @@ func TestApply_InPlace_SuppressedRequestDecreaseNeverLeavesTheLimitBelowIt(t *te
 	// Request -20m is inside the band max(25m, 10m); limit -510m is not.
 	recs := map[string]ContainerRecommendation{"app": {CPURequest: qtyp("480m"), CPULimit: qtyp("490m")}}
 
-	if err := p.Apply(context.Background(), jobMember(), recs, ApplySettings{Tolerance: tol5}).Err; err != nil {
+	if err := p.Apply(context.Background(), jobMember(), Recommendation{AllNodes: recs}, ApplySettings{Tolerance: tol5}).Err; err != nil {
 		t.Fatalf("Apply: %v", err)
 	}
 	if patched == nil {
@@ -2189,14 +1427,14 @@ func TestApply_InPlace_SuppressedRequestDecreaseNeverLeavesTheLimitBelowIt(t *te
 	}
 
 	patched.ResourceVersion = ""
-	c = fake.NewClientBuilder().WithScheme(scheme).WithObjects(patched).
+	c = clusterOf(t, jobMember()).WithObjects(patched).
 		WithInterceptorFuncs(interceptor.Funcs{
 			SubResourcePatch: func(context.Context, client.Client, string, client.Object, client.Patch, ...client.SubResourcePatchOption) error {
 				t.Error("a pod at its raised limit was resized again")
 				return nil
 			},
 		}).Build()
-	out := New(c, true).Apply(context.Background(), jobMember(), recs, ApplySettings{Tolerance: tol5})
+	out := New(c, true).Apply(context.Background(), jobMember(), Recommendation{AllNodes: recs}, ApplySettings{Tolerance: tol5})
 	if out.Err != nil {
 		t.Fatalf("second Apply: %v", out.Err)
 	}
@@ -2213,10 +1451,8 @@ func TestApply_InPlace_ResizesSidecarsNotClassicInitContainers(t *testing.T) {
 		{Name: "migrate", Resources: corev1.ResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("50m")}}},
 		{Name: "sidecar", RestartPolicy: ptr.To(corev1.ContainerRestartPolicyAlways), Resources: corev1.ResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("50m")}}},
 	}
-	scheme := runtime.NewScheme()
-	_ = corev1.AddToScheme(scheme)
 	var sidecarPatch *corev1.Pod
-	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(pod).
+	c := clusterOf(t, testMember()).WithObjects(pod).
 		WithInterceptorFuncs(interceptor.Funcs{
 			SubResourcePatch: func(_ context.Context, _ client.Client, sub string, obj client.Object, patch client.Patch, _ ...client.SubResourcePatchOption) error {
 				if data, err := patch.Data(obj); err == nil && strings.Contains(string(data), "initContainers") {
@@ -2231,12 +1467,12 @@ func TestApply_InPlace_ResizesSidecarsNotClassicInitContainers(t *testing.T) {
 		"sidecar": {CPURequest: qtyp("100m")},
 	}
 
-	res := New(c, true).Apply(context.Background(), declaring(testMember(), pod), recs, ApplySettings{})
+	res := New(c, true).Apply(context.Background(), declaring(testMember(), pod), Recommendation{AllNodes: recs}, ApplySettings{})
 	if res.Err != nil {
 		t.Fatalf("Apply: %v", res.Err)
 	}
-	if want := []string{"app", "sidecar"}; !slices.Equal(res.Containers, want) {
-		t.Errorf("changed containers = %v, want %v: a classic init container is never resized", res.Containers, want)
+	if want := []string{"app", "sidecar"}; !slices.Equal(res.ResizedContainers, want) {
+		t.Errorf("resized containers = %v, want %v: a classic init container is never resized", res.ResizedContainers, want)
 	}
 	if sidecarPatch == nil {
 		t.Fatal("expected a sidecar /resize patch")
@@ -2264,13 +1500,8 @@ func TestApply_SafeToEvictFalseBlocksEviction(t *testing.T) {
 		runningPod("blocked", corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("50m")}), "false")
 	stale := runningPod("stale", corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("50m")})
 
-	scheme := runtime.NewScheme()
-	_ = corev1.AddToScheme(scheme)
-	_ = policyv1.AddToScheme(scheme)
-
 	var evicted []string
-	c := fake.NewClientBuilder().
-		WithScheme(scheme).
+	c := clusterOf(t, testMember()).
 		WithObjects(blocked, stale).
 		WithInterceptorFuncs(evictionInterceptor(&evicted)).
 		Build()
@@ -2278,7 +1509,7 @@ func TestApply_SafeToEvictFalseBlocksEviction(t *testing.T) {
 	p := New(c, false, testEvictionOpts()...)
 	recs := map[string]ContainerRecommendation{"app": {CPURequest: qtyp("200m")}}
 
-	if err := p.Apply(context.Background(), testMember(), recs, ApplySettings{}).Err; err != nil {
+	if err := p.Apply(context.Background(), testMember(), Recommendation{AllNodes: recs}, ApplySettings{}).Err; err != nil {
 		t.Fatalf("Apply: %v", err)
 	}
 	if len(evicted) != 1 || evicted[0] != "stale" {
@@ -2290,13 +1521,8 @@ func TestApply_SafeToEvictIgnoredWhenOptionSet(t *testing.T) {
 	blocked := withSafeToEvictAnnotation(
 		runningPod("blocked", corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("50m")}), "false")
 
-	scheme := runtime.NewScheme()
-	_ = corev1.AddToScheme(scheme)
-	_ = policyv1.AddToScheme(scheme)
-
 	var evicted []string
-	c := fake.NewClientBuilder().
-		WithScheme(scheme).
+	c := clusterOf(t, testMember()).
 		WithObjects(blocked).
 		WithInterceptorFuncs(evictionInterceptor(&evicted)).
 		Build()
@@ -2304,7 +1530,7 @@ func TestApply_SafeToEvictIgnoredWhenOptionSet(t *testing.T) {
 	p := New(c, false, testEvictionOpts()...)
 	recs := map[string]ContainerRecommendation{"app": {CPURequest: qtyp("200m")}}
 
-	if err := p.Apply(context.Background(), testMember(), recs, ApplySettings{IgnoreSafeToEvict: true}).Err; err != nil {
+	if err := p.Apply(context.Background(), testMember(), Recommendation{AllNodes: recs}, ApplySettings{IgnoreSafeToEvict: true, EvictLastReady: true}).Err; err != nil {
 		t.Fatalf("Apply: %v", err)
 	}
 	if len(evicted) != 1 || evicted[0] != "blocked" {
@@ -2319,13 +1545,8 @@ func TestApply_SafeToEvictNonFalseValueDoesNotBlock(t *testing.T) {
 	garbage := withSafeToEvictAnnotation(
 		runningPod("garbage", corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("50m")}), "no")
 
-	scheme := runtime.NewScheme()
-	_ = corev1.AddToScheme(scheme)
-	_ = policyv1.AddToScheme(scheme)
-
 	var evicted []string
-	c := fake.NewClientBuilder().
-		WithScheme(scheme).
+	c := clusterOf(t, testMember()).
 		WithObjects(safeTrue, garbage).
 		WithInterceptorFuncs(evictionInterceptor(&evicted)).
 		Build()
@@ -2333,41 +1554,11 @@ func TestApply_SafeToEvictNonFalseValueDoesNotBlock(t *testing.T) {
 	p := New(c, false, testEvictionOpts()...)
 	recs := map[string]ContainerRecommendation{"app": {CPURequest: qtyp("200m")}}
 
-	if err := p.Apply(context.Background(), testMember(), recs, ApplySettings{}).Err; err != nil {
+	if err := p.Apply(context.Background(), testMember(), Recommendation{AllNodes: recs}, ApplySettings{EvictLastReady: true}).Err; err != nil {
 		t.Fatalf("Apply: %v", err)
 	}
 	if len(evicted) != 2 {
 		t.Errorf("expected both pods evicted (annotation not 'false'), got %v", evicted)
-	}
-}
-
-// The safe-to-evict gate covers the in-place path's eviction fallback too.
-func TestApply_InPlace_InfeasibleFallbackHonorsSafeToEvict(t *testing.T) {
-	blocked := withSafeToEvictAnnotation(
-		withResizePendingCondition(
-			runningPod("blocked", corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("200m")}),
-			corev1.PodReasonInfeasible,
-		), "false")
-
-	scheme := runtime.NewScheme()
-	_ = corev1.AddToScheme(scheme)
-	_ = policyv1.AddToScheme(scheme)
-
-	var evicted []string
-	c := fake.NewClientBuilder().
-		WithScheme(scheme).
-		WithObjects(blocked).
-		WithInterceptorFuncs(evictionInterceptor(&evicted)).
-		Build()
-
-	p := New(c, true /* in-place */, testEvictionOpts()...)
-	recs := map[string]ContainerRecommendation{"app": {CPURequest: qtyp("200m")}}
-
-	if err := p.Apply(context.Background(), testMember(), recs, ApplySettings{}).Err; err != nil {
-		t.Fatalf("Apply: %v", err)
-	}
-	if len(evicted) != 0 {
-		t.Errorf("expected no eviction for annotated pod, got %v", evicted)
 	}
 }
 

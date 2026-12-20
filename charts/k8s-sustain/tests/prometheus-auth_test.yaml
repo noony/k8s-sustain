@@ -36,6 +36,7 @@ tests:
             - --reconcile-interval=5m
             - --recycle-replacement-timeout=5m
             - --recommendation-retention=168h
+            - --resize-deferred-timeout=5m
             - --prometheus-max-inflight=8
             - --query-shard-max-samples=10000000
             - --excluded-namespaces=k8s-sustain,kube-system,kube-public
@@ -488,6 +489,7 @@ tests:
             - --reconcile-interval=5m
             - --recycle-replacement-timeout=5m
             - --recommendation-retention=168h
+            - --resize-deferred-timeout=5m
             - --prometheus-max-inflight=8
             - --query-shard-max-samples=10000000
             - --excluded-namespaces=k8s-sustain,kube-system,kube-public

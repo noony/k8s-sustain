@@ -15,7 +15,11 @@ commands) and the harness walkthrough live in
     - Policy named `scenario-<name>` (`make test-scenario-clean` deletes it by
       that name).
     - `__WINDOW__` as every Policy `window`.
-2. Add `<name>` to `SCENARIOS :=` in `Makefile.scenarios`.
+2. Add `<name>` to `SCENARIOS :=` in `Makefile.scenarios`, and to
+   `SOLO_SCENARIOS :=` when it disturbs the other scenarios (it fills the
+   node, say), so `make test-scenario-all` leaves it out. Label any
+   cluster-scoped PriorityClass it creates `k8s-sustain.io/scenario: <name>`:
+   `make test-scenario-clean` deletes PriorityClasses by that label.
 3. Add `<name>` to the `SCENARIOS` array in `hack/scenarios/status.sh`; if the
    workload is not a Deployment named `stress` with pods labelled
    `app=stress`, add a `targets_for` case.

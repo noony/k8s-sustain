@@ -62,10 +62,45 @@ spec:
                         minimum: 0
                         type: number
                     type: object
+                  daemonSetSizing:
+                    default: PerNodeSize
+                    description: DaemonSetSizing says whether a DaemonSet gets, beside
+                      its Recommendation over all nodes, one variant per node size,
+                      computed from its pods on nodes of that size. AllNodes computes
+                      and stores the all-nodes Recommendation alone, and removes stored
+                      variants.
+                    enum:
+                    - PerNodeSize
+                    - AllNodes
+                    type: string
                   excludeInitContainers:
                     description: ExcludeInitContainers skips init containers, including
                       restartable sidecars, for every workload this policy targets.
                     type: boolean
+                  keepIntegerCPU:
+                    description: 'KeepIntegerCPU rounds to an integer CPU the CPU
+                      request of every container declaring one whole number of CPUs,
+                      at least 1, as its CPU request and limit: up, or down where
+                      maxAllowed, the node fit or a LimitRange stops it, never below
+                      what the container uses; a request no integer CPU fits stays
+                      as computed. For pods the kubelet''s static CPU manager gives
+                      exclusive cores.'
+                    type: boolean
+                  nodeFit:
+                    default: Largest
+                    description: 'NodeFit keeps a pod''s requests within what the
+                      largest node the pod can land on holds, never below what its
+                      signals read; Disabled leaves them as computed. The nodes a
+                      pod can land on are those Ready for 10 minutes, not cordoned,
+                      that satisfy its node selector and required node affinity and
+                      whose NoSchedule and NoExecute taints it tolerates; with none,
+                      nothing is fitted. A DaemonSet is never fitted this way: each
+                      of its variants is fitted to the nodes of its own size, and
+                      its all-nodes value is left as computed.'
+                    enum:
+                    - Largest
+                    - Disabled
+                    type: string
                   recommendOnly:
                     description: RecommendOnly puts every workload governed by this
                       policy in dry-run; it is ORed with the global --recommend-only
@@ -185,6 +220,30 @@ spec:
                               rule: '!(has(self.keepRequest) && self.keepRequest)
                                 || (!has(self.headroom) && !has(self.percentile) &&
                                 !has(self.minAllowed) && !has(self.maxAllowed))'
+                          upsizeThreshold:
+                            description: UpsizeThreshold keeps a pod from being evicted
+                              for a request increase smaller than max(percent% of
+                              the current request, minIncrease); defaults to 5% and
+                              10m CPU / 15Mi memory when unset. A resize in place
+                              applies every increase.
+                            properties:
+                              minIncrease:
+                                anyOf:
+                                - type: integer
+                                - type: string
+                                description: MinIncrease is the minimum increase as
+                                  an absolute quantity (default 10m for CPU, 15Mi
+                                  for memory).
+                                pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                                x-kubernetes-int-or-string: true
+                              percent:
+                                description: Percent is the minimum increase as a
+                                  percentage of the current request (default 5).
+                                format: int32
+                                maximum: 100
+                                minimum: 0
+                                type: integer
+                            type: object
                           window:
                             description: Window is the Prometheus duration of the
                               observation window used for recommendation (e.g. "96h").
@@ -302,6 +361,30 @@ spec:
                               rule: '!(has(self.keepRequest) && self.keepRequest)
                                 || (!has(self.headroom) && !has(self.percentile) &&
                                 !has(self.minAllowed) && !has(self.maxAllowed))'
+                          upsizeThreshold:
+                            description: UpsizeThreshold keeps a pod from being evicted
+                              for a request increase smaller than max(percent% of
+                              the current request, minIncrease); defaults to 5% and
+                              10m CPU / 15Mi memory when unset. A resize in place
+                              applies every increase.
+                            properties:
+                              minIncrease:
+                                anyOf:
+                                - type: integer
+                                - type: string
+                                description: MinIncrease is the minimum increase as
+                                  an absolute quantity (default 10m for CPU, 15Mi
+                                  for memory).
+                                pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                                x-kubernetes-int-or-string: true
+                              percent:
+                                description: Percent is the minimum increase as a
+                                  percentage of the current request (default 5).
+                                format: int32
+                                maximum: 100
+                                minimum: 0
+                                type: integer
+                            type: object
                           window:
                             description: Window is the Prometheus duration of the
                               observation window used for recommendation (e.g. "96h").
@@ -321,6 +404,16 @@ spec:
                               pods even when they carry cluster-autoscaler.kubernetes.io/safe-to-evict:
                               "false".'
                             type: boolean
+                          lastReadyPod:
+                            default: Keep
+                            description: 'LastReadyPod is what happens to an eviction
+                              that would leave the workload with no Ready pod: Keep
+                              (the default, also when unset) withholds it, Evict goes
+                              ahead. A pod that is not Ready is evicted either way.'
+                            enum:
+                            - Keep
+                            - Evict
+                            type: string
                         type: object
                       types:
                         description: Types lists the workload types and their update
@@ -381,6 +474,15 @@ spec:
                         type: object
                     type: object
                 type: object
+                x-kubernetes-validations:
+                - fieldPath: .keepIntegerCPU
+                  message: keepIntegerCPU requires the CPU limit strategy to be equalsToRequest
+                    or keepLimitRequestRatio
+                  rule: '!has(self.keepIntegerCPU) || !self.keepIntegerCPU || (has(self.resourcesConfigs)
+                    && has(self.resourcesConfigs.cpu) && has(self.resourcesConfigs.cpu.limits)
+                    && ((has(self.resourcesConfigs.cpu.limits.equalsToRequest) &&
+                    self.resourcesConfigs.cpu.limits.equalsToRequest) || (has(self.resourcesConfigs.cpu.limits.keepLimitRequestRatio)
+                    && self.resourcesConfigs.cpu.limits.keepLimitRequestRatio)))'
               selector:
                 description: Selector defines which namespaces and workloads this
                   policy applies to.

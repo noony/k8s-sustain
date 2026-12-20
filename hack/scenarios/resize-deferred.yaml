@@ -1,0 +1,200 @@
+# scenario: resize-deferred
+# requires: k8s >= 1.33 (in-place resize). Below it the pods are evicted
+# directly and nothing is ever deferred.
+# expected: 2 under-provisioned pods (100m CPU requested, ~700m used) on a
+# node with no room left: a pool of idle filler pods, 500m each, reserves the
+# node's free CPU down to less than one filler. More fillers are asked for
+# than any node fits, so the ones that do not fit stay Pending and take any
+# CPU that frees up. That is expected, and it keeps the node full.
+#
+# The controller resizes both pods in place to ~770m. The increase (~670m) is
+# more than the node has free, so the kubelet reports each resize Deferred
+# (PodResizePending). The pods' specs now show ~770m while they still run
+# 100m: they count stale and the workload is Drifted.
+#
+# Once the resizes have been Deferred for longer than --resize-deferred-timeout
+# (the harness sets RESIZE_DEFERRED_TIMEOUT=1m), the controller evicts one
+# pod, the first by name. The kubelet could not make room for a resize; the
+# scheduler can for a new pod: the fillers run at a negative priority, so the
+# replacement, which the webhook gives ~770m, preempts some of them and is
+# scheduled. It preempts more of them than its own request needs: the
+# scheduler counts both stress pods at the ~770m their specs carry, not at the
+# 100m they run. On one node that preemption stands in for "another node with
+# room".
+#
+# The room the preempted fillers leave serves the second pod too: within
+# seconds the kubelet enacts the resize it had deferred, and that pod runs
+# ~770m without a restart. The controller waits for the replacement to be
+# Ready, reads the second pod again, finds it running the recommendation and
+# leaves it alone. So expect one eviction, not two: one stress pod is new, the
+# other keeps its name and its age. Only a second pod whose resize is still
+# Deferred after the wait is evicted in turn. Both pods end on ~770m and the
+# workload is Safe.
+#
+# This scenario fills the node, so every other scenario's request increase is
+# deferred too while it runs. `make test-scenario-all` leaves it out: apply it
+# by name, on its own.
+#
+# Verify the node is full (cpu requests close to 100%):
+#   kubectl describe node | grep -A8 'Allocated resources'
+# Verify the resizes are deferred, and since when:
+#   kubectl get pods -n scenario-resize-deferred -l app=stress \
+#     -o custom-columns='NAME:.metadata.name,SPEC:.spec.containers[0].resources.requests.cpu,RUNS:.status.containerStatuses[0].resources.requests.cpu,VERDICT:.status.conditions[?(@.type=="PodResizePending")].reason,SINCE:.status.conditions[?(@.type=="PodResizePending")].lastTransitionTime'
+# Verify the pods count stale meanwhile (2, then 0 once the first is evicted):
+#   kubectl -n k8s-sustain port-forward deploy/k8s-sustain 8080:8080 &
+#   curl -s localhost:8080/metrics | grep 'k8s_sustain_workload_stale_pods{namespace="scenario-resize-deferred"'
+# Verify the eviction past the deadline (one "evicting pod" line), and the
+# fillers preempted for the replacement:
+#   kubectl logs -n k8s-sustain deploy/k8s-sustain | grep 'deferred for'
+#   kubectl get events -n scenario-resize-deferred --field-selector reason=Preempted
+# Verify the outcome: one stress pod seconds old and one as old as the
+# scenario, neither restarted, and in the custom-columns command above both
+# with RUNS equal to SPEC and no VERDICT. The Deployment's ResourcesUpdated
+# events tell the same: "Resized pods in place ..." first, then one "Evicted
+# pods ...". A later "Resized pods in place ..." is the recommendation moving
+# with the short window.
+#   kubectl get pods -n scenario-resize-deferred -l app=stress
+#   kubectl get events -n scenario-resize-deferred --field-selector reason=ResourcesUpdated
+# Clean up (the PriorityClass is cluster-scoped; `make test-scenario-clean`
+# deletes it too):
+#   kubectl delete namespace scenario-resize-deferred
+#   kubectl delete policy scenario-resize-deferred
+#   kubectl delete priorityclass scenario-resize-deferred-filler
+
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: scenario-resize-deferred
+  labels:
+    k8s-sustain.io/scenario: resize-deferred
+---
+apiVersion: k8s.sustain.io/v1alpha1
+kind: Policy
+metadata:
+  name: scenario-resize-deferred
+spec:
+  selector:
+    namespaces: [scenario-resize-deferred]
+  rightSizing:
+    update:
+      types:
+        deployment: Ongoing
+    resourcesConfigs:
+      cpu:
+        window: __WINDOW__
+        requests:
+          percentile: 95
+          headroom: 10
+        limits:
+          noLimit: true
+      memory:
+        window: __WINDOW__
+        requests:
+          percentile: 95
+          headroom: 15
+        limits:
+          noLimit: true
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: loadgen
+  namespace: scenario-resize-deferred
+data:
+  loadgen.py: |
+    import os, time
+    duty = float(os.environ.get('LOAD_DUTY', '0.2'))
+    mem_mb = int(os.environ.get('LOAD_MEM_MB', '50'))
+    buf = bytearray(mem_mb * 1024 * 1024)
+    for i in range(0, len(buf), 4096):
+        buf[i] = 1
+    period = 0.1
+    on = period * duty
+    off = period - on
+    while True:
+        s = time.monotonic()
+        while time.monotonic() - s < on:
+            pass
+        if off > 0:
+            time.sleep(off)
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: stress
+  namespace: scenario-resize-deferred
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: stress
+  template:
+    metadata:
+      labels:
+        app: stress
+      annotations:
+        k8s.sustain.io/policy: scenario-resize-deferred
+    spec:
+      containers:
+      - name: stress
+        image: python:3.12-alpine
+        command: ["python3", "/loadgen/loadgen.py"]
+        env:
+          - name: LOAD_DUTY
+            value: "0.70"   # ~700m of one core: the increase must exceed one 500m filler
+          - name: LOAD_MEM_MB
+            value: "100"
+        volumeMounts:
+          - name: loadgen
+            mountPath: /loadgen
+        # No limits, and the policy sets none: the pod stays Burstable, so
+        # /resize accepts the change and only the node's room decides.
+        resources:
+          requests:
+            cpu: 100m
+            memory: 128Mi
+      volumes:
+        - name: loadgen
+          configMap:
+            name: loadgen
+---
+# Below every other pod: a stress pod that finds no room preempts a filler,
+# and a filler never preempts anything.
+apiVersion: scheduling.k8s.io/v1
+kind: PriorityClass
+metadata:
+  name: scenario-resize-deferred-filler
+  labels:
+    k8s-sustain.io/scenario: resize-deferred
+value: -1000
+preemptionPolicy: Never
+globalDefault: false
+description: Filler pods of the resize-deferred scenario, preempted by any other pod.
+---
+# Not opted into any Policy: the fillers only reserve CPU. 64 x 500m covers a
+# node of up to 32 CPUs; raise replicas on a larger one.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: filler
+  namespace: scenario-resize-deferred
+spec:
+  replicas: 64
+  selector:
+    matchLabels:
+      app: filler
+  template:
+    metadata:
+      labels:
+        app: filler
+    spec:
+      priorityClassName: scenario-resize-deferred-filler
+      terminationGracePeriodSeconds: 0
+      containers:
+      - name: filler
+        image: python:3.12-alpine
+        command: ["python3", "-c", "import time\nwhile True:\n    time.sleep(3600)"]
+        resources:
+          requests:
+            cpu: 500m
+            memory: 16Mi

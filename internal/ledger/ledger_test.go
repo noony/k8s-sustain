@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
 	"testing"
 	"time"
 
@@ -206,8 +205,8 @@ func TestSettle_ClassifiesTheError(t *testing.T) {
 }
 
 // Each transient failure doubles the wait, up to the cap, however many
-// attempts pile up; the event names the time the wait ends, and the next pass
-// is due then.
+// attempts pile up; the event carries the attempt and the time the wait ends,
+// and the next pass is due then.
 func TestSettle_TransientBackoffGrowsToItsCap(t *testing.T) {
 	l, clk := onFakeClock()
 	member := deployment("web")
@@ -220,8 +219,8 @@ func TestSettle_TransientBackoffGrowsToItsCap(t *testing.T) {
 		if got := l.RequeueAfter("p", time.Hour); got != delay {
 			t.Fatalf("attempt %d: requeue after %v, want %v", i+1, got, delay)
 		}
-		if due := clk.Now().Add(delay).Format(time.RFC3339); !strings.Contains(v.Events[member].Message, due) {
-			t.Errorf("attempt %d: event %q does not name the retry at %s", i+1, v.Events[member].Message, due)
+		if ev, due := v.Events[member], clk.Now().Add(delay); ev.Attempt != i+1 || !ev.RetryAt.Equal(due) {
+			t.Errorf("attempt %d: event carries attempt %d retried at %s, want the retry at %s", i+1, ev.Attempt, ev.RetryAt, due)
 		}
 		clk.SetTime(clk.Now().Add(delay - time.Second))
 		if l.MayRun(member) {
@@ -249,9 +248,39 @@ func TestSettle_PermanentFailuresDoNotGrowTheBackoff(t *testing.T) {
 	if got := l.RequeueAfter("p", time.Hour); got != ledger.BaseRetryDelay {
 		t.Errorf("requeue after %v, want %v", got, ledger.BaseRetryDelay)
 	}
-	due := clk.Now().Add(ledger.BaseRetryDelay).Format(time.RFC3339)
-	if want := "Pod recycle failed: " + unavailable.Error() + ". Attempt 1 failed, retrying at " + due; v.Events[member].Message != want {
-		t.Errorf("event = %q, want %q", v.Events[member].Message, want)
+	if ev, due := v.Events[member], clk.Now().Add(ledger.BaseRetryDelay); ev.Attempt != 1 || !ev.RetryAt.Equal(due) {
+		t.Errorf("event carries attempt %d retried at %s, want a first attempt retried at %s", ev.Attempt, ev.RetryAt, due)
+	}
+}
+
+// The event recorder counts an event again, under its first message, when
+// the member, the reason and the action are those of one it holds. A failure
+// repeated on one step therefore says the same at every attempt, and a failure
+// on another step is another action.
+func TestSettle_ARepeatedFailureIsTheSameEvent(t *testing.T) {
+	l, _ := onFakeClock()
+	member := deployment("web")
+
+	first := settle(l, web, failedOn(member, workload.StepPatch, unavailable)).Events[member]
+	second := settle(l, web, failedOn(member, workload.StepPatch, unavailable)).Events[member]
+	other := settle(l, web, failedOn(member, workload.StepPrometheus, unavailable)).Events[member]
+
+	want := ledger.Event{
+		Reason:  "ReconciliationRetryScheduled",
+		Action:  "Recycle",
+		Message: "Pod recycle failed: " + unavailable.Error() + ". Transient error, retried with backoff",
+	}
+	for attempt, ev := range []ledger.Event{first, second} {
+		if ev.Attempt != attempt+1 {
+			t.Errorf("attempt %d: event carries attempt %d", attempt+1, ev.Attempt)
+		}
+		ev.Attempt, ev.RetryAt = 0, time.Time{}
+		if ev != want {
+			t.Errorf("attempt %d: event = %+v, want %+v", attempt+1, ev, want)
+		}
+	}
+	if other.Reason != want.Reason || other.Action != "Fetch" {
+		t.Errorf("failure on another step = %s/%s, want %s/Fetch", other.Reason, other.Action, want.Reason)
 	}
 }
 
@@ -261,9 +290,13 @@ func TestSettle_PermanentFailureEvent(t *testing.T) {
 
 	v := settle(l, web, failedOn(member, workload.StepStore, forbidden))
 
-	want := "Recommendation could not be stored for the webhook: " + forbidden.Error() + ". Permanent error, retried every reconcile without backoff"
-	if got := v.Events[member].Message; got != want {
-		t.Errorf("event = %q, want %q", got, want)
+	want := ledger.Event{
+		Reason:  "ReconciliationFailed",
+		Action:  "Store",
+		Message: "Recommendation could not be stored for the webhook: " + forbidden.Error() + ". Permanent error, retried every reconcile without backoff",
+	}
+	if got := v.Events[member]; got != want {
+		t.Errorf("event = %+v, want %+v", got, want)
 	}
 }
 

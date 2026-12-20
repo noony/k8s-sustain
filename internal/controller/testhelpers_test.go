@@ -101,18 +101,22 @@ func testFullScheme(t *testing.T) *runtime.Scheme {
 // reconcilerOn wires a PolicyReconciler around c with the bits
 // SetupWithManager would normally inject (patcher, recorder, ledger) and the
 // given inputs fetcher. The ledger's clock stands still: a test that needs
-// backoff to elapse gives the reconciler a ledger on a clock it controls.
+// backoff to elapse gives the reconciler a ledger on a clock it controls. The
+// recorder is verbose, so an event reads "<type> <reason> <action> <note>":
+// the action is what tells two events of one reason apart.
 func reconcilerOn(c client.Client, scheme *runtime.Scheme, inputs recommender.InputsFetcher, inPlace bool) *PolicyReconciler {
 	return &PolicyReconciler{
 		Client:                   c,
 		Scheme:                   scheme,
 		Inputs:                   inputs,
+		Capacity:                 recommendertest.StaticCapacity{},
+		Bounds:                   recommendertest.StaticBounds{},
 		Clock:                    clock.RealClock{},
 		Policies:                 governance.NewPolicyLister(nil),
 		ReconcileInterval:        time.Hour,
 		WorkloadConcurrencyLimit: 1,
 		InPlaceUpdates:           inPlace,
-		recorder:                 events.NewFakeRecorder(100),
+		recorder:                 &events.FakeRecorder{Events: make(chan string, 100), Verbose: true},
 		patcher:                  workload.New(c, inPlace),
 		ledger:                   ledger.New(clocktesting.NewFakePassiveClock(time.Now())),
 	}

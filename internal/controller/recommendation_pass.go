@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"golang.org/x/sync/errgroup"
+	corev1 "k8s.io/api/core/v1"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	sustainv1alpha1 "github.com/noony/k8s-sustain/api/v1alpha1"
@@ -24,6 +25,9 @@ type recommendation struct {
 	// both set only for a Computed outcome.
 	recs   map[string]workload.ContainerRecommendation
 	traces map[string]sustainv1alpha1.ContainerTrace
+	// withoutData is the resources the computation had no data for, which
+	// keep what the WorkloadRecommendation holds; set with recs.
+	withoutData map[string][]corev1.ResourceName
 	// inputs is what the identity was computed from, nil unless fetched.
 	inputs *recommender.WorkloadInputs
 	// autoscalers is what targets each of the identity's members, read for
@@ -32,6 +36,9 @@ type recommendation struct {
 	// err is why the inputs are unavailable, set only for a FetchFailed
 	// outcome.
 	err error
+	// variants is what the pass decided for the identity's variants, nil
+	// unless the identity was computed.
+	variants *wlrcache.Variants
 	computed
 }
 
@@ -57,7 +64,11 @@ type oomFloor struct {
 // decision is what the verdict records in the identity's
 // WorkloadRecommendation.
 func (rec recommendation) decision(departed bool) wlrcache.Decision {
-	return wlrcache.Decision{Departed: departed, Outcome: rec.outcome, Recs: rec.recs, Traces: rec.traces}
+	return wlrcache.Decision{
+		Departed: departed, Outcome: rec.outcome,
+		Recs: rec.recs, Traces: rec.traces, WithoutData: rec.withoutData,
+		Variants: rec.variants,
+	}
 }
 
 // recommend is the recommendation pass: one verdict per identity on the
@@ -78,7 +89,7 @@ func (r *PolicyReconciler) recommend(ctx context.Context, policy *sustainv1alpha
 	}
 
 	// One autoscaler snapshot per pass; it lists each namespace once, lazily.
-	assembled := recommender.Assemble(ctx, r.Inputs, autoscaler.NewNamespacedSnapshot(r.Client), r.Clock.Now, policy.Spec.RightSizing, ids)
+	assembled := recommender.Assemble(ctx, r.Inputs, autoscaler.NewNamespacedSnapshot(r.Client), r.Capacity, r.Bounds, r.Clock.Now, policy.Spec.RightSizing, ids)
 
 	var g errgroup.Group
 	g.SetLimit(r.WorkloadConcurrencyLimit)
@@ -94,6 +105,56 @@ func (r *PolicyReconciler) recommend(ctx context.Context, policy *sustainv1alpha
 		})
 	}
 	_ = g.Wait()
+	logUnsized(ctx, ids, assembled)
+	return out
+}
+
+// logUnsized logs, once per pass, the DaemonSets sized per node size that
+// have usage and no inputs for any size: the sign that the per-size recording
+// rules record nothing, as when kube-state-metrics' kube_pod_info or
+// kube_node_status_capacity is not scraped. Each keeps its Recommendation
+// over all nodes, which every pod gets: recording the pass takes their values
+// from the variants of the sizes the cluster has nodes of.
+func logUnsized(ctx context.Context, ids []*inventory.Identity, assembled []recommender.Assembled) {
+	var unsized []string
+	for k, a := range assembled {
+		if a.Err == nil && a.Variants != nil && len(a.Variants.BySize) == 0 && a.Request.Inputs().Resolved() {
+			unsized = append(unsized, ids[k].Key.Namespace+"/"+ids[k].Key.OwnerName)
+		}
+	}
+	if len(unsized) == 0 {
+		return
+	}
+	log.FromContext(ctx).Info("no data per node size for these DaemonSets, whose pods all get their Recommendation over all nodes; "+
+		"the per-size recording rules need kube_pod_info and kube_node_status_capacity from kube-state-metrics",
+		"daemonSets", unsized)
+}
+
+// computeVariants computes each of an assembled identity's variants, once
+// per node size, as computeIdentity computes its Request over all nodes. A
+// size that is Too young holds no values, and one whose inputs justify no
+// request at any age is left out, as a size without inputs is: wlrcache
+// treats both as a size without data.
+func computeVariants(a recommender.Assembled) *wlrcache.Variants {
+	if a.Variants == nil {
+		return &wlrcache.Variants{}
+	}
+	out := &wlrcache.Variants{
+		PerNodeSize: true,
+		Present:     a.Variants.Present,
+		BySize:      make(map[string]wlrcache.Variant, len(a.Variants.BySize)),
+	}
+	for _, v := range a.Variants.BySize {
+		res := recommender.Compute(v.Request)
+		if len(res.Recs) == 0 {
+			continue
+		}
+		variant := wlrcache.Variant{Since: v.Since}
+		if res.Outcome == recommender.Recommended {
+			variant.Recs, variant.Traces, variant.WithoutData = res.Recs, res.Traces, res.WithoutData
+		}
+		out.BySize[v.NodeSize] = variant
+	}
 	return out
 }
 
@@ -107,6 +168,7 @@ func computeIdentity(ctx context.Context, id *inventory.Identity, a recommender.
 	res := recommendation{
 		inputs:      a.Request.Inputs(),
 		autoscalers: a.Autoscaler,
+		variants:    computeVariants(a),
 		computed:    computed{autoscaler: &info, mismatch: len(a.Autoscaler.Disagreeing) > 0},
 	}
 	if res.mismatch {
@@ -125,6 +187,7 @@ func computeIdentity(ctx context.Context, id *inventory.Identity, a recommender.
 	case recommender.Recommended:
 		res.recs = out.Recs
 		res.traces = out.Traces
+		res.withoutData = out.WithoutData
 		res.oomFloors = oomFloorsOf(out.Traces, a.Request.Now())
 	}
 	return res

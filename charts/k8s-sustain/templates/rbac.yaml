@@ -70,6 +70,18 @@ rules:
   - apiGroups: [""]
     resources: [pods/eviction]
     verbs: [create]
+  # Nodes (read-only): a Recommendation is fitted to what the largest node
+  # its pod can land on holds (labels, taints and the Ready condition are
+  # read for that), and a DaemonSet gets one variant per node size. Nodes are
+  # never created, cordoned or drained.
+  - apiGroups: [""]
+    resources: [nodes]
+    verbs: [get, list, watch]
+  # LimitRanges (read-only): a Recommendation is kept within what its
+  # namespace's LimitRanges admit, or the apiserver would reject the pod.
+  - apiGroups: [""]
+    resources: [limitranges]
+    verbs: [get, list, watch]
   # HPA detection (read-only; listed per namespace for autoscaler coordination)
   - apiGroups: [autoscaling]
     resources: [horizontalpodautoscalers]
@@ -133,6 +145,16 @@ rules:
     verbs: [get, list, watch]
   - apiGroups: [""]
     resources: [namespaces, pods]
+    verbs: [get, list, watch]
+  # A Simulation is fitted to the largest node its pod can land on as the
+  # controller fits a Recommendation.
+  - apiGroups: [""]
+    resources: [nodes]
+    verbs: [get, list, watch]
+  # A Simulation is kept within its namespace's LimitRanges as the controller
+  # keeps a Recommendation.
+  - apiGroups: [""]
+    resources: [limitranges]
     verbs: [get, list, watch]
   - apiGroups: [""]
     resources: [events]

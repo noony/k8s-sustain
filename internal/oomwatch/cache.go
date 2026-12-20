@@ -44,9 +44,9 @@ type Cache struct {
 
 	mu      sync.RWMutex
 	entries map[Key]OOMRecord
-	// byWorkload indexes entries by identity so ByWorkload is O(containers)
-	// instead of O(N).
-	byWorkload map[promclient.WorkloadIdentity]map[string]struct{}
+	// byWorkload indexes entries by identity so ByWorkload and BySize are
+	// O(the identity's entries) instead of O(N).
+	byWorkload map[promclient.WorkloadIdentity]map[Key]struct{}
 	// resolved backs AlreadyResolved/MarkResolved: value is the mark time,
 	// aged out under the same ttl as entries and guarded by the same mu.
 	resolved map[resolvedEventKey]time.Time
@@ -85,7 +85,7 @@ func NewCacheWithLimit(ttl time.Duration, maxEntries int) *Cache {
 		ttl:        ttl,
 		maxEntries: maxEntries,
 		entries:    make(map[Key]OOMRecord),
-		byWorkload: make(map[promclient.WorkloadIdentity]map[string]struct{}),
+		byWorkload: make(map[promclient.WorkloadIdentity]map[Key]struct{}),
 		resolved:   make(map[resolvedEventKey]time.Time),
 	}
 }
@@ -228,23 +228,48 @@ func (c *Cache) markResolvedAt(now time.Time, podUID types.UID, container string
 	c.resolved[key] = now
 }
 
-// ByWorkload returns the records the cache holds for id, by container. The
-// map is always non-nil so callers can range over it without a nil check.
-// Whether a kill is still recent is the reader's call: the cache only drops
-// records older than its TTL.
+// ByWorkload returns the records the cache holds for id's kills on every
+// node, by container. The map is always non-nil so callers can range over it
+// without a nil check. Whether a kill is still recent is the reader's call:
+// the cache only drops records older than its TTL.
+func (c *Cache) ByWorkload(id promclient.WorkloadIdentity) map[string]*OOMRecord {
+	out := make(map[string]*OOMRecord)
+	c.read(id, func(key Key, rec *OOMRecord) {
+		if key.NodeSize == "" {
+			out[key.Container] = rec
+		}
+	})
+	return out
+}
+
+// BySize returns the records the cache holds for id's kills per node size, by
+// size then container.
+func (c *Cache) BySize(id promclient.WorkloadIdentity) map[string]map[string]*OOMRecord {
+	out := make(map[string]map[string]*OOMRecord)
+	c.read(id, func(key Key, rec *OOMRecord) {
+		if key.NodeSize == "" {
+			return
+		}
+		if out[key.NodeSize] == nil {
+			out[key.NodeSize] = make(map[string]*OOMRecord)
+		}
+		out[key.NodeSize][key.Container] = rec
+	})
+	return out
+}
+
+// read hands each of id's unexpired records to visit, as a copy.
 //
 // Reads run under RLock with the help of a secondary index keyed by workload,
 // so the recommender does not serialize against concurrent Record calls. Any
 // stale entries discovered along the way are deleted via a brief write lock
 // after the read pass completes.
-func (c *Cache) ByWorkload(id promclient.WorkloadIdentity) map[string]*OOMRecord {
-	out := make(map[string]*OOMRecord)
+func (c *Cache) read(id promclient.WorkloadIdentity, visit func(Key, *OOMRecord)) {
 	now := time.Now()
 
 	var stale []Key
 	c.mu.RLock()
-	for container := range c.byWorkload[id] {
-		key := Key{WorkloadIdentity: id, Container: container}
+	for key := range c.byWorkload[id] {
 		entry, ok := c.entries[key]
 		if !ok {
 			continue
@@ -254,7 +279,7 @@ func (c *Cache) ByWorkload(id promclient.WorkloadIdentity) map[string]*OOMRecord
 			continue
 		}
 		rec := entry
-		out[container] = &rec
+		visit(key, &rec)
 	}
 	c.mu.RUnlock()
 
@@ -265,7 +290,6 @@ func (c *Cache) ByWorkload(id promclient.WorkloadIdentity) map[string]*OOMRecord
 		}
 		c.mu.Unlock()
 	}
-	return out
 }
 
 // Size returns the number of cached entries, including stale-but-not-yet-swept
@@ -326,10 +350,10 @@ func (c *Cache) addIndexLocked(key Key) {
 	wk := key.WorkloadIdentity
 	set, ok := c.byWorkload[wk]
 	if !ok {
-		set = make(map[string]struct{})
+		set = make(map[Key]struct{})
 		c.byWorkload[wk] = set
 	}
-	set[key.Container] = struct{}{}
+	set[key] = struct{}{}
 }
 
 func (c *Cache) removeIndexLocked(key Key) {
@@ -338,7 +362,7 @@ func (c *Cache) removeIndexLocked(key Key) {
 	if !ok {
 		return
 	}
-	delete(set, key.Container)
+	delete(set, key)
 	if len(set) == 0 {
 		delete(c.byWorkload, wk)
 	}

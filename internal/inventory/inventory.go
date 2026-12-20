@@ -24,6 +24,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	sustainv1alpha1 "github.com/noony/k8s-sustain/api/v1alpha1"
+	"github.com/noony/k8s-sustain/internal/capacity"
 	"github.com/noony/k8s-sustain/internal/governance"
 	promclient "github.com/noony/k8s-sustain/internal/prometheus"
 	"github.com/noony/k8s-sustain/internal/wlrcache"
@@ -164,6 +165,9 @@ type Member struct {
 	Policy         string
 	Containers     []corev1.Container
 	InitContainers []corev1.Container
+	// Placement is what the member's pod template, or the bare pod itself,
+	// asks of the node its pods land on.
+	Placement capacity.Placement
 }
 
 // Take reads every identity in scope through r. Reads go through whatever r
@@ -297,6 +301,7 @@ func (b *builder) addWorkloads(ctx context.Context, kind string) error {
 			Policy:         d.PolicyName(),
 			Containers:     tmpl.Spec.Containers,
 			InitContainers: tmpl.Spec.InitContainers,
+			Placement:      capacity.PlacementOf(&tmpl.Spec),
 		})
 		return nil
 	})
@@ -323,6 +328,7 @@ func (b *builder) addBarePods(ctx context.Context) error {
 			Policy:         d.PolicyName(),
 			Containers:     pod.Spec.Containers,
 			InitContainers: pod.Spec.InitContainers,
+			Placement:      capacity.PlacementOf(&pod.Spec),
 		})
 		return nil
 	})

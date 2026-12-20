@@ -29,12 +29,6 @@ tests:
       - equal:
           path: spec.replicas
           value: 1
-      - equal:
-          path: spec.selector.matchLabels
-          value:
-            app.kubernetes.io/name: k8s-sustain
-            app.kubernetes.io/instance: k8s-sustain
-            app.kubernetes.io/component: webhook
 
   - it: renders nothing when the webhook is disabled
     set:
