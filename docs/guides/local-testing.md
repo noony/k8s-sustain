@@ -104,7 +104,7 @@ are deliberately oversized at `500m / 256Mi`.
 Same shape as `steady` but with extreme oversizing: `300m / 512Mi`
 requests for ~`50m / 40Mi` of usage.
 
-**Expected:** Aggressive downsizing — CPU to ~`60m`, memory to ~`50Mi`.
+**Expected:** Aggressive downsizing — CPU to ~`55m`, memory to ~`50Mi`.
 
 ### `underprovisioned`
 
@@ -254,7 +254,7 @@ kubectl get pod -n scenario-cronjob-long-running $POD \
 CronJob analogue of the `overprovisioned` Deployment scenario. Initial
 requests `300m / 512Mi`, actual per-run usage ~`50m / 40Mi` for ~90s.
 
-**Expected:** Aggressive downsizing — CPU to ~`60m`, memory to ~`50Mi`,
+**Expected:** Aggressive downsizing — CPU to ~`55m`, memory to ~`50Mi`,
 observed on each new run's pod (webhook-injected). The CronJob spec
 itself is unchanged.
 
@@ -270,7 +270,7 @@ it into the next run's pod. Under `OnCreate` the running pod is never touched
 (no history yet); the webhook creates a cold-start stub
 `WorkloadRecommendation` (`job-oneshot`). Re-apply the Job after `WINDOW`
 elapses — once the controller has filled the stub, the new run's pod is
-injected with the percentile-based recommendation (~`60m / 35Mi`).
+injected with the percentile-based recommendation (~`55m / 35Mi`).
 
 The re-applied Job object is only seconds old, but the 10-minute
 workload-age gate keys on the earlier of the Job's creation time and its
@@ -740,13 +740,26 @@ alone. `recurring.yaml`'s header holds the measured chronologies.
 - The first ~6 runs are admitted at the template's `500m / 256Mi` while the
   10-minute workload-age gate holds
   (`recommendation_skipped_total{reason="workload_too_young"}` climbs).
-- After the gate the percentile is computed over a mostly-empty series (a
-  ~30s pod every 120s): at `WINDOW=10m` CPU floors to `1m` with realistic
-  memory; at `WINDOW=2m` memory also collapses and every run is OOM-killed at
-  start. This is a known limitation of duty-cycled identities, not rescued by
-  the OOM floor (a `restartPolicy: Never` pod never gets a
-  `LastTerminationState`); use a window that spans several runs. See
+- After the gate each run counts for one CPU point, and a low one. A run is
+  over within a minute, before the
+  [CPU rate rule](../reference/recording-rules.md#k8s_sustaincontainer_cpu_usagerate1m)
+  is evaluated again, so the rule reads it once, through `rate()` over the two
+  samples it left: a third to two thirds of the ~`200m` it uses while it
+  runs. At `WINDOW=10m` the CPU request moves between ~`75m` and ~`130m` from
+  run to run, with realistic memory (~`62Mi`). At `WINDOW=2m` the window holds
+  a single run and the request follows its one point (~`60m` to ~`95m`). Every
+  run starts at the same second of the minute and reads low the same way, so
+  a longer window does not raise it. See
   [Standalone Pods & Identity Grouping](standalone-pods-and-grouping.md).
+- A run is counted only when kube-state-metrics is scraped while its pod
+  exists: that scrape is how `k8s_sustain:pod_workload` learns which identity
+  the pod reports into. The pod exists ~40s of every 120s and the bundled
+  scrape interval is 1m. When the scrape falls in the gap between two runs, no
+  run is mapped: the identity has no usage, `pod-etl-recurring` stays `NoData`
+  with no `status.containers`, and every run is admitted at the template's
+  `500m / 256Mi`. Which of the two an install gets depends on the second of
+  the minute at which its Prometheus scrapes kube-state-metrics, and holds
+  until Prometheus restarts.
 
 ```bash
 kubectl get pods -n scenario-recurring -l app=etl-recurring
@@ -814,8 +827,8 @@ kubectl get pod -n scenario-limitrange -l app=stress \
 
 ```text
 NAMESPACE                    POD                    CPUreq    CPUrec    MEMreq    MEMrec    RECYCLED
-scenario-overprovisioned     stress-xxxxx           1000m     62m       512Mi     48Mi      yes
-scenario-steady              stress-yyyyy           500m      230m      256Mi     115Mi     yes
+scenario-overprovisioned     stress-xxxxx           1000m     54m       512Mi     48Mi      yes
+scenario-steady              stress-yyyyy           500m      217m      256Mi     115Mi     yes
 ```
 
 The dashboard remains the richer source of truth — start a port-forward

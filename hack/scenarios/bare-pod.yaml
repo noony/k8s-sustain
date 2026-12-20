@@ -40,26 +40,26 @@
 # --reconcile-interval=30s. Timestamps and values read off the live objects
 # with kubectl, not a prediction:
 #
-#   09:36:41Z  pod admitted on the template's 500m / 256Mi (memory limit
+#   04:13:19Z  pod admitted on the template's 500m / 256Mi (memory limit
 #              256Mi). The webhook creates "pod-etl-daily" with an empty
 #              status; the controller's first pass then records
 #              status.outcome TooYoung: the identity is live, just dataless.
-#   ..09:46:41Z  MinWorkloadAge holds for the full 10 minutes. Every cycle
+#   ..04:23:19Z  MinWorkloadAge holds for the full 10 minutes. Every cycle
 #              logs `skipping recommendation: workload too young` with
 #              kind=Pod, and recommendation_skipped_total{
 #              reason="workload_too_young"} climbs once per cycle. That is
 #              direct evidence the gate now covers Pod-kind identities.
-#   09:47:13Z  first observation after the gate cleared: requests are already
-#              249m / 122Mi and the memory limit 183Mi. CPU and memory moved
-#              in the SAME resize, on the first cycle after the gate — not
-#              CPU first. The memory decrease (256Mi -> 122Mi request,
-#              256Mi -> 183Mi limit) was accepted outright: .status.resize
-#              was never set to Infeasible or Deferred at any sample, and
-#              restartCount stayed 0. metadata.uid was unchanged from
-#              admission through every later sample, confirming resize
-#              rather than recreation.
-#   09:50:04Z  CPU refines to 259m, then 274m at 09:53:57Z. Memory holds at
-#              122Mi / 183Mi.
+#   04:23:20Z  the first cycle after the gate cleared resizes the pod:
+#              requests 210m / 120Mi and the memory limit 180Mi. CPU and
+#              memory moved in the SAME resize — not CPU first. The memory
+#              decrease (256Mi -> 120Mi request, 256Mi -> 180Mi limit) was
+#              accepted outright: .status.resize was never set to Infeasible
+#              or Deferred at any sample, and restartCount stayed 0.
+#              metadata.uid was unchanged from admission through every later
+#              sample, confirming resize rather than recreation.
+#   ..04:39:26Z  the pod stays at 210m / 120Mi. The recommendation eases from
+#              210m down to 204m with the pod's usage (~175m), and a decrease
+#              that small is not applied.
 #
 # An earlier version of this file hedged that "CPU converges first" and that
 # "a memory decrease can be reported Infeasible/Deferred by the kubelet, in

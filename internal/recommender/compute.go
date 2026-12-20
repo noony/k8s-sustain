@@ -13,12 +13,12 @@ import (
 	"github.com/noony/k8s-sustain/internal/workload"
 )
 
-// MinWorkloadAge gates the first recommendation on a workload's age. The CPU
-// rate rule needs a few minutes after container start to stabilize;
-// recommending before that produces near-zero percentile values that get
-// floored to the hard minimum and trigger an immediate recycle on the next
-// reconcile. 10 minutes leaves headroom past the longest fallback window
-// (5m) used by k8s_sustain:container_cpu_usage:rate1m.
+// MinWorkloadAge gates the first recommendation on a workload's age. A
+// percentile over a workload's first minutes rests on a handful of one-minute
+// points, the first of which can read low, taken while its containers start:
+// recommending from them triggers a recycle on the next reconcile for a
+// number that does not describe the workload yet. 10 minutes leaves headroom
+// past the longest window (5m) read by k8s_sustain:container_cpu_usage:rate1m.
 //
 // A signal can excuse an identity's age: a recent OOM kill does, so a
 // crash-looping workload still receives a memory recommendation anchored on
@@ -36,11 +36,12 @@ const MinWorkloadAge = 10 * time.Minute
 //
 // Wall-clock age is a PROXY for sample stability, and the two come apart for
 // duty-cycled workloads: a bare pod running ~35s every 2 minutes clears the
-// 10-minute gate on ~3 minutes of runtime and lands on the hard floor anyway
-// (measurements in hack/scenarios/recurring.yaml). Left as is deliberately —
-// the alternative signal is a per-identity Prometheus subquery that cannot be
-// sharded, which is exactly what was removed to cut query load. The mitigation
-// is the configured window; see docs/guides/standalone-pods-and-grouping.md.
+// 10-minute gate on ~3 minutes of runtime, with one CPU point per run, each
+// read at a third to two thirds of the run's rate (measurements in
+// hack/scenarios/recurring.yaml). Left as is deliberately — the alternative
+// signal is a per-identity Prometheus subquery that cannot be sharded, which
+// is exactly what was removed to cut query load. The mitigation is the
+// configured window; see docs/guides/standalone-pods-and-grouping.md.
 //
 // The narrow hole: losing Prometheus data resets first observation while the
 // WLR keeps its old age, so the gate can pass an identity whose samples are

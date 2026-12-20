@@ -44,99 +44,103 @@
 #
 # ===========================================================================
 # MEASURED — kind cluster kind-k8s-sustain, k8s 1.35, WINDOW=10m (the harness
-# DEFAULT). Controller image k8s-sustain:dev, imageID
-# sha256:d204d82b3b1a150cba0743cbc38b10ed05de464c52f64a84ad93941ff1d0686e,
-# pod startTime 2026-08-11T09:35:39Z (byte-identical to a fresh build of the
-# branch). Every value below is read off live objects with kubectl.
+# DEFAULT), --reconcile-interval=30s, the chart's bundled Prometheus (cAdvisor
+# scraped every 20s, kube-state-metrics every 1m, recording rules evaluated
+# every 1m), 2026-11-29. Every value below is read off live objects with
+# kubectl, the usage figures off Prometheus.
 # ===========================================================================
 #
-#   10:38:00Z  WLR "pod-etl-recurring" created by the first run's admission.
-#   10:38–10:48  6 runs (one per 2 min), all admitted at the 500m/256Mi
-#              template, all Succeeded. The webhook logs "WorkloadRecommend-
-#              ation has no recommendable data; allowing pod with template
-#              resources" for each, and recommendation_skipped_total{
-#              reason="workload_too_young"} climbs every reconcile.
-#     <- the MinWorkloadAge gate (10 min) doing real work. Six clean
-#        template-resource runs is the evidence: without the gate the very
-#        first run would have landed in the next paragraph.
-#   10:48:08Z  gate clears (10 min after the WLR's creation). First real
-#              recommendation: cpu=1m, mem=62Mi/93Mi, source=prometheus.
-#     <- cpu=1m is the hard CPU MINIMUM, i.e. a near-floor recommendation, and
-#        it is a REAL currently-expected defect rather than a scenario bug:
-#        the gate is TIME-based, not DATA-VOLUME-based. A pod that runs 30s
-#        out of every 120s has contributed only ~2.5 minutes of container
-#        runtime by the time the 10-minute gate opens, so the CPU percentile
-#        is computed over a mostly-empty series and floors out.
-#        downsizeThreshold suppression (internal/workload/match.go) does
-#        NOT catch it: that rule suppresses SMALL decreases to avoid churn, so
-#        the larger the drop the more readily it goes through — the opposite
-#        of what would have helped.
-#   10:48–11:02  cpu stays pinned at 1m for the whole 14 minutes observed
-#              (7 more runs). Memory does NOT floor at this window: it stays
-#              realistic, oscillating only between 62Mi/93Mi and 53Mi/81408Ki,
-#              comfortably above the loadgen's fixed 50Mi buffer. Every run
-#              Succeeded; ZERO pods were killed.
-#     <- so at the default window the visible symptom is a sustained,
-#        undramatic near-floor CPU request, not a crash. It did not self-heal
-#        within the observation.
+#   04:16:00Z  WLR "pod-etl-recurring" created by the first run's admission.
+#   04:16–04:26  6 runs (one per 2 min), all admitted at the 500m/256Mi
+#              template, all Succeeded. status.outcome is TooYoung, the
+#              webhook logs "allowing pod without injection" for each, and
+#              recommendation_skipped_total{reason="workload_too_young"}
+#              climbs every reconcile.
+#     <- the MinWorkloadAge gate (10 min) doing real work.
+#   04:26:27Z  gate cleared (10 min after the WLR's creation): status.outcome
+#              NoData, no status.containers. The 04:28 and 04:30 runs are
+#              admitted at the template as well (webhook reason "nodata").
+#     <- no run had reached k8s_sustain:pod_workload. This Prometheus scraped
+#        kube-state-metrics at second 47.8 of the minute, and a run's pod
+#        exists from second 0 to about second 40 of an even minute: see
+#        MAPPING below.
+#   04:29:46Z  Prometheus restarted. It now scrapes kube-state-metrics at
+#              second 3.4, while each run's pod exists.
+#   04:31:38Z  first recommendation, from the 04:30 run alone: cpu=75m,
+#              mem=62Mi/93Mi. The 04:32 run is admitted at 75m / 62Mi.
+#   04:47–04:53  cpu moves with every run: 131m, 129m, 100m. Memory stays
+#              62Mi/93Mi. Every run Succeeded; ZERO pods were killed.
+#     <- each run used ~197m while it ran (the counter's rate between its own
+#        samples) and counted for ONE point, of 59m to 123m: see CPU below.
 #
-# Net at WINDOW=10m: one identity, no dead pods, and a CPU request stuck at
-# the floor. It is recorded here, not fixed — it is a property of the
-# MinWorkloadAge gate design (time since first-seen, not volume of samples
-# observed) applied to a workload whose duty cycle is thinner than its
-# wall-clock age, and nothing this file's RBAC/launcher/Policy can work
-# around.
+# Net at WINDOW=10m: one identity, no dead pods, realistic memory, and a CPU
+# request at a third to two thirds of what a run uses, moving from run to
+# run. It is recorded here, not fixed.
 #
 # ===========================================================================
-# WINDOW DEPENDENCE — read this before you believe any number above
+# CPU — why a run counts for one point, and a low one
+# ===========================================================================
+#
+# k8s_sustain:container_cpu_usage:rate1m measures the counter between the
+# last sample at one evaluation and the last sample at the previous one, a
+# minute earlier. A run here starts on the even minute and is over ~33s
+# later, before the rule's next evaluation: no evaluation has a sample of it
+# on both sides. The rule then reads the run once, at the evaluation that
+# follows it, through rate() over the last minute, which holds the two
+# samples the 20s scrape got of it, 12s to 19s apart. rate() divides by its
+# whole minute what the counter gained across little more than the samples'
+# own span, so the point reads lower the closer the two samples are. The
+# percentile runs over at most five such points per 10 minutes.
+#
+# A longer window does not raise it: every run starts at the same second of
+# the minute and reads low the same way. A run that straddles an evaluation
+# is read at its full rate instead. One did here: the scheduler held the
+# 04:34 run back for 30s on a full node, it ran from 04:34:33 to 04:35:03,
+# its point read 177m, and the recommendation was 183m–186m for as long as
+# the window held that point (04:36–04:46).
+#
+# ===========================================================================
+# MAPPING — why an install can get no recommendation at all
+# ===========================================================================
+#
+# A pod's usage reaches its identity only through k8s_sustain:pod_workload,
+# which knows a bare pod from kube_pod_annotations: from a kube-state-metrics
+# scrape taken while the pod object exists. The pod exists ~40s of every
+# 120s and the bundled scrape interval is 1m, at a second of the minute that
+# is fixed when Prometheus starts. Scraped inside the pod's life (second 3.4
+# above), every run is mapped. Scraped inside the gap (second 47.8 above),
+# none is, for CPU and memory alike: the identity stays NoData and every run
+# keeps the template's resources. To tell which one you have:
+#   curl -s localhost:9090/api/v1/query --data-urlencode \
+#     'query=count_over_time(k8s_sustain:pod_workload{namespace="scenario-recurring",owner_kind="Pod"}[10m])'
+# An empty result after a few runs is the second case.
+#
+# ===========================================================================
+# WINDOW DEPENDENCE
 # ===========================================================================
 #
 # The chronology above is WINDOW=10m, the harness default, i.e. what plain
-# `make test-scenario-recurring` gives you. WINDOW=2m produces a materially
-# DIFFERENT and much worse outcome. Both were measured on the same cluster,
-# the same controller image and this same launcher, back to back:
+# `make test-scenario-recurring` gives you. WINDOW=2m was measured right
+# after it on the same cluster, the same controller image and this same
+# launcher, with every run mapped:
 #
-#   WINDOW=10m (default) — CPU floors to 1m and stays there; memory stays
-#     realistic (53–62Mi request, 81–93Mi limit); every pod completes; no
-#     kills in 14 minutes of observation. Undramatic and long-lived.
+#   WINDOW=10m (default) — cpu 75m to 131m, moving from run to run; memory
+#     62Mi/93Mi; every pod completes.
 #
-#   WINDOW=2m — the gate clears (11:32:20Z) straight into a FULL near-floor
-#     recommendation: cpu=1m, mem=4Mi/6Mi. 4Mi/6Mi is far below the loadgen's
-#     fixed 50Mi buffer, so every subsequent pod is OOM-killed the instant it
-#     starts. Caught live on pod etl-recurring-1786448520:
-#       state.terminated = {exitCode: 137, reason: "OOMKilled",
-#                           startedAt == finishedAt == 2026-08-11T11:42:01Z}
-#       spec.resources   = {requests: {cpu: 1m, memory: 4Mi},
-#                           limits: {memory: 6Mi}}
-#     and this is SELF-SUSTAINING, not a blip: a pod that dies at t=0
-#     contributes no usable samples, so the 2-minute window stays empty and
-#     the floor re-derives itself every cycle. Observed unbroken from
-#     11:32:20Z to 11:50:46Z — 18 minutes, every run killed, no recovery.
-#     status.observedAt froze at 11:32:20Z (measured). The departed=true that
-#     follows is INFERRED, not timestamped: the sweep's grace period runs off
-#     the frozen ObservedAt, so it lapses ~10 minutes later even though the
-#     launcher is still ticking. Expect it to FLAP rather than stick —
-#     wlrcache.Ensure clears Departed unconditionally on any cycle that
-#     catches a pod of the identity alive, and these pods do briefly exist
-#     before they are killed. A single `kubectl get wlrec` reading either
-#     value is consistent with this scenario.
+#   WINDOW=2m — the window holds a single run, so the CPU request is that
+#     run's one point plus headroom and changes with every run: 65m, 75m,
+#     85m, 93m, 58m over five consecutive passes. Memory stays 62Mi/93Mi;
+#     every pod completes, none is OOM-killed.
 #
-#   NOT carried forward: an earlier revision of this file used a 60s schedule
-#     and never deleted its pods, and at WINDOW=2m that arrangement recovered
-#     within two cycles after a single kill. That chronology described a
-#     launcher that no longer exists here and is not a prediction for this
-#     one. Do not expect it.
-#
-# These pods are restartPolicy: Never and die exactly once: the live capture
-# above shows lastState {} and the kill in state.terminated. Both detection
+# These pods are restartPolicy: Never: one that is OOM-killed dies exactly
+# once, with lastState {} and the kill in state.terminated. Both detection
 # paths read a not-restarting container's current termination
 # (internal/oomwatch's oomKills, the Prometheus-side
 # k8s_sustain:container_oom_kills), but this launcher deletes the pod within
 # seconds of its kill, usually before kube-state-metrics scrapes it. The OOM
 # watcher can still see the kill before the pod is gone, and then the next
 # reconcile floors the memory above the limit the pod was killed at, for the
-# watcher's 30 minutes. The chronology above predates that and has not been
-# re-measured.
+# watcher's 30 minutes. No run was killed in the measurements above.
 #
 # ===========================================================================
 # WHAT TO WATCH, AND WHEN — read this before assuming a wait is a hang
@@ -191,8 +195,9 @@
 #      recommendation_skipped_total{reason="workload_too_young"} climbs every
 #      cycle — the gate working, not a bug. Same gate bare-pod.yaml documents.
 #
-#   4. CONVERGENCE, once (3) has cleared, does not happen — see MEASURED and
-#      WINDOW DEPENDENCE above. Expect a near-floor CPU request that persists.
+#   4. CONVERGENCE, once (3) has cleared, is partial — see MEASURED and CPU
+#      above. Expect realistic memory, and a CPU request at a third to two
+#      thirds of what a run uses, moving from run to run.
 #      Check the freshest pod each time, since every run is a new Pod object
 #      and the previous one has been deleted:
 #        kubectl get pod -n scenario-recurring \
@@ -219,23 +224,20 @@
 #      deliberately rather than by that coincidence, stop new arrivals:
 #        kubectl patch cronjob -n scenario-recurring launcher \
 #          -p '{"spec":{"suspend":true}}'
-#      MEASURED: suspended 11:02:30Z; the recommendation kept being recomputed
-#      as samples thinned (decaying to cpu=1m, mem=4Mi/6Mi) until ObservedAt
-#      froze at 11:07:39Z; departed=true first observed at 11:17:40Z, exactly
-#      10m01s later, with zero pods in the namespace and Containers RETAINED
-#      (the recommendation is still served, only Departed flips and ObservedAt
-#      stops moving). Budget ~15 minutes; the exact delay is 10 minutes after
-#      the LAST ObservedAt write, which depends on when the value last
-#      changed.
+#      MEASURED at WINDOW=2m: suspended 04:59:00Z. The last computation, at
+#      04:59:56Z, held the last run's one point: cpu=58m, mem=62Mi/93Mi. From
+#      05:01:57Z, the window having moved past that run, status.outcome is
+#      NoData with zero pods in the namespace, ObservedAt stays at 04:59:56Z
+#      and Containers are RETAINED as last computed (58m / 62Mi / 93Mi), with
+#      status.servableUntil a week later: the recommendation does not decay
+#      while its samples leave the window. At WINDOW=10m the same takes
+#      ~8 minutes longer.
 #        kubectl get wlrec -n scenario-recurring pod-etl-recurring \
 #          -o jsonpath='{.status.departed}{" "}{.status.observedAt}{"\n"}'
 #      Resume with: kubectl patch cronjob -n scenario-recurring launcher \
-#        -p '{"spec":{"suspend":false}}'. NOT OBSERVED, but expect trouble:
-#      by the time Departed flips, the retained recommendation has decayed to
-#      cpu=1m/4Mi/6Mi (measured above), so the webhook will admit the first
-#      resumed pod at 4Mi/6Mi. The 2m chronology in WINDOW DEPENDENCE shows
-#      what a pod admitted at those values does. Re-apply the scenario fresh
-#      instead if you want a clean identity.
+#        -p '{"spec":{"suspend":false}}'. The first resumed pod is injected
+#      with the retained recommendation as long as status.servableUntil has
+#      not passed (not observed here).
 #
 # Not in status.sh's generic table (it assumes a Deployment named "stress").
 
