@@ -1961,6 +1961,7 @@
 <h2 id="prometheus">Prometheus<a class="headerlink" href="#prometheus" title="Permanent link">&para;</a></h2>
 <p>k8s-sustain queries Prometheus for historical usage data. The chart bundles a <a href="https://github.com/prometheus-community/helm-charts/tree/main/charts/prometheus">Prometheus</a> instance by default, or you can point it at an existing Prometheus.</p>
 <p>If you bring your own Prometheus, make sure <strong>kube-state-metrics</strong> and <strong>cAdvisor</strong> metrics are scraped. The bundled Prometheus subchart restricts both jobs to an allowlist via <code>metric_relabel_configs</code> to keep TSDB cardinality low; bring-your-own deployments can do the same. <a href="../../reference/recording-rules/#signal-contracts">Signal contracts</a> lists the series each recommendation signal computes from; the others below feed the dashboard.</p>
+<p>It must be Prometheus <strong>2.53 or later</strong>, and with the Prometheus Operator, prometheus-operator <strong>0.78 or later</strong>: the CPU rate's rule group sets a <code>query_offset</code>, without which part of each container's CPU usage is in no recorded value. See the <a href="../../reference/recording-rules/#k8s_sustaincontainer_cpu_usagerate1m">CPU rate rule</a>.</p>
 <p>From <strong>kube-state-metrics</strong>:</p>
 <ul>
 <li><code>kube_pod_owner</code> — maps pods to their workload owner</li>

@@ -2807,7 +2807,7 @@ us pick any fractional CPU usage we want without violating that.</p>
 <p>Single Deployment producing ~200m CPU and ~100MiB memory. Initial requests
 are deliberately oversized at <code>500m / 256Mi</code>.</p>
 <p><strong>Expected:</strong> CPU request drops to ~<code>220m</code>, memory request drops to
-~<code>110Mi</code>, within <code>WINDOW + reconcile_interval</code>.</p>
+~<code>128Mi</code>, within <code>WINDOW + reconcile_interval</code>.</p>
 <h3 id="overprovisioned"><code>overprovisioned</code><a class="headerlink" href="#overprovisioned" title="Permanent link">&para;</a></h3>
 <p>Same shape as <code>steady</code> but with extreme oversizing: <code>300m / 512Mi</code>
 requests for ~<code>50m / 40Mi</code> of usage.</p>
@@ -2884,7 +2884,8 @@ subresource when the cluster supports it; otherwise they finish on their
 existing resources. New runs (every two minutes) spawn with updated
 requests injected by the webhook at admission. After
 <code>WINDOW + reconcile_interval</code> the CPU request drops to ~<code>220m</code> and
-memory to ~<code>110Mi</code>.</p>
+memory to ~<code>120Mi</code>: a 90-second run's working set stays near <code>104Mi</code>, below
+the <code>111Mi</code> the same load settles at in a long-lived pod.</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a><span class="c1"># CronJob spec is unchanged across reconciles (no controller patches)</span>
 <a id="__codelineno-4-2" name="__codelineno-4-2" href="#__codelineno-4-2"></a>kubectl<span class="w"> </span>get<span class="w"> </span>cronjob<span class="w"> </span>-n<span class="w"> </span>scenario-cronjob<span class="w"> </span>job<span class="w"> </span><span class="se">\</span>
 <a id="__codelineno-4-3" name="__codelineno-4-3" href="#__codelineno-4-3"></a><span class="w">  </span>-o<span class="w"> </span><span class="nv">jsonpath</span><span class="o">=</span><span class="s1">'{.spec.jobTemplate.spec.template.spec.containers[0].resources}'</span>
@@ -2936,7 +2937,7 @@ it into the next run's pod. Under <code>OnCreate</code> the running pod is never
 (no history yet); the webhook creates a cold-start stub
 <code>WorkloadRecommendation</code> (<code>job-oneshot</code>). Re-apply the Job after <code>WINDOW</code>
 elapses — once the controller has filled the stub, the new run's pod is
-injected with the percentile-based recommendation (~<code>55m / 35Mi</code>).</p>
+injected with the percentile-based recommendation (~<code>55m / 39Mi</code>).</p>
 <p>The re-applied Job object is only seconds old, but the 10-minute
 workload-age gate keys on the earlier of the Job's creation time and its
 <code>WorkloadRecommendation</code>'s, so the cached object carries the identity's age
@@ -3020,7 +3021,7 @@ oversized requests (<code>500m / 256Mi</code>) and ~<code>200m / ~100Mi</code> o
 <a id="__codelineno-11-2" name="__codelineno-11-2" href="#__codelineno-11-2"></a><span class="w">  </span><span class="p">|</span><span class="w"> </span>grep<span class="w"> </span>-E<span class="w"> </span><span class="s1">'evict|recycle|replacement'</span>
 </code></pre></div>
 <ul>
-<li>The CPU request drops to ~<code>220m</code> and memory to ~<code>110Mi</code> on every
+<li>The CPU request drops to ~<code>220m</code> and memory to ~<code>128Mi</code> on every
   replacement pod. Confirm uniformly across ordinals:</li>
 </ul>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-12-1" name="__codelineno-12-1" href="#__codelineno-12-1"></a><span class="k">for</span><span class="w"> </span>i<span class="w"> </span><span class="k">in</span><span class="w"> </span><span class="m">0</span><span class="w"> </span><span class="m">1</span><span class="w"> </span><span class="m">2</span><span class="p">;</span><span class="w"> </span><span class="k">do</span>
@@ -3056,7 +3057,7 @@ Deployment's own name is never used for Prometheus queries or the
 </code></pre></div>
 <ul>
 <li>After <code>WINDOW + reconcile_interval</code>, CPU request drops to ~<code>220m</code> and
-  memory to ~<code>110Mi</code> (identical target to <code>steady</code>, since the load profile
+  memory to ~<code>128Mi</code> (identical target to <code>steady</code>, since the load profile
   and <code>resourcesConfigs</code> match) — and the recommendation is only queryable
   under the renamed identity (<code>make port-forward</code> serves the dashboard on
   <code>:8090</code>):</li>
@@ -3148,7 +3149,7 @@ Burstable, which Kubernetes forbids through the <code>/resize</code> subresource
   eviction blocked by the PDB (429) is skipped and retried on the next
   reconcile.</li>
 <li>The replacement pods run <code>Burstable</code> with CPU request ~<code>220m</code> (no limit)
-  and memory request ~<code>110Mi</code> (limit ~<code>165Mi</code>).</li>
+  and memory request ~<code>128Mi</code> (limit ~<code>192Mi</code>).</li>
 </ul>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-19-1" name="__codelineno-19-1" href="#__codelineno-19-1"></a><span class="c1"># Guaranteed before the recycle, Burstable after</span>
 <a id="__codelineno-19-2" name="__codelineno-19-2" href="#__codelineno-19-2"></a>kubectl<span class="w"> </span>get<span class="w"> </span>pod<span class="w"> </span>-n<span class="w"> </span>scenario-qos-change<span class="w"> </span>-l<span class="w"> </span><span class="nv">app</span><span class="o">=</span>stress<span class="w"> </span><span class="se">\</span>
@@ -3292,7 +3293,7 @@ coexist.</p>
 <p><strong>Expected:</strong></p>
 <ul>
 <li>A <code>WorkloadRecommendation</code> is computed and cached with the same
-  convergence target as <code>steady</code> (~<code>220m</code> / ~<code>110Mi</code>):</li>
+  convergence target as <code>steady</code> (~<code>220m</code> / ~<code>128Mi</code>):</li>
 </ul>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-25-1" name="__codelineno-25-1" href="#__codelineno-25-1"></a>kubectl<span class="w"> </span>get<span class="w"> </span>wlrec<span class="w"> </span>-n<span class="w"> </span>scenario-recommend-only<span class="w"> </span>deployment-stress<span class="w"> </span>-o<span class="w"> </span>yaml
 </code></pre></div>
@@ -3377,7 +3378,7 @@ reference</a>).</p>
 <p><strong>Expected:</strong></p>
 <ul>
 <li><code>web</code>: CPU request drops from <code>500m</code> to ~<code>220m</code>, memory from <code>256Mi</code> to
-  ~<code>110Mi</code>, within <code>WINDOW + reconcile_interval</code> — exactly like <code>steady</code>,
+  ~<code>128Mi</code>, within <code>WINDOW + reconcile_interval</code> — exactly like <code>steady</code>,
   despite carrying no annotation of its own anywhere.</li>
 <li><code>opted-out</code>: requests stay pinned at <code>500m / 256Mi</code> forever; it is never
   reconciled.</li>
@@ -3412,8 +3413,8 @@ sets <code>noLimit</code> on CPU and a memory limit of three times the request.<
 <h2 id="observability">Observability<a class="headerlink" href="#observability" title="Permanent link">&para;</a></h2>
 <p><code>make test-scenario-status</code> prints a table:</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-32-1" name="__codelineno-32-1" href="#__codelineno-32-1"></a>NAMESPACE                    POD                    CPUreq    CPUrec    MEMreq    MEMrec    RECYCLED
-<a id="__codelineno-32-2" name="__codelineno-32-2" href="#__codelineno-32-2"></a>scenario-overprovisioned     stress-xxxxx           1000m     54m       512Mi     48Mi      yes
-<a id="__codelineno-32-3" name="__codelineno-32-3" href="#__codelineno-32-3"></a>scenario-steady              stress-yyyyy           500m      217m      256Mi     115Mi     yes
+<a id="__codelineno-32-2" name="__codelineno-32-2" href="#__codelineno-32-2"></a>scenario-overprovisioned     stress-xxxxx           300m      54m       512Mi     48Mi      yes
+<a id="__codelineno-32-3" name="__codelineno-32-3" href="#__codelineno-32-3"></a>scenario-steady              stress-yyyyy           500m      217m      256Mi     128Mi     yes
 </code></pre></div>
 <p>The dashboard remains the richer source of truth — start a port-forward
 and open <code>http://localhost:8090</code>:</p>
