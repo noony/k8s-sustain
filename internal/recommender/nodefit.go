@@ -3,8 +3,6 @@ package recommender
 import (
 	"cmp"
 	"context"
-	"encoding/json"
-	"fmt"
 	"math"
 	"math/big"
 	"slices"
@@ -36,6 +34,12 @@ const (
 	// an identity with several. A DaemonSet's variant, fitted to the nodes of
 	// its size, records none.
 	factCandidates = "candidates"
+	// factPlacement is where what the pod asks of a node was read
+	// (docs/adr/0019): the member's pods, or its pod template when it has
+	// none. Recorded beside factCandidates, for the same member.
+	factPlacement     = "placement"
+	placementPods     = "pods"
+	placementTemplate = "template"
 )
 
 // daemonSetKind is never fitted to a node its pod can land on: a DaemonSet's
@@ -53,21 +57,32 @@ type Capacity interface {
 	Sizes(ctx context.Context) (capacity.Sizes, error)
 }
 
+// landing is the nodes the pods of an identity asking one thing of a node can
+// land on.
+type landing struct {
+	capacity.Candidates
+	// placement is where the ask was read, placementPods or
+	// placementTemplate; empty for an identity without a member, which asks
+	// nothing.
+	placement string
+}
+
 // podFit is what the node fit judges a Request's containers against, as one
 // pod.
 type podFit struct {
-	// members holds, for each member of the identity that has any, the nodes
-	// its pod can land on; one entry of every node for an identity without a
-	// member. The pod is fitted to the node of each that holds its floors on
-	// which it keeps the most (on). None for a DaemonSet's variant.
-	members []capacity.Candidates
+	// members holds, for each distinct placement of each member of the
+	// identity, the nodes a pod asking it can land on; one entry of every
+	// node for an identity without a member. The pod is fitted to the node of
+	// each that holds its floors on which it keeps the most (on). None for a
+	// DaemonSet's variant.
+	members []landing
 	// capacity is what the pod is fitted to: for a DaemonSet's variant the
 	// nodes of its size, otherwise what on settled: unset before, and empty
 	// when no node holds the pod's floors.
 	capacity capacity.Room
-	// candidates is, per resource of capacity, how many nodes the member it
-	// comes from can land on. Unset for a DaemonSet's variant.
-	candidates map[corev1.ResourceName]int
+	// from is, per resource of capacity, the entry of members it comes from.
+	// Unset for a DaemonSet's variant.
+	from map[corev1.ResourceName]landing
 	// alone names the Request's classic init containers. Each runs before the
 	// pod's long-running containers, so it is fitted on its own.
 	alone map[string]struct{}
@@ -77,16 +92,16 @@ type podFit struct {
 	unsized []corev1.Container
 }
 
-// readCandidates starts reading, for each of ids spec fits, the nodes the pod
-// of each of its members can land on at at, and returns what waits for them
-// and answers them in ids' order: nil for an identity that is not fitted.
-// Members asking the same of a node share one answer. A failed read is logged
-// once and leaves every identity unfitted, as a failed autoscaler read leaves
-// one uncoordinated.
-func readCandidates(ctx context.Context, nodes Capacity, at time.Time, spec sustainv1alpha1.RightSizingSpec, ids []*inventory.Identity) (wait func() [][]capacity.Candidates) {
-	out := make([][]capacity.Candidates, len(ids))
+// readCandidates starts reading, for each of ids spec fits, the nodes its
+// pods can land on at at, once per distinct placement of each of its members,
+// and returns what waits for them and answers them in ids' order: nil for an
+// identity that is not fitted. Placements asking the same of a node share one
+// answer. A failed read is logged once and leaves every identity unfitted, as
+// a failed autoscaler read leaves one uncoordinated.
+func readCandidates(ctx context.Context, nodes Capacity, at time.Time, spec sustainv1alpha1.RightSizingSpec, ids []*inventory.Identity) (wait func() [][]landing) {
+	out := make([][]landing, len(ids))
 	if !slices.ContainsFunc(ids, func(id *inventory.Identity) bool { return fits(spec, id) }) {
-		return func() [][]capacity.Candidates { return out }
+		return func() [][]landing { return out }
 	}
 	done := make(chan struct{})
 	go func() {
@@ -96,66 +111,72 @@ func readCandidates(ctx context.Context, nodes Capacity, at time.Time, spec sust
 			if !fits(spec, id) {
 				continue
 			}
-			for _, pods := range placementsOf(id) {
-				key := placementKey(pods)
+			for _, a := range asksOf(id) {
+				key := ""
+				if len(a.pods) > 0 {
+					key = a.pods[0].Key()
+				}
 				candidates, ok := asked[key]
 				if !ok {
 					var err error
-					if candidates, err = nodes.Candidates(ctx, at, pods); err != nil {
+					if candidates, err = nodes.Candidates(ctx, at, a.pods); err != nil {
 						log.FromContext(ctx).Error(err, "reading the nodes' capacity failed; requests are not fitted to a node")
 						clear(out)
 						return
 					}
 					asked[key] = candidates
 				}
-				out[i] = append(out[i], candidates)
+				out[i] = append(out[i], landing{Candidates: candidates, placement: a.placement})
 			}
 		}
 	}()
-	return func() [][]capacity.Candidates {
+	return func() [][]landing {
 		<-done
 		return out
 	}
 }
 
-// placementsOf is what to ask the nodes for id: once per member its
-// containers come from, with what that member's pod asks of a node. An
-// identity without a member, Departed or one the inventory has not seen, asks
-// once and nothing of a node, so every node counts.
-func placementsOf(id *inventory.Identity) [][]capacity.Placement {
-	members := id.Contributors()
-	if len(members) == 0 {
-		return [][]capacity.Placement{nil}
-	}
-	out := make([][]capacity.Placement, len(members))
-	for i, m := range members {
-		out[i] = []capacity.Placement{m.Placement}
-	}
-	return out
+// ask is one question to the nodes: which of them a pod asking pods, one
+// placement or none, can land on.
+type ask struct {
+	pods      []capacity.Placement
+	placement string
 }
 
-// placementKey tells sets of placements apart; one that cannot be written is
-// its own.
-func placementKey(pods []capacity.Placement) string {
-	key, err := json.Marshal(pods)
-	if err != nil {
-		return fmt.Sprintf("%p", pods)
+// asksOf is what to ask the nodes for id: once per distinct placement of each
+// member its containers come from (docs/adr/0019). An identity without a
+// member, Departed or one the inventory has not seen, asks once and nothing
+// of a node, so every node counts.
+func asksOf(id *inventory.Identity) []ask {
+	members := id.Contributors()
+	if len(members) == 0 {
+		return []ask{{}}
 	}
-	return string(key)
+	var out []ask
+	for _, m := range members {
+		placement := placementTemplate
+		if m.PlacedByPods {
+			placement = placementPods
+		}
+		for _, p := range m.Placements {
+			out = append(out, ask{pods: []capacity.Placement{p}, placement: placement})
+		}
+	}
+	return out
 }
 
 func fits(spec sustainv1alpha1.RightSizingSpec, id *inventory.Identity) bool {
 	return spec.NodeFit != sustainv1alpha1.NodeFitDisabled && id.Key.OwnerKind != daemonSetKind
 }
 
-// podFitOf is how id's pod is fitted under spec to the nodes its members can
-// land on, nil when it is not: an identity spec does not fit, or one none of
-// whose members has a candidate node, for which no capacity is known. A
-// member without a candidate bounds nothing: a pool scaled to zero is not a
-// capacity of zero. An identity the inventory has not seen is one pod of
+// podFitOf is how id's pod is fitted under spec to the nodes its members' pods
+// can land on, nil when it is not: an identity spec does not fit, or one none
+// of whose placements has a candidate node, for which no capacity is known. A
+// placement without a candidate bounds nothing: a pool scaled to zero is not
+// a capacity of zero. An identity the inventory has not seen is one pod of
 // long-running containers.
-func podFitOf(spec sustainv1alpha1.RightSizingSpec, id *inventory.Identity, members []capacity.Candidates, bounds limitrange.Bounds) *podFit {
-	members = slices.DeleteFunc(slices.Clone(members), func(c capacity.Candidates) bool { return len(c.Offers) == 0 })
+func podFitOf(spec sustainv1alpha1.RightSizingSpec, id *inventory.Identity, members []landing, bounds limitrange.Bounds) *podFit {
+	members = slices.DeleteFunc(slices.Clone(members), func(l landing) bool { return len(l.Offers) == 0 })
 	if len(members) == 0 {
 		return nil
 	}
@@ -198,10 +219,10 @@ func fitOf(spec sustainv1alpha1.RightSizingSpec, id *inventory.Identity, bounds 
 // the pod one with room for the rounding wins, then the higher sum of the two
 // ratios, then the larger CPU. One node bounds both resources, so the bound
 // is a node the pod can run on, and a node that holds the pod as it is always
-// wins: nothing is trimmed then. The pod must fit each member, so with
-// several the capacity is, per resource, the tightest of their nodes. A
-// member none of whose nodes holds the floors bounds nothing, and with no
-// member left the pod is not fitted. fit itself is left as it is: a Request's
+// wins: nothing is trimmed then. The pod must fit wherever one of its
+// members' pods asks to land, so with several placements the capacity is, per
+// resource, the tightest of their nodes. A placement none of whose nodes
+// holds the floors bounds nothing, and with none left the pod is not fitted. fit itself is left as it is: a Request's
 // fit serves every instant of a history.
 func (fit *podFit) on(req Request, pod []containerSizing) *podFit {
 	if fit == nil || len(fit.members) == 0 {
@@ -213,7 +234,7 @@ func (fit *podFit) on(req Request, pod []containerSizing) *podFit {
 	floorCPU, floorMemory := fit.asks(cpuResource, pod, floor), fit.asks(memoryResource, pod, floor)
 	rounded := fit.asks(cpuResource, pod, req.roundedUp)
 	out := *fit
-	out.capacity, out.candidates = capacity.Room{}, map[corev1.ResourceName]int{}
+	out.capacity, out.from = capacity.Room{}, map[corev1.ResourceName]landing{}
 	for _, member := range fit.members {
 		holding := slices.DeleteFunc(slices.Clone(member.Offers), func(o capacity.Offer) bool {
 			return cpuResource.units(o.CPU) < floorCPU || memoryResource.units(o.Memory) < floorMemory
@@ -230,7 +251,7 @@ func (fit *podFit) on(req Request, pod []containerSizing) *podFit {
 		})
 		for name, free := range best.Room() {
 			if tightest, ok := out.capacity[name]; !ok || free.Cmp(tightest) < 0 {
-				out.capacity[name], out.candidates[name] = free, member.Nodes
+				out.capacity[name], out.from[name] = free, member
 			}
 		}
 	}
@@ -392,8 +413,11 @@ func (fit *podFit) together(res resourceKind, bound resource.Quantity, declared 
 		if held[i] {
 			st.Facts[factFloor] = s.floor.String()
 		}
-		if n, ok := fit.candidates[corev1.ResourceName(res)]; ok {
-			st.Facts[factCandidates] = strconv.Itoa(n)
+		if from, ok := fit.from[corev1.ResourceName(res)]; ok {
+			st.Facts[factCandidates] = strconv.Itoa(from.Nodes)
+			if from.placement != "" {
+				st.Facts[factPlacement] = from.placement
+			}
 		}
 		s.request, s.winner = fitted, -1
 		s.stages = append(s.stages, st)

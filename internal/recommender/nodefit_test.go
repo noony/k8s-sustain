@@ -64,15 +64,29 @@ func pool(name, cpu, memory string) corev1.Node {
 	}
 }
 
-// pinned is a member named name whose pod template selects the node pools
-// named pools.
+// pinned is a member named name without pods, whose pod template selects the
+// node pools named pools.
 func pinned(name string, pools ...string) inventory.Member {
 	return inventory.Member{
-		Object: &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: name}},
-		Placement: capacity.Placement{Required: &corev1.NodeSelector{NodeSelectorTerms: []corev1.NodeSelectorTerm{{
-			MatchExpressions: []corev1.NodeSelectorRequirement{{Key: "pool", Operator: corev1.NodeSelectorOpIn, Values: pools}},
-		}}}},
+		Object:     &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: name}},
+		Placements: []capacity.Placement{selecting(pools...)},
 	}
+}
+
+// running is a member named name whose pods ask, between them, for each of
+// asks: one set of node pools per distinct ask.
+func running(name string, asks ...[]string) inventory.Member {
+	m := inventory.Member{Object: &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: name}}, PlacedByPods: true}
+	for _, pools := range asks {
+		m.Placements = append(m.Placements, selecting(pools...))
+	}
+	return m
+}
+
+func selecting(pools ...string) capacity.Placement {
+	return capacity.Placement{Required: &corev1.NodeSelector{NodeSelectorTerms: []corev1.NodeSelectorTerm{{
+		MatchExpressions: []corev1.NodeSelectorRequirement{{Key: "pool", Operator: corev1.NodeSelectorOpIn, Values: pools}},
+	}}}}
 }
 
 func named(names ...string) []corev1.Container {
@@ -442,12 +456,14 @@ func TestNodeFit_ANodeThatHoldsThePodWins(t *testing.T) {
 	wantNoFit(t, res)
 }
 
-// An identity's pod must fit each of its members: each member's pod is fitted
-// to the node it keeps the most on among those its own pod template is
-// admitted on, and the capacity is the tightest of those. A member with no
-// node to land on, or none that holds the pod's floors, bounds nothing, and
-// an identity without a member asks nothing of a node.
-func TestNodeFit_SeveralMembersFitTheTightestOfTheirNodes(t *testing.T) {
+// An identity's pod must fit wherever its members' pods ask to land: for each
+// distinct placement, a member's pods' or its pod template's when it has
+// none, the pod is fitted to the node it keeps the most on among those the
+// placement is admitted on, and the capacity is the tightest of those. A
+// placement with no node to land on, or none that holds the pod's floors,
+// bounds nothing, and an identity without a member asks nothing of a node.
+// The stage says where the placement it was fitted to was read.
+func TestNodeFit_SeveralPlacementsFitTheTightestOfTheirNodes(t *testing.T) {
 	nodes := recommendertest.StaticCapacity{Nodes: []corev1.Node{
 		pool("small", "2", "64Gi"), pool("medium", "4", "64Gi"), pool("large", "16", "64Gi"),
 	}}
@@ -461,12 +477,37 @@ func TestNodeFit_SeveralMembersFitTheTightestOfTheirNodes(t *testing.T) {
 		{
 			"one member on the small and medium pools",
 			[]inventory.Member{pinned("api", "small", "medium")},
-			map[string]string{"capacity": "3960m", "candidates": "2"},
+			map[string]string{"capacity": "3960m", "candidates": "2", "placement": "template"},
 		},
 		{
 			"members on different pools",
 			[]inventory.Member{pinned("api", "large"), pinned("api-canary", "medium")},
-			map[string]string{"capacity": "3960m", "candidates": "1"},
+			map[string]string{"capacity": "3960m", "candidates": "1", "placement": "template"},
+		},
+		{
+			"a member whose pods ask for the medium pool",
+			[]inventory.Member{running("api", []string{"medium"})},
+			map[string]string{"capacity": "3960m", "candidates": "1", "placement": "pods"},
+		},
+		{
+			"a member whose pods ask for different pools",
+			[]inventory.Member{running("api", []string{"large"}, []string{"small", "medium"})},
+			map[string]string{"capacity": "3960m", "candidates": "2", "placement": "pods"},
+		},
+		{
+			"a member one of whose pods asks for a pool that does not hold what the pod uses",
+			[]inventory.Member{running("api", []string{"large"}, []string{"small"})},
+			nil,
+		},
+		{
+			"a member one of whose pods has no node to land on",
+			[]inventory.Member{running("api", []string{"arm"}, []string{"medium"})},
+			map[string]string{"capacity": "3960m", "candidates": "1", "placement": "pods"},
+		},
+		{
+			"a member with pods beside one without",
+			[]inventory.Member{running("api", []string{"large"}), pinned("api-canary", "medium")},
+			map[string]string{"capacity": "3960m", "candidates": "1", "placement": "template"},
 		},
 		{
 			"a member whose pool does not hold what the pod uses beside one on the large pool",
@@ -476,12 +517,12 @@ func TestNodeFit_SeveralMembersFitTheTightestOfTheirNodes(t *testing.T) {
 		{
 			"members on overlapping pools",
 			[]inventory.Member{pinned("api", "medium", "large"), pinned("api-canary", "small", "medium")},
-			map[string]string{"capacity": "3960m", "candidates": "2"},
+			map[string]string{"capacity": "3960m", "candidates": "2", "placement": "template"},
 		},
 		{
 			"a member with no node to land on beside one on the medium pool",
 			[]inventory.Member{pinned("api", "arm"), pinned("api-canary", "medium")},
-			map[string]string{"capacity": "3960m", "candidates": "1"},
+			map[string]string{"capacity": "3960m", "candidates": "1", "placement": "template"},
 		},
 		{"members none of which has a node to land on", []inventory.Member{pinned("api", "arm"), pinned("api-canary", "gpu")}, nil},
 		{"no member", nil, nil},
