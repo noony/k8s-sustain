@@ -2811,7 +2811,7 @@ are deliberately oversized at <code>500m / 256Mi</code>.</p>
 <h3 id="overprovisioned"><code>overprovisioned</code><a class="headerlink" href="#overprovisioned" title="Permanent link">&para;</a></h3>
 <p>Same shape as <code>steady</code> but with extreme oversizing: <code>300m / 512Mi</code>
 requests for ~<code>50m / 40Mi</code> of usage.</p>
-<p><strong>Expected:</strong> Aggressive downsizing — CPU to ~<code>60m</code>, memory to ~<code>50Mi</code>.</p>
+<p><strong>Expected:</strong> Aggressive downsizing — CPU to ~<code>55m</code>, memory to ~<code>50Mi</code>.</p>
 <h3 id="underprovisioned"><code>underprovisioned</code><a class="headerlink" href="#underprovisioned" title="Permanent link">&para;</a></h3>
 <p>Initial requests <code>50m / 32Mi</code>, <em>no limits</em>, actual usage ~<code>300m / 200Mi</code>.</p>
 <p><strong>Expected:</strong> CPU request grows to ~<code>330m</code>, memory to ~<code>230Mi</code>.</p>
@@ -2923,7 +2923,7 @@ Never</code> Job pod (k8s ≥ 1.35).</p>
 <h3 id="cronjob-overprovisioned"><code>cronjob-overprovisioned</code><a class="headerlink" href="#cronjob-overprovisioned" title="Permanent link">&para;</a></h3>
 <p>CronJob analogue of the <code>overprovisioned</code> Deployment scenario. Initial
 requests <code>300m / 512Mi</code>, actual per-run usage ~<code>50m / 40Mi</code> for ~90s.</p>
-<p><strong>Expected:</strong> Aggressive downsizing — CPU to ~<code>60m</code>, memory to ~<code>50Mi</code>,
+<p><strong>Expected:</strong> Aggressive downsizing — CPU to ~<code>55m</code>, memory to ~<code>50Mi</code>,
 observed on each new run's pod (webhook-injected). The CronJob spec
 itself is unchanged.</p>
 <h3 id="job"><code>job</code><a class="headerlink" href="#job" title="Permanent link">&para;</a></h3>
@@ -2936,7 +2936,7 @@ it into the next run's pod. Under <code>OnCreate</code> the running pod is never
 (no history yet); the webhook creates a cold-start stub
 <code>WorkloadRecommendation</code> (<code>job-oneshot</code>). Re-apply the Job after <code>WINDOW</code>
 elapses — once the controller has filled the stub, the new run's pod is
-injected with the percentile-based recommendation (~<code>60m / 35Mi</code>).</p>
+injected with the percentile-based recommendation (~<code>55m / 35Mi</code>).</p>
 <p>The re-applied Job object is only seconds old, but the 10-minute
 workload-age gate keys on the earlier of the Job's creation time and its
 <code>WorkloadRecommendation</code>'s, so the cached object carries the identity's age
@@ -3338,13 +3338,26 @@ alone. <code>recurring.yaml</code>'s header holds the measured chronologies.</p>
 <li>The first ~6 runs are admitted at the template's <code>500m / 256Mi</code> while the
   10-minute workload-age gate holds
   (<code>recommendation_skipped_total{reason="workload_too_young"}</code> climbs).</li>
-<li>After the gate the percentile is computed over a mostly-empty series (a
-  ~30s pod every 120s): at <code>WINDOW=10m</code> CPU floors to <code>1m</code> with realistic
-  memory; at <code>WINDOW=2m</code> memory also collapses and every run is OOM-killed at
-  start. This is a known limitation of duty-cycled identities, not rescued by
-  the OOM floor (a <code>restartPolicy: Never</code> pod never gets a
-  <code>LastTerminationState</code>); use a window that spans several runs. See
+<li>After the gate each run counts for one CPU point, and a low one. A run is
+  over within a minute, before the
+  <a href="../../reference/recording-rules/#k8s_sustaincontainer_cpu_usagerate1m">CPU rate rule</a>
+  is evaluated again, so the rule reads it once, through <code>rate()</code> over the two
+  samples it left: a third to two thirds of the ~<code>200m</code> it uses while it
+  runs. At <code>WINDOW=10m</code> the CPU request moves between ~<code>75m</code> and ~<code>130m</code> from
+  run to run, with realistic memory (~<code>62Mi</code>). At <code>WINDOW=2m</code> the window holds
+  a single run and the request follows its one point (~<code>60m</code> to ~<code>95m</code>). Every
+  run starts at the same second of the minute and reads low the same way, so
+  a longer window does not raise it. See
   <a href="../standalone-pods-and-grouping/">Standalone Pods &amp; Identity Grouping</a>.</li>
+<li>A run is counted only when kube-state-metrics is scraped while its pod
+  exists: that scrape is how <code>k8s_sustain:pod_workload</code> learns which identity
+  the pod reports into. The pod exists ~40s of every 120s and the bundled
+  scrape interval is 1m. When the scrape falls in the gap between two runs, no
+  run is mapped: the identity has no usage, <code>pod-etl-recurring</code> stays <code>NoData</code>
+  with no <code>status.containers</code>, and every run is admitted at the template's
+  <code>500m / 256Mi</code>. Which of the two an install gets depends on the second of
+  the minute at which its Prometheus scrapes kube-state-metrics, and holds
+  until Prometheus restarts.</li>
 </ul>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-29-1" name="__codelineno-29-1" href="#__codelineno-29-1"></a>kubectl<span class="w"> </span>get<span class="w"> </span>pods<span class="w"> </span>-n<span class="w"> </span>scenario-recurring<span class="w"> </span>-l<span class="w"> </span><span class="nv">app</span><span class="o">=</span>etl-recurring
 <a id="__codelineno-29-2" name="__codelineno-29-2" href="#__codelineno-29-2"></a>kubectl<span class="w"> </span>get<span class="w"> </span>wlrec<span class="w"> </span>-n<span class="w"> </span>scenario-recurring<span class="w"> </span>pod-etl-recurring<span class="w"> </span><span class="se">\</span>
@@ -3399,8 +3412,8 @@ sets <code>noLimit</code> on CPU and a memory limit of three times the request.<
 <h2 id="observability">Observability<a class="headerlink" href="#observability" title="Permanent link">&para;</a></h2>
 <p><code>make test-scenario-status</code> prints a table:</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-32-1" name="__codelineno-32-1" href="#__codelineno-32-1"></a>NAMESPACE                    POD                    CPUreq    CPUrec    MEMreq    MEMrec    RECYCLED
-<a id="__codelineno-32-2" name="__codelineno-32-2" href="#__codelineno-32-2"></a>scenario-overprovisioned     stress-xxxxx           1000m     62m       512Mi     48Mi      yes
-<a id="__codelineno-32-3" name="__codelineno-32-3" href="#__codelineno-32-3"></a>scenario-steady              stress-yyyyy           500m      230m      256Mi     115Mi     yes
+<a id="__codelineno-32-2" name="__codelineno-32-2" href="#__codelineno-32-2"></a>scenario-overprovisioned     stress-xxxxx           1000m     54m       512Mi     48Mi      yes
+<a id="__codelineno-32-3" name="__codelineno-32-3" href="#__codelineno-32-3"></a>scenario-steady              stress-yyyyy           500m      217m      256Mi     115Mi     yes
 </code></pre></div>
 <p>The dashboard remains the richer source of truth — start a port-forward
 and open <code>http://localhost:8090</code>:</p>

@@ -2090,10 +2090,27 @@ A one-off pod that never returns does not converge, which is intended. See
 <a href="../../concepts/workload-recommendations/#cold-start-stub-recommendations">Cold start</a>
 and <a href="../../concepts/workload-recommendations/#retention-for-ephemeral-workloads">Retention for ephemeral workloads</a>.</p>
 <p>For recurring tasks, keep the Policy <code>window</code> long relative to the task's
-period (the default <code>168h</code> is). A window of a few minutes can mostly contain
-the first seconds of runs and drive the recommendation to the floor; the
-<code>recurring</code> scenario in <a href="../local-testing/#recurring">Local testing</a> reproduces
-this.</p>
+period (the default <code>168h</code> is): a window of a few minutes holds a handful of
+runs, and the recommendation moves with each of them.</p>
+<p>A task that runs for less than a minute is seen through little data, whatever
+the window:</p>
+<ul>
+<li>Its CPU is read once, and usually low. The
+  <a href="../../reference/recording-rules/#k8s_sustaincontainer_cpu_usagerate1m">CPU rate rule</a>
+  reads a container gone within a minute through <code>rate()</code> over the few samples
+  it left, which gives a third to two thirds of the rate it ran at. Only a run
+  with a sample on each side of one of the rule's evaluations is read at its
+  full rate. Tasks that start at varying seconds of the minute include such
+  runs, and a high percentile over a long window finds them; tasks that always
+  start at the same second may never have one.</li>
+<li>It is counted only when kube-state-metrics is scraped while its pod exists,
+  which is how the recording rules learn which identity the pod reports into.
+  A pod created and deleted between two scrapes contributes nothing, CPU or
+  memory. When that is true of every run, the identity stays <code>NoData</code> and its
+  pods keep their template resources.</li>
+</ul>
+<p>The <code>recurring</code> scenario in <a href="../local-testing/#recurring">Local testing</a> shows
+both.</p>
 <h2 id="grouping-owned-workloads-bluegreen-example">Grouping owned workloads (blue/green example)<a class="headerlink" href="#grouping-owned-workloads-bluegreen-example" title="Permanent link">&para;</a></h2>
 <p>Set the same annotation on the pod template of each Deployment to group:</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a><span class="nt">spec</span><span class="p">:</span>

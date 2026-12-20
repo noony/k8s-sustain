@@ -2961,32 +2961,107 @@
 <p>Helper for rule 5: the kind of each pod's controller as <code>workload.ResolveControllerOwner</code> resolves it (the CronJob of a CronJob's Job, the Deployment or Rollout of a ReplicaSet, otherwise the controller's own kind), with no owner-name exclusion, so it has a row for every pod with a controller, overridden or not. Its last alternative selects every controller kind: filtering it would make rule 5 map the pods of a kind it leaves out as <code>Pod</code>. <code>go test ./hack/kindcontract</code> holds its ReplicaSet and Job selectors to the kinds the controller resolves them to, and fails when that last alternative gains an <code>owner_kind</code> matcher. Not meant to be queried directly.</p>
 <h3 id="k8s_sustaincontainer_cpu_usagerate1m"><code>k8s_sustain:container_cpu_usage:rate1m</code><a class="headerlink" href="#k8s_sustaincontainer_cpu_usagerate1m" title="Permanent link">&para;</a></h3>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a><span class="k">max</span><span class="w"> </span><span class="k">by</span><span class="w"> </span><span class="o">(</span><span class="nv">namespace</span><span class="p">,</span><span class="w"> </span><span class="nv">pod</span><span class="p">,</span><span class="w"> </span><span class="nv">container</span><span class="o">)</span><span class="w"> </span><span class="o">(</span>
-<a id="__codelineno-1-2" name="__codelineno-1-2" href="#__codelineno-1-2"></a><span class="w">  </span><span class="kr">rate</span><span class="o">(</span><span class="nv">container_cpu_usage_seconds_total</span><span class="p">{</span>
-<a id="__codelineno-1-3" name="__codelineno-1-3" href="#__codelineno-1-3"></a><span class="w">    </span><span class="nl">container</span><span class="o">!=</span><span class="p">"",</span>
-<a id="__codelineno-1-4" name="__codelineno-1-4" href="#__codelineno-1-4"></a><span class="w">    </span><span class="nl">container</span><span class="o">!=</span><span class="p">"</span><span class="s">POD</span><span class="p">",</span>
-<a id="__codelineno-1-5" name="__codelineno-1-5" href="#__codelineno-1-5"></a><span class="w">    </span><span class="nl">image</span><span class="o">!=</span><span class="p">"",</span>
-<a id="__codelineno-1-6" name="__codelineno-1-6" href="#__codelineno-1-6"></a><span class="w">    </span><span class="nl">node</span><span class="o">!=</span><span class="p">""</span>
-<a id="__codelineno-1-7" name="__codelineno-1-7" href="#__codelineno-1-7"></a><span class="w">  </span><span class="p">}[</span><span class="s">1m</span><span class="err">:</span><span class="s">10s</span><span class="p">]</span><span class="o">)</span>
-<a id="__codelineno-1-8" name="__codelineno-1-8" href="#__codelineno-1-8"></a><span class="o">)</span>
-<a id="__codelineno-1-9" name="__codelineno-1-9" href="#__codelineno-1-9"></a><span class="ow">or</span>
-<a id="__codelineno-1-10" name="__codelineno-1-10" href="#__codelineno-1-10"></a><span class="k">max</span><span class="w"> </span><span class="k">by</span><span class="w"> </span><span class="o">(</span><span class="nv">namespace</span><span class="p">,</span><span class="w"> </span><span class="nv">pod</span><span class="p">,</span><span class="w"> </span><span class="nv">container</span><span class="o">)</span><span class="w"> </span><span class="o">(</span>
-<a id="__codelineno-1-11" name="__codelineno-1-11" href="#__codelineno-1-11"></a><span class="w">  </span><span class="kr">rate</span><span class="o">(</span><span class="nv">container_cpu_usage_seconds_total</span><span class="p">{</span>
-<a id="__codelineno-1-12" name="__codelineno-1-12" href="#__codelineno-1-12"></a><span class="w">    </span><span class="nl">container</span><span class="o">!=</span><span class="p">"",</span>
-<a id="__codelineno-1-13" name="__codelineno-1-13" href="#__codelineno-1-13"></a><span class="w">    </span><span class="nl">container</span><span class="o">!=</span><span class="p">"</span><span class="s">POD</span><span class="p">",</span>
-<a id="__codelineno-1-14" name="__codelineno-1-14" href="#__codelineno-1-14"></a><span class="w">    </span><span class="nl">image</span><span class="o">!=</span><span class="p">"",</span>
-<a id="__codelineno-1-15" name="__codelineno-1-15" href="#__codelineno-1-15"></a><span class="w">    </span><span class="nl">node</span><span class="o">!=</span><span class="p">""</span>
-<a id="__codelineno-1-16" name="__codelineno-1-16" href="#__codelineno-1-16"></a><span class="w">  </span><span class="p">}[</span><span class="s">5m</span><span class="p">]</span><span class="o">)</span>
-<a id="__codelineno-1-17" name="__codelineno-1-17" href="#__codelineno-1-17"></a><span class="o">)</span>
+<a id="__codelineno-1-2" name="__codelineno-1-2" href="#__codelineno-1-2"></a><span class="w">  </span><span class="o">(</span>
+<a id="__codelineno-1-3" name="__codelineno-1-3" href="#__codelineno-1-3"></a><span class="w">    </span><span class="o">(</span>
+<a id="__codelineno-1-4" name="__codelineno-1-4" href="#__codelineno-1-4"></a><span class="w">      </span><span class="nv">container_cpu_usage_seconds_total</span><span class="p">{</span><span class="nl">container</span><span class="o">!=</span><span class="p">"",</span><span class="w"> </span><span class="nl">container</span><span class="o">!=</span><span class="p">"</span><span class="s">POD</span><span class="p">",</span><span class="w"> </span><span class="nl">image</span><span class="o">!=</span><span class="p">"",</span><span class="w"> </span><span class="nl">node</span><span class="o">!=</span><span class="p">""}</span>
+<a id="__codelineno-1-5" name="__codelineno-1-5" href="#__codelineno-1-5"></a><span class="w">      </span><span class="o">-</span><span class="w"> </span><span class="nv">container_cpu_usage_seconds_total</span><span class="p">{</span><span class="nl">container</span><span class="o">!=</span><span class="p">"",</span><span class="w"> </span><span class="nl">container</span><span class="o">!=</span><span class="p">"</span><span class="s">POD</span><span class="p">",</span><span class="w"> </span><span class="nl">image</span><span class="o">!=</span><span class="p">"",</span><span class="w"> </span><span class="nl">node</span><span class="o">!=</span><span class="p">""}</span><span class="w"> </span><span class="k">offset</span><span class="w"> </span><span class="s">1m</span>
+<a id="__codelineno-1-6" name="__codelineno-1-6" href="#__codelineno-1-6"></a><span class="w">    </span><span class="o">)</span>
+<a id="__codelineno-1-7" name="__codelineno-1-7" href="#__codelineno-1-7"></a><span class="w">    </span><span class="o">/</span>
+<a id="__codelineno-1-8" name="__codelineno-1-8" href="#__codelineno-1-8"></a><span class="w">    </span><span class="o">(</span>
+<a id="__codelineno-1-9" name="__codelineno-1-9" href="#__codelineno-1-9"></a><span class="w">      </span><span class="kr">timestamp</span><span class="o">(</span><span class="nv">container_cpu_usage_seconds_total</span><span class="p">{</span><span class="nl">container</span><span class="o">!=</span><span class="p">"",</span><span class="w"> </span><span class="nl">container</span><span class="o">!=</span><span class="p">"</span><span class="s">POD</span><span class="p">",</span><span class="w"> </span><span class="nl">image</span><span class="o">!=</span><span class="p">"",</span><span class="w"> </span><span class="nl">node</span><span class="o">!=</span><span class="p">""}</span><span class="o">)</span>
+<a id="__codelineno-1-10" name="__codelineno-1-10" href="#__codelineno-1-10"></a><span class="w">      </span><span class="o">-</span><span class="w"> </span><span class="kr">timestamp</span><span class="o">(</span><span class="nv">container_cpu_usage_seconds_total</span><span class="p">{</span><span class="nl">container</span><span class="o">!=</span><span class="p">"",</span><span class="w"> </span><span class="nl">container</span><span class="o">!=</span><span class="p">"</span><span class="s">POD</span><span class="p">",</span><span class="w"> </span><span class="nl">image</span><span class="o">!=</span><span class="p">"",</span><span class="w"> </span><span class="nl">node</span><span class="o">!=</span><span class="p">""}</span><span class="w"> </span><span class="k">offset</span><span class="w"> </span><span class="s">1m</span><span class="o">)</span>
+<a id="__codelineno-1-11" name="__codelineno-1-11" href="#__codelineno-1-11"></a><span class="w">    </span><span class="o">)</span>
+<a id="__codelineno-1-12" name="__codelineno-1-12" href="#__codelineno-1-12"></a><span class="w">    </span><span class="o">&gt;=</span><span class="w"> </span><span class="mi">0</span>
+<a id="__codelineno-1-13" name="__codelineno-1-13" href="#__codelineno-1-13"></a><span class="w">  </span><span class="o">)</span>
+<a id="__codelineno-1-14" name="__codelineno-1-14" href="#__codelineno-1-14"></a><span class="w">  </span><span class="ow">unless</span>
+<a id="__codelineno-1-15" name="__codelineno-1-15" href="#__codelineno-1-15"></a><span class="w">  </span><span class="kr">resets</span><span class="o">(</span><span class="nv">container_cpu_usage_seconds_total</span><span class="p">{</span><span class="nl">container</span><span class="o">!=</span><span class="p">"",</span><span class="w"> </span><span class="nl">container</span><span class="o">!=</span><span class="p">"</span><span class="s">POD</span><span class="p">",</span><span class="w"> </span><span class="nl">image</span><span class="o">!=</span><span class="p">"",</span><span class="w"> </span><span class="nl">node</span><span class="o">!=</span><span class="p">""}[</span><span class="s">2m</span><span class="p">]</span><span class="o">)</span><span class="w"> </span><span class="o">&gt;</span><span class="w"> </span><span class="mi">0</span>
+<a id="__codelineno-1-16" name="__codelineno-1-16" href="#__codelineno-1-16"></a><span class="o">)</span>
+<a id="__codelineno-1-17" name="__codelineno-1-17" href="#__codelineno-1-17"></a><span class="ow">or</span>
+<a id="__codelineno-1-18" name="__codelineno-1-18" href="#__codelineno-1-18"></a><span class="k">max</span><span class="w"> </span><span class="k">by</span><span class="w"> </span><span class="o">(</span><span class="nv">namespace</span><span class="p">,</span><span class="w"> </span><span class="nv">pod</span><span class="p">,</span><span class="w"> </span><span class="nv">container</span><span class="o">)</span><span class="w"> </span><span class="o">(</span>
+<a id="__codelineno-1-19" name="__codelineno-1-19" href="#__codelineno-1-19"></a><span class="w">  </span><span class="kr">rate</span><span class="o">(</span><span class="nv">container_cpu_usage_seconds_total</span><span class="p">{</span><span class="nl">container</span><span class="o">!=</span><span class="p">"",</span><span class="w"> </span><span class="nl">container</span><span class="o">!=</span><span class="p">"</span><span class="s">POD</span><span class="p">",</span><span class="w"> </span><span class="nl">image</span><span class="o">!=</span><span class="p">"",</span><span class="w"> </span><span class="nl">node</span><span class="o">!=</span><span class="p">""}[</span><span class="s">1m</span><span class="p">]</span><span class="o">)</span>
+<a id="__codelineno-1-20" name="__codelineno-1-20" href="#__codelineno-1-20"></a><span class="o">)</span>
+<a id="__codelineno-1-21" name="__codelineno-1-21" href="#__codelineno-1-21"></a><span class="ow">or</span>
+<a id="__codelineno-1-22" name="__codelineno-1-22" href="#__codelineno-1-22"></a><span class="k">max</span><span class="w"> </span><span class="k">by</span><span class="w"> </span><span class="o">(</span><span class="nv">namespace</span><span class="p">,</span><span class="w"> </span><span class="nv">pod</span><span class="p">,</span><span class="w"> </span><span class="nv">container</span><span class="o">)</span><span class="w"> </span><span class="o">(</span>
+<a id="__codelineno-1-23" name="__codelineno-1-23" href="#__codelineno-1-23"></a><span class="w">  </span><span class="kr">rate</span><span class="o">(</span><span class="nv">container_cpu_usage_seconds_total</span><span class="p">{</span><span class="nl">container</span><span class="o">!=</span><span class="p">"",</span><span class="w"> </span><span class="nl">container</span><span class="o">!=</span><span class="p">"</span><span class="s">POD</span><span class="p">",</span><span class="w"> </span><span class="nl">image</span><span class="o">!=</span><span class="p">"",</span><span class="w"> </span><span class="nl">node</span><span class="o">!=</span><span class="p">""}[</span><span class="s">5m</span><span class="p">]</span><span class="o">)</span>
+<a id="__codelineno-1-24" name="__codelineno-1-24" href="#__codelineno-1-24"></a><span class="w">  </span><span class="ow">and</span>
+<a id="__codelineno-1-25" name="__codelineno-1-25" href="#__codelineno-1-25"></a><span class="w">  </span><span class="kr">count_over_time</span><span class="o">(</span><span class="nv">container_cpu_usage_seconds_total</span><span class="p">{</span><span class="nl">container</span><span class="o">!=</span><span class="p">"",</span><span class="w"> </span><span class="nl">container</span><span class="o">!=</span><span class="p">"</span><span class="s">POD</span><span class="p">",</span><span class="w"> </span><span class="nl">image</span><span class="o">!=</span><span class="p">"",</span><span class="w"> </span><span class="nl">node</span><span class="o">!=</span><span class="p">""}[</span><span class="s">1m</span><span class="p">]</span><span class="o">)</span>
+<a id="__codelineno-1-26" name="__codelineno-1-26" href="#__codelineno-1-26"></a><span class="o">)</span>
 </code></pre></div>
-<p>Per-container CPU usage rate, no workload labels. Primary 1m window
-(a <code>[1m:10s]</code> subquery) preserves sub-5m bursts that a longer window would smooth away (matters
-for percentile-based rightsizing). Falls back to a 5m window for
-short-running pods (CronJobs, Jobs) whose lifetime is too brief to
-accumulate ≥2 samples in 1m. <code>max by (namespace, pod, container)</code>
-deduplicates cAdvisor's occasional double-emission (cgroup v1+v2
-hierarchies, scrape transitions) so downstream <code>*</code> joins don't break
-with many-to-many. <code>node!=""</code> drops cAdvisor series that briefly lose
-the node label during scrape transitions.</p>
+<p>Per-container CPU usage rate over one minute, no workload labels. A
+one-minute rate preserves the sub-5m bursts a longer window would smooth
+away (matters for percentile-based rightsizing). <code>max by (namespace, pod,
+container)</code> deduplicates cAdvisor's occasional double-emission (cgroup v1+v2
+hierarchies, scrape transitions) so downstream <code>*</code> joins don't break with
+many-to-many. <code>node!=""</code> drops cAdvisor series that briefly lose the node
+label during scrape transitions.</p>
+<p>The first operand is the counter's increase between two samples, the last
+one at this evaluation and the last one at the previous evaluation a minute
+earlier, divided by the time between those two samples' own timestamps.
+cAdvisor stamps its samples itself: at the bundled 20s scrape interval they
+land 10s to 45s apart, never on the rule's evaluation clock, and the time an
+increase really spans is the only divisor that gives its rate:</p>
+<ul>
+<li><code>rate()</code> over a subquery such as <code>[1m:10s]</code> re-stamps the samples on the
+  subquery's step. A constant load then reads anywhere from a third to one
+  and a half times its rate, which inflates every high percentile taken
+  over the rule.</li>
+<li><code>rate()</code> over a range selector such as <code>[1m]</code> extrapolates at most half a
+  sample gap beyond its window's first and last sample. It never reads a
+  constant load high, but reads it low whenever the window's edge falls in
+  a long gap between two samples, about a tenth low on average. It is the
+  second operand, for the evaluations the first has no value for.</li>
+</ul>
+<p>Consecutive evaluations share a sample: the one an evaluation measures from
+is the one the previous evaluation measured up to. Every increase of the
+counter is counted exactly once, so a sum or an average over the rule is the
+container's usage, as a high percentile over it is the container's rate.
+This holds only while the <code>offset</code> equals the group's <code>interval</code>.</p>
+<p>A value is recorded only at an evaluation with a sample newer than the
+previous one. The first operand that has a value gives it:</p>
+<table>
+<thead>
+<tr>
+<th>The container</th>
+<th>Recorded</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>has a new sample and one a minute earlier</td>
+<td>The rate between the two (first operand). An idle container reads <code>0</code>.</td>
+</tr>
+<tr>
+<td>has no new sample (it ended, or a scrape was missed)</td>
+<td>Nothing: both samples are the same one, the division is <code>0/0</code>, and <code>&gt;= 0</code> drops the <code>NaN</code>. After a missed scrape, the next evaluation's rate covers the whole gap. A container that ended has no series from the minute after its last sample.</td>
+</tr>
+<tr>
+<td>restarted in between</td>
+<td><code>rate()</code> over the last minute (second operand), which counts restarts. A restart zeroes the counter, so the difference is not a rate: <code>&gt;= 0</code> drops it when it is negative, and <code>unless resets(…[2m]) &gt; 0</code> when the new instance's counter has already passed the old one's. The 2m reach back to the sample the <code>offset</code> reads, so the second operand decides for two minutes after a restart.</td>
+</tr>
+<tr>
+<td>has no sample a minute earlier: its first minute, or its whole life when it is gone within a minute, as a short Job's pod is</td>
+<td><code>rate()</code> over the last minute (second operand). It is never above the counter's rate between the samples it holds, and reads lower the less of the minute those samples cover: a container seen through two samples 15s to 30s apart reads a third to two thirds of its rate.</td>
+</tr>
+<tr>
+<td>has a single sample in the last minute and no difference to take</td>
+<td>The 5m rate (third operand), which averages over 5m. At the bundled scrape interval this is rare.</td>
+</tr>
+</tbody>
+</table>
+<p>The 5m rate is recorded only for a container with a sample in the last
+minute (<code>and count_over_time(…[1m])</code>). Without that, it would go on recording
+a decaying rate for four minutes after a container's last sample, usage the
+first operand has already counted.</p>
+<p>At a container's two ends the sum over the rule runs slightly high. Its
+first value extrapolates to the evaluation, past the sample the next value
+measures from, and its last value is the rate over a final stretch shorter
+than the minute it is recorded for. Over a container's whole life that adds
+about 20 seconds of its usage on average, a minute at most.</p>
+<p>If you bring your own Prometheus, scrape cAdvisor at an interval under one
+minute, so that every evaluation has a new sample. At a longer interval the
+evaluations between two samples record nothing, and each recorded rate is
+the average since the previous sample, which smooths bursts shorter than
+the scrape interval.</p>
 <h3 id="k8s_sustaincontainer_cpu_usage_by_workloadrate1m"><code>k8s_sustain:container_cpu_usage_by_workload:rate1m</code><a class="headerlink" href="#k8s_sustaincontainer_cpu_usage_by_workloadrate1m" title="Permanent link">&para;</a></h3>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a><span class="nv">k8s_sustain</span><span class="err">:</span><span class="nv">container_cpu_usage</span><span class="err">:</span><span class="nv">rate1m</span>
 <a id="__codelineno-2-2" name="__codelineno-2-2" href="#__codelineno-2-2"></a><span class="o">*</span><span class="w"> </span><span class="k">on</span><span class="o">(</span><span class="nv">namespace</span><span class="p">,</span><span class="w"> </span><span class="nv">pod</span><span class="o">)</span><span class="w"> </span><span class="k">group_left</span><span class="o">(</span><span class="nv">owner_kind</span><span class="p">,</span><span class="w"> </span><span class="nv">owner_name</span><span class="o">)</span>

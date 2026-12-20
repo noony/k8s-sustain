@@ -2199,7 +2199,7 @@ requests apply on next pod creation via webhook injection.</p>
 <h2 id="stages">Stages<a class="headerlink" href="#stages" title="Permanent link">&para;</a></h2>
 <p>The recommender runs each container through the following stages, in order:</p>
 <ol>
-<li><strong>Workload-age gate.</strong> An identity younger than 10 minutes is skipped (<code>k8s_sustain_recommendation_skipped_total{reason="workload_too_young"}</code>, log <code>skipping recommendation: workload too young</code>), so a near-zero early percentile is never floored to the hard minimum (1m CPU / 1Mi memory) and injected.<ul>
+<li><strong>Workload-age gate.</strong> An identity younger than 10 minutes is skipped (<code>k8s_sustain_recommendation_skipped_total{reason="workload_too_young"}</code>, log <code>skipping recommendation: workload too young</code>), so a percentile over a workload's first few one-minute points, the first of which can read low while its containers start, is never injected.<ul>
 <li>Age is the <em>earliest</em> of the identity's members' <code>creationTimestamp</code>s and its <code>WorkloadRecommendation</code>'s, which records when k8s-sustain first saw the identity. A new member of an owner-name group, or a new pod of a bare-pod group, does not reset it.</li>
 <li>The <code>WorkloadRecommendation</code> is what lets ephemeral kinds pass: a standalone Job is re-created each run and a bare pod lives for one run, but their cache object persists across runs.</li>
 <li>All kinds are gated, bare pods included. The controller and the dashboard's simulations date the identity the same way.</li>

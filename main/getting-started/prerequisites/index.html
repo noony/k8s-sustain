@@ -1976,7 +1976,7 @@
 </ul>
 <p>From <strong>cAdvisor</strong>:</p>
 <ul>
-<li><code>container_cpu_usage_seconds_total</code> — CPU usage per container</li>
+<li><code>container_cpu_usage_seconds_total</code> — CPU usage per container. Scrape it at an interval under one minute: the <a href="../../reference/recording-rules/#k8s_sustaincontainer_cpu_usagerate1m">CPU rate rule</a> takes the rate between the samples of two evaluations a minute apart, and at a longer interval each rate it records is an average over the whole scrape interval, which smooths shorter bursts</li>
 <li><code>container_memory_working_set_bytes</code> — memory usage per container</li>
 <li><code>container_memory_max_usage_bytes</code> (cgroup v1) / <code>container_memory_peak_working_set_bytes</code> (cgroup v2) — peak memory between scrapes</li>
 <li><code>container_spec_memory_limit_bytes</code> — the memory limit of each container instance, whose last sample is the limit an OOM kill ended it at. Keep a label telling a restarted container's instances apart on it, such as cAdvisor's <code>id</code> (kube-prometheus-stack keeps it): a restarted container is a new cgroup, and without that label the <a href="../../reference/recording-rules/#k8s_sustaincontainer_oom_kill_limitbytes">killed-at limit</a> is recorded only for containers that never restart</li>
