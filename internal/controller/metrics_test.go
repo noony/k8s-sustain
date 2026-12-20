@@ -14,8 +14,8 @@ func TestNewMetricsRegistered(t *testing.T) {
 		name   string
 		labels []string
 	}{
-		{"k8s_sustain_recommended_cpu_cores", []string{"namespace", "owner_kind", "owner_name", "container", "container_kind", "policy"}},
-		{"k8s_sustain_recommended_memory_bytes", []string{"namespace", "owner_kind", "owner_name", "container", "container_kind", "policy"}},
+		{"k8s_sustain_recommended_cpu_cores", []string{"namespace", "owner_kind", "owner_name", "container", "container_kind", "policy", "node_size"}},
+		{"k8s_sustain_recommended_memory_bytes", []string{"namespace", "owner_kind", "owner_name", "container", "container_kind", "policy", "node_size"}},
 		{"k8s_sustain_workload_pods", []string{"namespace", "owner_kind", "owner_name"}},
 		{"k8s_sustain_workload_stale_pods", []string{"namespace", "owner_kind", "owner_name"}},
 		{"k8s_sustain_workload_retry_state", []string{"namespace", "owner_kind", "owner_name", "reason"}},
@@ -101,8 +101,8 @@ func seedMetricsForRegistrationCheck() {
 		name   = "metrics-registration-probe-workload"
 		policy = "metrics-registration-probe-policy"
 	)
-	recommendedCPUCores.WithLabelValues(ns, "Deployment", name, "c", containerKindRegular, policy).Set(0)
-	recommendedMemoryBytes.WithLabelValues(ns, "Deployment", name, "c", containerKindRegular, policy).Set(0)
+	recommendedCPUCores.WithLabelValues(ns, "Deployment", name, "c", containerKindRegular, policy, allNodes).Set(0)
+	recommendedMemoryBytes.WithLabelValues(ns, "Deployment", name, "c", containerKindRegular, policy, allNodes).Set(0)
 	workloadPods.WithLabelValues(ns, "Deployment", name).Set(0)
 	workloadStalePods.WithLabelValues(ns, "Deployment", name).Set(0)
 	workloadRetryState.WithLabelValues(ns, "Deployment", name, "test").Set(0)

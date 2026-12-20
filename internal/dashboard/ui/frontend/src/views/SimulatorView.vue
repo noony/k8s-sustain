@@ -31,6 +31,7 @@ import { simulateRangeBody, resolveRange, DEFAULT_RANGE, type TimeRange } from '
 import DurationCombobox from '../components/DurationCombobox.vue'
 import ResourceDiff from '../components/ResourceDiff.vue'
 import RecommendationTrace from '../components/RecommendationTrace.vue'
+import NodeSizeVariants from '../components/NodeSizeVariants.vue'
 import KpiCard from '../components/KpiCard.vue'
 import ErrorState from '../components/ErrorState.vue'
 import EmptyState from '../components/EmptyState.vue'
@@ -83,6 +84,8 @@ const form = reactive({
   coordination: false,
   anchor: '',
   excludeInit: false,
+  nodeFit: false,
+  keepIntegerCPU: false,
 })
 
 // The user's edits, sent as a merge patch onto the starting Policy's
@@ -119,6 +122,8 @@ const workloadSetting = {
   coordination: ['autoscalerCoordination', 'enabled'],
   anchor: ['autoscalerCoordination', 'replicaBudgetAnchor'],
   excludeInit: ['excludeInitContainers'],
+  nodeFit: ['nodeFit'],
+  keepIntegerCPU: ['keepIntegerCPU'],
 } as const satisfies Record<string, SettingPath>
 
 function edit<P extends SettingPath>(path: P, value: ValueAt<SimulationOverride, P>) {
@@ -166,6 +171,16 @@ function setExcludeInit(v: boolean) {
   form.excludeInit = v
   edit(workloadSetting.excludeInit, v)
 }
+function setNodeFit(v: boolean) {
+  form.nodeFit = v
+  edit(workloadSetting.nodeFit, v ? 'Largest' : 'Disabled')
+}
+// The server refuses the setting under any other CPU limit strategy.
+const integerCPUNeed = `Needs the CPU limit strategy "${limitModes.equalsToRequest.label}" or "${limitModes.keepLimitRequestRatio.label}"`
+function setKeepIntegerCPU(v: boolean) {
+  form.keepIntegerCPU = v
+  edit(workloadSetting.keepIntegerCPU, v)
+}
 
 // Never over a control the user edited: the response may predate the edit.
 function fill(eff: SimulationSettings) {
@@ -192,6 +207,8 @@ function fill(eff: SimulationSettings) {
   take(workloadSetting.coordination, (v) => (form.coordination = !!v))
   take(workloadSetting.anchor, (v) => (form.anchor = v == null ? '' : String(v)))
   take(workloadSetting.excludeInit, (v) => (form.excludeInit = !!v))
+  take(workloadSetting.nodeFit, (v) => (form.nodeFit = v === 'Largest'))
+  take(workloadSetting.keepIntegerCPU, (v) => (form.keepIntegerCPU = !!v))
 }
 
 const startingPoint = computed(() => {
@@ -358,6 +375,9 @@ function historyNotes(data: SimulationResult): string[] {
   const notes = ['Recommended as of each instant, the OOM floor as it stood then included.']
   if (data.effective.autoscalerCoordination.enabled) {
     notes.push("Coordinated with today's autoscaler at every instant: it has no history.")
+  }
+  if (data.effective.nodeFit === 'Largest') {
+    notes.push("Fitted to today's nodes at every instant: node capacity has no history.")
   }
   return notes
 }
@@ -723,6 +743,24 @@ onUnmounted(() => {
         />
         Exclude init containers
       </label>
+      <label class="sim-check">
+        <input
+          type="checkbox"
+          :checked="form.nodeFit"
+          data-test="node-fit"
+          @change="setNodeFit(($event.target as HTMLInputElement).checked)"
+        />
+        Fit requests to the largest node the pod can land on
+      </label>
+      <label class="sim-check" :title="integerCPUNeed">
+        <input
+          type="checkbox"
+          :checked="form.keepIntegerCPU"
+          data-test="integer-cpu"
+          @change="setKeepIntegerCPU(($event.target as HTMLInputElement).checked)"
+        />
+        Keep integer CPU
+      </label>
     </div>
   </div>
 
@@ -767,6 +805,10 @@ onUnmounted(() => {
           Computed from Prometheus alone: an OOM kill the controller's watcher saw in the last
           {{ formatSeconds(simData.liveOOMWindowSeconds) }}, not yet in Prometheus, raises the
           controller's memory floor but not this one.
+        </p>
+        <p v-if="simData.variants?.length" class="form-helper" data-test="all-nodes-note">
+          The all-nodes values, computed from the busiest pod on any node: what a pod gets on a node
+          whose size has no trusted variant below. The savings and the charts are theirs.
         </p>
         <div v-if="simAllContainers().length > 0" class="rec-grid">
           <div
@@ -818,6 +860,12 @@ onUnmounted(() => {
           </div>
         </div>
       </div>
+
+      <NodeSizeVariants
+        v-if="simData.variants?.length"
+        :variants="simData.variants"
+        :init-containers="simData.initContainers"
+      />
 
       <div class="charts-toolbar">
         <h2>Usage over time</h2>

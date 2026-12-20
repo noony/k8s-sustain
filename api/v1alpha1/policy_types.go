@@ -112,10 +112,13 @@ type ResourceConfig struct {
 	// DownsizeThreshold suppresses decreases smaller than max(percent% of current, minDecrease); defaults to 5% and 10m CPU / 15Mi memory when unset.
 	// +optional
 	DownsizeThreshold *DownsizeThreshold `json:"downsizeThreshold,omitempty"`
+	// UpsizeThreshold keeps a pod from being evicted for a request increase smaller than max(percent% of the current request, minIncrease); defaults to 5% and 10m CPU / 15Mi memory when unset. A resize in place applies every increase.
+	// +optional
+	UpsizeThreshold *UpsizeThreshold `json:"upsizeThreshold,omitempty"`
 }
 
 // DownsizeThreshold gates whether a resource decrease is large enough to
-// justify recycling a pod. Increases are never gated.
+// justify recycling a pod.
 type DownsizeThreshold struct {
 	// Percent is the minimum decrease as a percentage of the current value (default 5).
 	// +optional
@@ -125,6 +128,20 @@ type DownsizeThreshold struct {
 	// MinDecrease is the minimum decrease as an absolute quantity (default 10m for CPU, 15Mi for memory).
 	// +optional
 	MinDecrease *resource.Quantity `json:"minDecrease,omitempty"`
+}
+
+// UpsizeThreshold gates whether a request increase is large enough to justify
+// evicting a pod. It gates evictions alone: a pod that can be resized in place
+// gets every increase.
+type UpsizeThreshold struct {
+	// Percent is the minimum increase as a percentage of the current request (default 5).
+	// +optional
+	// +kubebuilder:validation:Minimum=0
+	// +kubebuilder:validation:Maximum=100
+	Percent *int32 `json:"percent,omitempty"`
+	// MinIncrease is the minimum increase as an absolute quantity (default 10m for CPU, 15Mi for memory).
+	// +optional
+	MinIncrease *resource.Quantity `json:"minIncrease,omitempty"`
 }
 
 // ResourcesConfigs groups CPU and memory recommendation configs.
@@ -137,11 +154,29 @@ type ResourcesConfigs struct {
 	Memory ResourceConfig `json:"memory,omitempty"`
 }
 
+// LastReadyPodPolicy is what the controller does with an eviction that would
+// leave a workload with no Ready pod.
+// +kubebuilder:validation:Enum=Keep;Evict
+type LastReadyPodPolicy string
+
+const (
+	// LastReadyPodKeep withholds the eviction: the pod keeps its resources
+	// until it is resized in place or replaced for another reason.
+	LastReadyPodKeep LastReadyPodPolicy = "Keep"
+	// LastReadyPodEvict evicts the pod, accepting that the workload serves
+	// nothing until the replacement is Ready.
+	LastReadyPodEvict LastReadyPodPolicy = "Evict"
+)
+
 // EvictionPolicy controls eviction-related behaviour during right-sizing.
 type EvictionPolicy struct {
 	// IgnoreAutoscalerSafeToEvictAnnotations evicts pods even when they carry cluster-autoscaler.kubernetes.io/safe-to-evict: "false".
 	// +optional
 	IgnoreAutoscalerSafeToEvictAnnotations bool `json:"ignoreAutoscalerSafeToEvictAnnotations,omitempty"`
+	// LastReadyPod is what happens to an eviction that would leave the workload with no Ready pod: Keep (the default, also when unset) withholds it, Evict goes ahead. A pod that is not Ready is evicted either way.
+	// +optional
+	// +kubebuilder:default=Keep
+	LastReadyPod LastReadyPodPolicy `json:"lastReadyPod,omitempty"`
 }
 
 // AutoscalerCoordination configures HPA/ScaledObject-aware request shaping.
@@ -158,6 +193,7 @@ type AutoscalerCoordination struct {
 }
 
 // RightSizingSpec defines how resource recommendations are computed and applied.
+// +kubebuilder:validation:XValidation:rule="!has(self.keepIntegerCPU) || !self.keepIntegerCPU || (has(self.resourcesConfigs) && has(self.resourcesConfigs.cpu) && has(self.resourcesConfigs.cpu.limits) && ((has(self.resourcesConfigs.cpu.limits.equalsToRequest) && self.resourcesConfigs.cpu.limits.equalsToRequest) || (has(self.resourcesConfigs.cpu.limits.keepLimitRequestRatio) && self.resourcesConfigs.cpu.limits.keepLimitRequestRatio)))",message="keepIntegerCPU requires the CPU limit strategy to be equalsToRequest or keepLimitRequestRatio",fieldPath=".keepIntegerCPU"
 type RightSizingSpec struct {
 	// Update configures which workload types are reconciled and how.
 	// +optional
@@ -174,7 +210,38 @@ type RightSizingSpec struct {
 	// RecommendOnly puts every workload governed by this policy in dry-run; it is ORed with the global --recommend-only flag.
 	// +optional
 	RecommendOnly bool `json:"recommendOnly,omitempty"`
+	// NodeFit keeps a pod's requests within what the largest node the pod can land on holds, never below what its signals read; Disabled leaves them as computed. The nodes a pod can land on are those Ready for 10 minutes, not cordoned, that satisfy its node selector and required node affinity and whose NoSchedule and NoExecute taints it tolerates; with none, nothing is fitted. A DaemonSet is never fitted this way: each of its variants is fitted to the nodes of its own size, and its all-nodes value is left as computed.
+	// +optional
+	// +kubebuilder:default=Largest
+	NodeFit NodeFit `json:"nodeFit,omitempty"`
+	// DaemonSetSizing says whether a DaemonSet gets, beside its Recommendation over all nodes, one variant per node size, computed from its pods on nodes of that size. AllNodes computes and stores the all-nodes Recommendation alone, and removes stored variants.
+	// +optional
+	// +kubebuilder:default=PerNodeSize
+	DaemonSetSizing DaemonSetSizing `json:"daemonSetSizing,omitempty"`
+	// KeepIntegerCPU rounds to an integer CPU the CPU request of every container declaring one whole number of CPUs, at least 1, as its CPU request and limit: up, or down where maxAllowed, the node fit or a LimitRange stops it, never below what the container uses; a request no integer CPU fits stays as computed. For pods the kubelet's static CPU manager gives exclusive cores.
+	// +optional
+	KeepIntegerCPU bool `json:"keepIntegerCPU,omitempty"`
 }
+
+// NodeFit says which node a Recommendation's requests are fitted to: Largest
+// is the largest node the pod can land on (docs/adr/0018).
+// +kubebuilder:validation:Enum=Largest;Disabled
+type NodeFit string
+
+const (
+	NodeFitLargest  NodeFit = "Largest"
+	NodeFitDisabled NodeFit = "Disabled"
+)
+
+// DaemonSetSizing says which nodes a DaemonSet's Recommendation is computed
+// over.
+// +kubebuilder:validation:Enum=PerNodeSize;AllNodes
+type DaemonSetSizing string
+
+const (
+	DaemonSetSizingPerNodeSize DaemonSetSizing = "PerNodeSize"
+	DaemonSetSizingAllNodes    DaemonSetSizing = "AllNodes"
+)
 
 // UpdateTypes defines the update mode for each supported workload kind.
 type UpdateTypes struct {

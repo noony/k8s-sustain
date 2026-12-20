@@ -73,17 +73,47 @@ type WorkloadRecommendationStatus struct {
 	// +optional
 	ServableUntil metav1.Time `json:"servableUntil,omitempty"`
 
-	// Containers maps container name to recommended resources.
+	// Containers maps container name to recommended resources. A resource a Computed pass had no data for keeps the request and limit it held, when the same Policy computed them and they are still servable.
 	// +optional
 	Containers map[string]ContainerRecommendation `json:"containers,omitempty"`
 
-	// Trace maps container name to how its recommended resources were derived, stage by stage, request then limit. Written with containers; a trace-only change does not cause a write.
+	// Trace maps container name to how its recommended resources were derived, stage by stage, request then limit. Written with containers; a trace-only change does not cause a write, except a resource starting or ceasing to be retained.
 	// +optional
 	Trace map[string]ContainerTrace `json:"trace,omitempty"`
+
+	// Variants maps a node size (`<cores>c-<GiB>Gi`) to the Recommendation of a DaemonSet for its pods on nodes of that size. Containers and trace stay the Recommendation over all nodes, which a pod on a node whose size has no variant with containers gets. Only a DaemonSet whose Policy sizes it per node size has any.
+	// +optional
+	Variants map[string]RecommendationVariant `json:"variants,omitempty"`
 
 	// ObservedResources maps container name to the requests and limits the container actually ran with when the recommendation was written.
 	// +optional
 	ObservedResources map[string]ObservedContainerResources `json:"observedResources,omitempty"`
+}
+
+// RecommendationVariant is a DaemonSet's Recommendation for one node size,
+// computed as the Recommendation over all nodes is, from the pods on nodes of
+// that size alone.
+type RecommendationVariant struct {
+	// Since is when the DaemonSet began to have data for this node size: first, or again after a pass that had none. Unset while the DaemonSet has no data for the size. The variant gets no containers until the size has been seen for 4 hours, or for the longer of the Policy's CPU and memory windows when that is shorter, and never sooner than a new workload is recommended, unless an OOM kill on a node of this size excuses it.
+	// +optional
+	Since metav1.Time `json:"since,omitempty"`
+
+	// LastSeen is when the cluster last had a node of this size, to within the interval a stored status is refreshed at. The variant is removed once that is longer ago than the retention window.
+	LastSeen metav1.Time `json:"lastSeen"`
+
+	// Containers maps container name to recommended resources for pods on nodes of this size. A resource a container holds no value for is served from the Recommendation over all nodes. Empty until the size is trusted, and again once the DaemonSet has no data for the size while the cluster has nodes of it.
+	// +optional
+	Containers map[string]ContainerRecommendation `json:"containers,omitempty"`
+
+	// Trace maps container name to how containers was derived, as status.trace does for the Recommendation over all nodes. Written with containers.
+	// +optional
+	Trace map[string]ContainerTrace `json:"trace,omitempty"`
+}
+
+// Trusted reports whether the variant holds values of its own. Until it
+// does, the pods on nodes of its size get the Recommendation over all nodes.
+func (v RecommendationVariant) Trusted() bool {
+	return len(v.Containers) > 0
 }
 
 // ContainerRecommendation is the per-container recommended resource set. An
@@ -106,7 +136,7 @@ type ContainerRecommendation struct {
 
 // ContainerTrace is the record of how one container's recommendation was
 // derived. A resource whose request is kept, or that had nothing to recommend
-// from, has none.
+// from and no stored value to retain, has none.
 type ContainerTrace struct {
 	// +optional
 	CPU *ResourceTrace `json:"cpu,omitempty"`
@@ -117,7 +147,7 @@ type ContainerTrace struct {
 // ResourceTrace is one resource's computation, stage by stage, in the order
 // the stages ran: the request's, then the limit's.
 type ResourceTrace struct {
-	// Request lists the stages that shaped the request: each signal's contribution, then headroom, the min/max clamp and autoscaler coordination. The last stage holds the request.
+	// Request lists the stages that shaped the request: each signal's contribution, then headroom, the min/max clamp and autoscaler coordination. The last stage holds the request. A resource retained for lack of data keeps the stages of its last computation, followed by a retained stage whose since fact is when it was first retained.
 	// +optional
 	Request []TraceStage `json:"request,omitempty"`
 
@@ -129,7 +159,7 @@ type ResourceTrace struct {
 // TraceStage is one stage of a resource's computation. A stage that did not
 // run is absent.
 type TraceStage struct {
-	// Stage names the stage: percentile, oomFloor, headroom, clamp, coordination, the limit strategy (keepLimit, noLimit, equalsToRequest, requestsLimitsRatio, keepLimitRequestRatio), guard, or another signal's name.
+	// Stage names the stage: percentile, oomFloor, headroom, clamp, coordination, the limit strategy (keepLimit, noLimit, equalsToRequest, requestsLimitsRatio, keepLimitRequestRatio), guard, retained, or another signal's name.
 	Stage string `json:"stage"`
 
 	// Value is what a signal contributed, before headroom or rounding; for any other stage, the request or the limit after it. Unset on a limit stage that leaves the container without a limit.

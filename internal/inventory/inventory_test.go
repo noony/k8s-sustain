@@ -11,6 +11,7 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -23,6 +24,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	sustainv1alpha1 "github.com/noony/k8s-sustain/api/v1alpha1"
+	"github.com/noony/k8s-sustain/internal/capacity"
 	"github.com/noony/k8s-sustain/internal/governance"
 	"github.com/noony/k8s-sustain/internal/inventory"
 	promclient "github.com/noony/k8s-sustain/internal/prometheus"
@@ -548,5 +550,42 @@ func TestAnIncompleteBasisFails(t *testing.T) {
 	zero := inventory.Basis{Policies: &governance.PolicyLister{}, Clock: basis().Clock}
 	if _, err := inventory.Take(context.Background(), c, inventory.Options{Basis: zero}); !errors.Is(err, governance.ErrNoPolicyLister) {
 		t.Errorf("Take with a zero-value lister: err = %v, want %v", err, governance.ErrNoPolicyLister)
+	}
+}
+
+// A member carries what its pod template asks of a node, a bare pod what its
+// own spec asks: the node selector, the required node affinity and the
+// tolerations, and nothing of a preferred affinity.
+func TestMembersCarryWhatTheirPodsAskOfANode(t *testing.T) {
+	required := &corev1.NodeSelector{NodeSelectorTerms: []corev1.NodeSelectorTerm{{
+		MatchExpressions: []corev1.NodeSelectorRequirement{{Key: "zone", Operator: corev1.NodeSelectorOpIn, Values: []string{"a"}}},
+	}}}
+	tolerations := []corev1.Toleration{{Key: "gpu", Operator: corev1.TolerationOpExists}}
+	pinned := corev1.PodSpec{
+		NodeSelector: map[string]string{"pool": "gpu"},
+		Tolerations:  tolerations,
+		Affinity: &corev1.Affinity{NodeAffinity: &corev1.NodeAffinity{
+			RequiredDuringSchedulingIgnoredDuringExecution: required,
+			PreferredDuringSchedulingIgnoredDuringExecution: []corev1.PreferredSchedulingTerm{{
+				Weight: 1, Preference: corev1.NodeSelectorTerm{MatchExpressions: required.NodeSelectorTerms[0].MatchExpressions},
+			}},
+		}},
+	}
+	api := deployment("prod", "api", base, optIn("p"), container("app", ""))
+	api.Spec.Template.Spec.NodeSelector, api.Spec.Template.Spec.Tolerations, api.Spec.Template.Spec.Affinity = pinned.NodeSelector, pinned.Tolerations, pinned.Affinity
+	run := barePod("prod", "etl-run-1", base, grouped("p", "etl"), container("app", ""))
+	run.Spec.NodeSelector, run.Spec.Tolerations, run.Spec.Affinity = pinned.NodeSelector, pinned.Tolerations, pinned.Affinity
+	anywhere := deployment("prod", "web", base, optIn("p"), container("app", ""))
+
+	snap := take(t, inventory.Options{}, everyKind("p"), api, run, anywhere)
+
+	want := capacity.Placement{NodeSelector: pinned.NodeSelector, Required: required, Tolerations: tolerations}
+	for _, k := range []promclient.WorkloadIdentity{key("prod", "Deployment", "api"), key("prod", "Pod", "etl")} {
+		if got := lookup(t, snap, k).Members[0].Placement; !equality.Semantic.DeepEqual(got, want) {
+			t.Errorf("%v placement = %+v, want %+v", k, got, want)
+		}
+	}
+	if got := lookup(t, snap, key("prod", "Deployment", "web")).Members[0].Placement; !equality.Semantic.DeepEqual(got, capacity.Placement{}) {
+		t.Errorf("web placement = %+v, want none: its template asks nothing of a node", got)
 	}
 }

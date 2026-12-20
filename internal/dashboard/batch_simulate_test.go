@@ -48,7 +48,7 @@ func newBatchSimulateServer(t *testing.T, inputs recommender.InputsFetcher, coun
 		objs = append(objs, d)
 	}
 	c := fake.NewClientBuilder().WithScheme(config.Scheme()).WithObjects(objs...).Build()
-	return &Server{Policies: governance.NewPolicyLister(nil), Clock: clock.RealClock{}, K8sClient: c, Logger: testLogger(t), PromClient: &fakePromClient{}, Inputs: inputs}
+	return &Server{Policies: governance.NewPolicyLister(nil), Clock: clock.RealClock{}, K8sClient: c, Logger: testLogger(t), PromClient: &fakePromClient{}, Inputs: inputs, Capacity: recommendertest.StaticCapacity{}, Bounds: recommendertest.StaticBounds{}}
 }
 
 func batchID(name string) promclient.WorkloadIdentity {

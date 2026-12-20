@@ -74,7 +74,7 @@ func (r *PolicyReconciler) recordConflicted(ctx context.Context, policyName stri
 			continue
 		}
 		decision := wlrcache.Decision{Outcome: sustainv1alpha1.OutcomeConflicted}
-		if err := wlrcache.Record(ctx, r.Client, id.Recommendation, decision, now, r.lifetimes()); err != nil {
+		if _, err := wlrcache.Record(ctx, r.Client, id.Recommendation, decision, now, r.lifetimes()); err != nil {
 			logger.V(1).Info("failed to record the Conflicted outcome", "name", id.Recommendation.Name,
 				"namespace", id.Recommendation.Namespace, "err", err)
 		}

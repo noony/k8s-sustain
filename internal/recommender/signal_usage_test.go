@@ -35,7 +35,7 @@ func TestUsage_QueryReadsItsResourcesPercentileAndWindow(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := tc.signal.query(tc.cfg, dottedShard); got != tc.want {
+			if got := tc.signal.query(tc.cfg, dottedShard, false); got != tc.want {
 				t.Errorf("got  %s\nwant %s", got, tc.want)
 			}
 		})

@@ -28,6 +28,10 @@ An identity whose members are governed by different Policies. No Policy governs 
 **Too young**:
 An identity younger than its Policy's minimum age, which gets no Recommendation yet.
 
+**Node size**:
+A node's CPU cores and its memory rounded to the GiB. Nodes of one size are treated alike.
+_Avoid_: instance type, node pool, node group
+
 ### Recommendations
 
 **Policy**:
@@ -38,22 +42,26 @@ The stored record of one identity's Recommendation, the Policy that computed it,
 _Avoid_: cache entry, wlrec (outside kubectl)
 
 **Recommendation**:
-The requests and limits an identity's pods should run, as held in its WorkloadRecommendation. It is served only to pods of the Policy that computed it: an identity another Policy adopts gets none until that Policy computes its own. It is served until the time the controller stamped when storing it: a staleness budget past its last computation for a live identity, the retention window for a Departed or Conflicted one. Applying it (resizing, evicting, injecting) is a separate step that recommend-only, OnCreate or a suppressed decrease can withhold; a change to limits alone resizes pods in place or waits for their replacements, never evicting one; and applying never leaves a container's request above its limit: where it would, the limit is raised to the request.
+The requests and limits an identity's pods should run, as held in its WorkloadRecommendation. A DaemonSet's holds one variant per node size beside its all-nodes value. It fits the largest node its pod can land on, one node for both CPU and memory, never below what its signals read; when no such node holds what the pod uses, it is left unfitted. It satisfies the LimitRanges of its namespace, which win over the Policy's own bounds. A resource a pass has no data for keeps the value it had. It is served only to pods of the Policy that computed it: an identity another Policy adopts gets none until that Policy computes its own. It is served until the time the controller stamped when storing it: a staleness budget past its last computation for a live identity, the retention window for a Departed or Conflicted one. Applying it (resizing, evicting, injecting) is a separate step that recommend-only, OnCreate, a suppressed decrease or an eviction that would take a workload's last Ready pod can withhold; a change to limits alone, or a request increase too small to evict for, resizes pods in place or waits for their replacements, never evicting one; and applying never leaves a container's request above its limit: where it would, the limit is raised to the request.
 _Avoid_: applied recommendation, current recommendation
+
+**Variant**:
+The Recommendation of a DaemonSet for one node size, computed like any Recommendation from the pods on nodes of that size. A pod gets the variant of its node's size, or the DaemonSet's all-nodes Recommendation while that size has none, and for a resource the variant holds no value for. A variant whose size has nodes and no data loses its values.
+_Avoid_: per-node recommendation, size bucket
 
 **Signal**:
 An observed input that contributes one stage to a Recommendation: the CPU and memory usage of the busiest replica, which set the requests, and recent OOM kills, which can only raise the memory request and excuse a Too young identity. A signal's stage shapes either a request or a limit. Of the signals that set a request, the highest contribution wins; one that adjusts a request or shapes a limit can only raise it. An identity whose usage cannot be read gets no Recommendation; one whose OOM kills cannot be read is recommended without them.
 _Avoid_: metric, input (when one source is meant)
 
 **Trace**:
-The record of how a Recommendation was derived: for each container and resource, the stages that ran, in order, each with its value and its own facts — on the request (each signal's contribution, headroom, min/max clamp, autoscaler coordination and its factors), then on the limit (the Policy's limit strategy, any signal that raises the limit, and the guard that raises a limit below the request to the request). Stored in the WorkloadRecommendation with the Recommendation it explains, never on its own.
+The record of how a Recommendation was derived: for each container and resource, the stages that ran, in order, each with its value and its own facts — on the request (each signal's contribution, headroom, min/max clamp, autoscaler coordination and its factors, the fit to the largest node the pod can land on, the bound of the namespace's LimitRanges, the rounding to integer CPU a Policy asks for), then on the limit (the Policy's limit strategy, any signal that raises the limit, the bound of the namespace's LimitRanges, and the guard that raises a limit below the request to the request). Stored in the WorkloadRecommendation with the Recommendation it explains, never on its own.
 _Avoid_: breakdown, explanation, debug info
 
 **Running resources**:
-The requests and limits a pod is actually running with.
+The requests and limits a pod is actually running with: what the kubelet enacted, which lags the pod's spec while a resize is staged.
 
 **Simulation**:
-A recommendation recomputed on demand by the dashboard: the computation the controller would run for an identity, from its governing Policy's settings or another Policy's, with any what-if changes merged in. With none, it differs from the controller's only by the OOM kills the controller has seen live and Prometheus does not hold yet. Its history is the same computation at each past instant of a range, request and limit, from what every signal read as of that instant; only what has no history, the autoscaler it coordinates with and the containers' own requests and limits, is today's. It is never what gets applied.
+A recommendation recomputed on demand by the dashboard: the computation the controller would run for an identity, from its governing Policy's settings or another Policy's, with any what-if changes merged in. With none, it differs from the controller's only by the OOM kills the controller has seen live and Prometheus does not hold yet. Its history is the same computation at each past instant of a range, request and limit, from what every signal read as of that instant; only what has no history, the autoscaler it coordinates with, the nodes it is fitted to, the LimitRanges of its namespace and the containers' own requests and limits, is today's. It is never what gets applied.
 _Avoid_: preview, dry-run (dry-run means recommend-only)
 
 ### Health
@@ -62,7 +70,7 @@ _Avoid_: preview, dry-run (dry-run means recommend-only)
 The single most actionable condition of an identity, in this precedence: Conflicted, then Blocked, then At risk, then Drifted, then Safe.
 
 **Blocked**:
-The controller's last attempt to apply an identity's Recommendation to one of its members failed, and none has succeeded since. A transient failure is retried with a backoff that grows with each consecutive transient failure; a permanent one (forbidden, invalid, a member the controller refuses to apply to) every reconcile, until something outside the controller fixes it. A member left alone because its Recommendation could not be stored for the webhook has failed too. One Blocked member is enough to block the identity, and a Policy with a Blocked identity is not Ready.
+The controller's last attempt to apply an identity's Recommendation to one of its members failed, and none has succeeded since. A transient failure is retried with a backoff that grows with each consecutive transient failure; a permanent one (forbidden, invalid, a member the controller refuses to apply to) every reconcile, until something outside the controller fixes it. A member left alone because its Recommendation could not be stored for the webhook has failed too, and so has one with a stale pod the controller will not evict because replacements are not arriving healthy: the replacement of an evicted pod was not created or did not become Ready, a pod already running the Recommendation, on a node that is Ready, crash-loops or has long not been Ready, or the member has fewer live pods than it wants while none of its pods is terminating. That failure is transient. One Blocked member is enough to block the identity, and a Policy with a Blocked identity is not Ready.
 
 **OOM kill**:
 A container the kernel terminated for exceeding its memory limit, counted once, when it is first seen: as a restart whose last termination was OOMKilled, or, for a container that will not restart, as its OOMKilled termination. Every reader (the OOM floor, At risk, the chart markers, the OOM watcher) counts the same kills, and a kill stops counting 24 hours after it happened, whatever the container does since.
@@ -72,4 +80,4 @@ _Avoid_: OOM event, OOM (alone)
 An identity with an OOM kill in the last 24 hours.
 
 **Drifted**:
-An identity with pods whose running resources differ from its Recommendation by more than its Policy tolerates; a decrease the Policy suppresses, or a change to limits alone that waits for the pods' replacements, is not drift.
+An identity with pods whose running resources differ from its Recommendation, for a DaemonSet's pod the variant of its node's size, by more than its Policy tolerates; a decrease the Policy suppresses, an increase too small to evict for, or a change to limits alone that waits for the pods' replacements, is not drift.

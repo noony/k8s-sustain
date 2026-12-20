@@ -15,7 +15,10 @@ type ShardSample struct {
 	// Metric is the series' __name__, empty when a function in the query
 	// dropped it.
 	Metric string
-	Value  float64
+	// NodeSize is the series' LabelNodeSize: the node size a per-size rule's
+	// series is of, empty for a series over all nodes.
+	NodeSize string
+	Value    float64
 }
 
 // ShardSeries is one series of a shard range query's result: a ShardSample's

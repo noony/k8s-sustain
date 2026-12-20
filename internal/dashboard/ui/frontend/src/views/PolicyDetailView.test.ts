@@ -104,6 +104,37 @@ describe('PolicyDetailView', () => {
     expect(mode.find('.value').text()).toBe('CronJob: Ongoing (in place), Widget: OnCreate')
   })
 
+  it('says whether the policy lets the last Ready pod of a workload be evicted', async () => {
+    const lastReadyPod = async (eviction?: object) => {
+      ;(api.api as any).mockImplementation((path: string) => {
+        if (path.startsWith('/api/policies/p/workloads'))
+          return Promise.resolve({ items: [], total: 0, pageSize: 50 })
+        if (path.startsWith('/api/policies/p'))
+          return Promise.resolve({
+            name: 'p',
+            conditions: [],
+            spec: { rightSizing: { update: { eviction } } },
+            effectivenessSeries: { cpu: [], memory: [] },
+          })
+        return Promise.resolve({})
+      })
+      const router = createRouter({
+        history: createMemoryHistory(),
+        routes: [{ path: '/:catchAll(.*)', component: { template: '<div/>' } }],
+      })
+      const w = mount(PolicyDetailView, {
+        props: { name: 'p' },
+        global: { plugins: [router], stubs: ['router-link', 'StatusBadge', 'TrendChart'] },
+      })
+      await flushPromises()
+      const row = w.findAll('.rec-row').find((r) => r.find('.label').text() === 'Last Ready pod')!
+      return row.find('.value').text()
+    }
+    expect(await lastReadyPod()).toBe('never evicted')
+    expect(await lastReadyPod({ lastReadyPod: 'Keep' })).toBe('never evicted')
+    expect(await lastReadyPod({ lastReadyPod: 'Evict' })).toBe('evicted')
+  })
+
   it('renders without the kinds, naming each managed kind by its raw key', async () => {
     ;(kindsLib.getKinds as any).mockRejectedValue(new Error('kinds unavailable'))
     ;(api.api as any).mockImplementation((path: string) => {
@@ -130,6 +161,94 @@ describe('PolicyDetailView', () => {
     expect(w.find('[role="alert"]').exists()).toBe(false)
     const mode = w.findAll('.rec-row').find((r) => r.find('.label').text() === 'Update mode')!
     expect(mode.find('.value').text()).toBe('widget: OnCreate, cronJob: Ongoing')
+  })
+
+  it.each([
+    ['Largest', 'yes'],
+    ['Disabled', 'no'],
+  ])(
+    'says whether the policy fits requests to the largest node the pod can land on (%s)',
+    async (nodeFit, want) => {
+      ;(api.api as any).mockImplementation((path: string) => {
+        if (path.startsWith('/api/policies/p/workloads'))
+          return Promise.resolve({ items: [], total: 0, pageSize: 50 })
+        if (path.startsWith('/api/policies/p'))
+          return Promise.resolve({
+            name: 'p',
+            conditions: [],
+            spec: { rightSizing: { nodeFit } },
+            effectivenessSeries: { cpu: [], memory: [] },
+          })
+        return Promise.resolve({})
+      })
+      const router = createRouter({
+        history: createMemoryHistory(),
+        routes: [{ path: '/:catchAll(.*)', component: { template: '<div/>' } }],
+      })
+      const w = mount(PolicyDetailView, {
+        props: { name: 'p' },
+        global: { plugins: [router], stubs: ['router-link', 'StatusBadge', 'TrendChart'] },
+      })
+      await flushPromises()
+      expect(w.find('[data-test="node-fit"]').text()).toBe(want)
+    },
+  )
+
+  it.each([
+    [true, 'yes'],
+    [undefined, 'no'],
+  ])('says whether the policy keeps integer CPU (%s)', async (keepIntegerCPU, want) => {
+    ;(api.api as any).mockImplementation((path: string) => {
+      if (path.startsWith('/api/policies/p/workloads'))
+        return Promise.resolve({ items: [], total: 0, pageSize: 50 })
+      if (path.startsWith('/api/policies/p'))
+        return Promise.resolve({
+          name: 'p',
+          conditions: [],
+          spec: { rightSizing: { keepIntegerCPU } },
+          effectivenessSeries: { cpu: [], memory: [] },
+        })
+      return Promise.resolve({})
+    })
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [{ path: '/:catchAll(.*)', component: { template: '<div/>' } }],
+    })
+    const w = mount(PolicyDetailView, {
+      props: { name: 'p' },
+      global: { plugins: [router], stubs: ['router-link', 'StatusBadge', 'TrendChart'] },
+    })
+    await flushPromises()
+    expect(w.find('[data-test="integer-cpu"]').text()).toBe(want)
+  })
+
+  it.each([
+    ['PerNodeSize', 'per node size'],
+    [undefined, 'per node size'],
+    ['AllNodes', 'over all nodes'],
+  ])('says which nodes the policy sizes a DaemonSet over (%s)', async (daemonSetSizing, want) => {
+    ;(api.api as any).mockImplementation((path: string) => {
+      if (path.startsWith('/api/policies/p/workloads'))
+        return Promise.resolve({ items: [], total: 0, pageSize: 50 })
+      if (path.startsWith('/api/policies/p'))
+        return Promise.resolve({
+          name: 'p',
+          conditions: [],
+          spec: { rightSizing: { daemonSetSizing } },
+          effectivenessSeries: { cpu: [], memory: [] },
+        })
+      return Promise.resolve({})
+    })
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [{ path: '/:catchAll(.*)', component: { template: '<div/>' } }],
+    })
+    const w = mount(PolicyDetailView, {
+      props: { name: 'p' },
+      global: { plugins: [router], stubs: ['router-link', 'StatusBadge', 'TrendChart'] },
+    })
+    await flushPromises()
+    expect(w.find('[data-test="daemonset-sizing"]').text()).toBe(want)
   })
 
   it('flags a batch row whose outcome keeps it out of the savings', async () => {

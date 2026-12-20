@@ -17,10 +17,17 @@
 #     -o jsonpath='{.items[0].spec.containers[0].resources}{"\n"}'
 #   # First run: webhook has no history, requests stay near the original.
 #   # Re-apply the Job after WINDOW elapses to see the recommendation kick in:
-#   kubectl delete -f hack/scenarios/job.yaml
+#   kubectl delete job oneshot -n scenario-job --ignore-not-found
 #   make test-scenario-job
 #   kubectl get pod -n scenario-job -l app=stress \
 #     -o jsonpath='{.items[0].spec.containers[0].resources}{"\n"}'
+#   # A run's CPU samples leave WINDOW before its memory samples. A reconcile
+#   # in between has memory data alone and must keep the stored CPU request
+#   # (its trace ends with a `retained` stage); once memory has left too the
+#   # outcome is NoData and everything is kept. A Job re-applied at either
+#   # point is admitted with both the CPU and the memory Recommendation:
+#   kubectl get wlrec -n scenario-job job-oneshot \
+#     -o jsonpath='{.status.outcome}{" "}{.status.containers.stress}{"\n"}{.status.trace.stress.cpu.request[-1:]}{"\n"}'
 
 apiVersion: v1
 kind: Namespace

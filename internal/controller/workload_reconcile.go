@@ -2,7 +2,9 @@ package controller
 
 import (
 	"context"
+	"strings"
 
+	"github.com/go-logr/logr"
 	"golang.org/x/sync/errgroup"
 	corev1 "k8s.io/api/core/v1"
 	"sigs.k8s.io/controller-runtime/pkg/log"
@@ -10,6 +12,7 @@ import (
 	sustainv1alpha1 "github.com/noony/k8s-sustain/api/v1alpha1"
 	"github.com/noony/k8s-sustain/internal/autoscaler"
 	"github.com/noony/k8s-sustain/internal/ledger"
+	"github.com/noony/k8s-sustain/internal/wlrcache"
 	"github.com/noony/k8s-sustain/internal/workload"
 )
 
@@ -19,9 +22,9 @@ import (
 type applyResult struct {
 	ledger.Result
 	member *workloadTarget
-	// suppressed counts, per resource, the member's pods on which the
-	// downsize threshold held back a decrease.
-	suppressed map[string]int
+	// suppressed counts, per resource and direction, the member's pods on
+	// which a threshold of the Policy withheld a change.
+	suppressed map[workload.Suppression]int
 }
 
 // applied is res, what the pass did with member t, keyed for the ledger.
@@ -40,12 +43,18 @@ func applied(t *workloadTarget, res ledger.Result) applyResult {
 // replacements of the pods it would evict read the stored Recommendation at
 // admission, and would start on template resources. Its members fail on the
 // store step instead.
+//
+// What is applied is what the pass stored, read from the object the record
+// returned and never from the verdict: the webhook injects from that object,
+// a DaemonSet's variants included, some of which the pass may have kept from
+// an earlier one, and a pod judged against anything else would be evicted
+// into the value it already runs.
 func (r *PolicyReconciler) apply(
 	ctx context.Context,
 	policy *sustainv1alpha1.Policy,
 	work []passIdentity,
 	recs []recommendation,
-	stored []error,
+	stored []recorded,
 ) [][]applyResult {
 	logger := log.FromContext(ctx)
 	out := make([][]applyResult, len(work))
@@ -58,19 +67,25 @@ func (r *PolicyReconciler) apply(
 			out[i][j] = applied(t, ledger.Result{Kind: ledger.Skipped})
 		}
 		run := out[i][len(w.backedOff):]
-		if stored[i] != nil && len(w.run) > 0 {
+		if stored[i].err != nil && len(w.run) > 0 {
 			id := w.id.Key
 			logger.Info("not applying: the identity's recommendation could not be stored for the webhook",
 				"kind", id.OwnerKind, "name", id.OwnerName, "namespace", id.Namespace,
-				"members", len(w.run), "err", stored[i].Error())
+				"members", len(w.run), "err", stored[i].err.Error())
 			for j, t := range w.run {
-				run[j] = applied(t, ledger.Result{Kind: ledger.Failed, Step: workload.StepStore, Err: stored[i]})
+				run[j] = applied(t, ledger.Result{Kind: ledger.Failed, Step: workload.StepStore, Err: stored[i].err})
 			}
 			continue
 		}
+		// Only what this pass computed is applied: a Recommendation the
+		// object keeps from an earlier pass is served, never enforced.
+		var target workload.Recommendation
+		if recs[i].outcome == sustainv1alpha1.OutcomeComputed {
+			target = wlrcache.Held(stored[i].wlr, policy.Name)
+		}
 		for j, t := range w.run {
 			g.Go(func() error {
-				run[j] = r.reconcileWorkload(ctx, policy, t, recs[i])
+				run[j] = r.reconcileWorkload(ctx, policy, t, recs[i], target)
 				return nil
 			})
 		}
@@ -84,15 +99,18 @@ func (r *PolicyReconciler) apply(
 // write the WorkloadRecommendation — the recommendation pass and its record
 // did both, once for the identity, before any member reached this function.
 //
-// rec is the identity's verdict: its Recommendation covers the union of the
-// identity's members' containers, which workload.Apply narrows to the
-// member's. Its fetch failure is reported as each member's failed prometheus
-// step, because retry state is kept per real workload object.
+// rec is the identity's verdict and target the Recommendation the pass stored
+// for it, which covers the union of the identity's members' containers:
+// workload.Apply narrows it to the member's, and resolves it for each pod of
+// a DaemonSet by its node's size. The verdict's fetch failure is reported as
+// each member's failed prometheus step, because retry state is kept per real
+// workload object.
 func (r *PolicyReconciler) reconcileWorkload(
 	ctx context.Context,
 	policy *sustainv1alpha1.Policy,
 	t *workloadTarget,
 	rec recommendation,
+	target workload.Recommendation,
 ) applyResult {
 	// Early bail-out if the parent reconcile context has already been cancelled
 	// (typically a manager shutdown mid-batch). Without this, queued workers
@@ -107,22 +125,51 @@ func (r *PolicyReconciler) reconcileWorkload(
 
 	if info, ok := rec.autoscalers.Members[t.Name]; ok && info.Kind != autoscaler.KindNone {
 		r.recorder.Eventf(t.Object, nil, corev1.EventTypeNormal, "AutoscalerDetected", "AutoscalerDetected",
-			"%s %s detected targeting %s/%s (replicas %d–%d)",
-			info.Kind, info.Name, t.Kind, t.Name, info.MinReplicas, info.MaxReplicas)
+			"%s %s detected targeting %s/%s", info.Kind, info.Name, t.Kind, t.Name)
 	}
 
 	if rec.err != nil {
 		return applied(t, ledger.Result{Kind: ledger.Failed, Step: workload.StepPrometheus, Err: rec.err})
 	}
 
-	res := r.patcher.Apply(ctx, t.Member, rec.recs, workload.ApplySettingsFor(policy, t.Kind, r.RecommendOnly))
-	if res.Kind == workload.ResultDone && res.Changed() > 0 {
-		r.recorder.Eventf(t.Object, nil, corev1.EventTypeNormal, "ResourcesUpdated", "ResourcesUpdated",
-			"Updated resources on %d pod(s) (%d resized in place, %d evicted) for containers: %v",
-			res.Changed(), len(res.Resized), len(res.Evicted), res.Containers)
-		logger.Info("workload resources updated", "containers", res.Containers, "resized", res.Resized, "evicted", res.Evicted)
+	res := r.patcher.Apply(ctx, t.Member, target, workload.ApplySettingsFor(policy, t.Kind, r.RecommendOnly))
+	r.reportChanges(logger, t, res)
+	// No event: the pod stays until something else replaces it, and the event
+	// would repeat every pass (docs/adr/0013).
+	if len(res.KeptLastReady) > 0 {
+		logger.Info("eviction withheld: it would leave the workload with no Ready pod",
+			"pods", res.KeptLastReady,
+			"override", "spec.rightSizing.update.eviction.lastReadyPod: Evict")
 	}
 	return resultOf(t, res)
+}
+
+// The recorder counts an event again, under its first note, when only the
+// note differs from one it holds: the two ways a pod is changed are told apart
+// by their action.
+const (
+	actionResize = "Resize"
+	actionEvict  = "Evict"
+)
+
+// reportChanges emits one ResourcesUpdated event per way the pass changed
+// pods of member t, a pass that failed afterwards included: what it did to
+// those pods is done. A note holds nothing that differs from one pass to the
+// next but the containers; the pods are in the log.
+func (r *PolicyReconciler) reportChanges(logger logr.Logger, t *workloadTarget, res workload.Result) {
+	if len(res.Resized) > 0 {
+		r.recorder.Eventf(t.Object, nil, corev1.EventTypeNormal, "ResourcesUpdated", actionResize,
+			"Resized pods in place to the recommended resources for containers: %s", strings.Join(res.ResizedContainers, ", "))
+	}
+	if len(res.Evicted) > 0 {
+		r.recorder.Eventf(t.Object, nil, corev1.EventTypeNormal, "ResourcesUpdated", actionEvict,
+			"Evicted pods to replace them with the recommended resources for containers: %s", strings.Join(res.EvictedContainers, ", "))
+	}
+	if res.Changed() > 0 {
+		logger.Info("workload resources updated",
+			"resized", res.Resized, "resizedContainers", res.ResizedContainers,
+			"evicted", res.Evicted, "evictedContainers", res.EvictedContainers)
+	}
 }
 
 // resultOf is the ledger's view of what Apply did with member t.

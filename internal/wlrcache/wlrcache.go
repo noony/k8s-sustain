@@ -240,14 +240,23 @@ func observedEqual(a, b map[string]sustainv1alpha1.ObservedContainerResources) b
 // and Trace, so write amplification scales with change rather than workload
 // count. The trace moves with every sample (a percentile that rounds to the
 // same request) and is only worth a write together with the values it
-// explains.
+// explains. A variant is compared the same way, its lastSeen and trace
+// ignored.
 func statusEquivalent(a, b sustainv1alpha1.WorkloadRecommendationStatus) bool {
-	if a.Outcome != b.Outcome || a.ComputedBy != b.ComputedBy || a.Departed != b.Departed ||
-		len(a.Containers) != len(b.Containers) {
+	if a.Outcome != b.Outcome || a.ComputedBy != b.ComputedBy || a.Departed != b.Departed {
 		return false
 	}
-	for name, av := range a.Containers {
-		bv, ok := b.Containers[name]
+	return containersEqual(a.Containers, b.Containers) &&
+		variantsEquivalent(a.Variants, b.Variants) &&
+		observedEqual(a.ObservedResources, b.ObservedResources)
+}
+
+func containersEqual(a, b map[string]sustainv1alpha1.ContainerRecommendation) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for name, av := range a {
+		bv, ok := b[name]
 		if !ok ||
 			!quantityEqual(av.CPURequest, bv.CPURequest) ||
 			!quantityEqual(av.MemoryRequest, bv.MemoryRequest) ||
@@ -258,7 +267,7 @@ func statusEquivalent(a, b sustainv1alpha1.WorkloadRecommendationStatus) bool {
 			return false
 		}
 	}
-	return observedEqual(a.ObservedResources, b.ObservedResources)
+	return true
 }
 
 // quantityEqual treats a nil pointer and an explicit zero as the same "unset"

@@ -94,6 +94,26 @@ tests:
             resources: [namespaces]
             verbs: [get, list, watch]
 
+  - it: lets the controller read nodes, and nothing more, to fit requests to the ones a pod can land on
+    documentIndex: 0
+    asserts:
+      - contains:
+          path: rules
+          content:
+            apiGroups: [""]
+            resources: [nodes]
+            verbs: [get, list, watch]
+
+  - it: lets the controller read LimitRanges, and nothing more, to keep Recommendations within them
+    documentIndex: 0
+    asserts:
+      - contains:
+          path: rules
+          content:
+            apiGroups: [""]
+            resources: [limitranges]
+            verbs: [get, list, watch]
+
   - it: binds the controller role to the chart service account
     documentIndex: 1
     asserts:
@@ -158,6 +178,20 @@ tests:
           content:
             apiGroups: [""]
             resources: [events]
+            verbs: [get, list, watch]
+        documentIndex: 2
+      - contains:
+          path: rules
+          content:
+            apiGroups: [""]
+            resources: [nodes]
+            verbs: [get, list, watch]
+        documentIndex: 2
+      - contains:
+          path: rules
+          content:
+            apiGroups: [""]
+            resources: [limitranges]
             verbs: [get, list, watch]
         documentIndex: 2
       - isKind:

@@ -6,13 +6,13 @@ k8s-sustain has been installed.
 
 2. Check the controller logs:
 
-   kubectl logs -n {{ .Release.Namespace }} -l app.kubernetes.io/name={{ include "k8s-sustain.name" . }},app.kubernetes.io/instance={{ .Release.Name }} --tail=50
+   kubectl logs -n {{ .Release.Namespace }} deploy/{{ include "k8s-sustain.fullname" . }} --tail=50
 
 {{- if .Values.webhook.enabled }}
 
 3. Check the webhook logs:
 
-   kubectl logs -n {{ .Release.Namespace }} -l app.kubernetes.io/component=webhook --tail=50
+   kubectl logs -n {{ .Release.Namespace }} deploy/{{ include "k8s-sustain.webhookName" . }} --tail=50
 {{- end }}
 
 4. Create a Policy and annotate a workload to get started:

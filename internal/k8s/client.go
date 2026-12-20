@@ -20,6 +20,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	sustainv1alpha1 "github.com/noony/k8s-sustain/api/v1alpha1"
+	"github.com/noony/k8s-sustain/internal/capacity"
 )
 
 // New builds an uncached controller-runtime client against the in-cluster
@@ -29,16 +30,17 @@ func New(scheme *runtime.Scheme) (client.Client, error) {
 	return client.New(restCfg, client.Options{Scheme: scheme})
 }
 
-// NewCached builds a client whose Policy, WorkloadRecommendation and
-// Namespace reads are served from pre-warmed informers; the owner-chain kinds
-// stay uncached. runCtx bounds the cache lifetime and is the caller's to
-// cancel; startCtx bounds the blocking CRD wait and cache sync. On error the
-// cache is stopped before returning. Expect roughly 20-50 MB resident for the
-// WorkloadRecommendation informer at ~10k workloads.
+// NewCached builds a client whose Policy, WorkloadRecommendation, Namespace
+// and Node reads are served from pre-warmed informers; the owner-chain kinds
+// stay uncached. A Node is kept as its name and capacity alone, which is all
+// its size is read from. runCtx bounds the cache lifetime and is the caller's
+// to cancel; startCtx bounds the blocking CRD wait and cache sync. On error
+// the cache is stopped before returning. Expect roughly 20-50 MB resident for
+// the WorkloadRecommendation informer at ~10k workloads.
 func NewCached(runCtx, startCtx context.Context, scheme *runtime.Scheme) (_ client.Client, err error) {
 	restCfg := ctrl.GetConfigOrDie()
 
-	c, err := cache.New(restCfg, cache.Options{Scheme: scheme})
+	c, err := cache.New(restCfg, admissionCache(scheme))
 	if err != nil {
 		return nil, fmt.Errorf("building informer cache: %w", err)
 	}
@@ -88,6 +90,37 @@ func NewCached(runCtx, startCtx context.Context, scheme *runtime.Scheme) (_ clie
 		return nil, fmt.Errorf("building cache-backed client: %w", err)
 	}
 	return cached, nil
+}
+
+// admissionCache is how NewCached caches what an admission reads. Nodes are
+// read only for their size (docs/adr/0016).
+func admissionCache(scheme *runtime.Scheme) cache.Options {
+	return cache.Options{Scheme: scheme, ByObject: map[client.Object]cache.ByObject{
+		&corev1.Node{}: {Transform: sizedOnly},
+	}}
+}
+
+func sizedOnly(obj any) (any, error) {
+	if node, ok := obj.(*corev1.Node); ok {
+		return capacity.SizedOnly(node), nil
+	}
+	return obj, nil
+}
+
+// ManagerCache is how the controller's manager caches what it reads. Nodes are
+// kept without status.images, the list of every image a node has pulled: it
+// is most of a Node's size and nothing reads it.
+func ManagerCache() cache.Options {
+	return cache.Options{ByObject: map[client.Object]cache.ByObject{
+		&corev1.Node{}: {Transform: withoutImages},
+	}}
+}
+
+func withoutImages(obj any) (any, error) {
+	if node, ok := obj.(*corev1.Node); ok {
+		node.Status.Images = nil
+	}
+	return obj, nil
 }
 
 // OwnerChainDisableFor lists the owner-chain kinds NewCached reads straight
@@ -149,5 +182,6 @@ func cachedKinds() []client.Object {
 		&sustainv1alpha1.Policy{},
 		&sustainv1alpha1.WorkloadRecommendation{},
 		&corev1.Namespace{},
+		&corev1.Node{},
 	}
 }

@@ -56,6 +56,60 @@ describe('RecommendationTrace', () => {
     expect(got['OOM floor']).toBeUndefined()
   })
 
+  it('names the fit to the largest node the pod can land on and shows what it judged', () => {
+    const got = cells({
+      cpu: {
+        request: [
+          { stage: 'clamp', value: '4500m' },
+          {
+            stage: 'nodeFit',
+            value: '4',
+            facts: { capacity: '4', podRequest: '4500m', candidates: '3' },
+          },
+        ],
+      },
+    })
+
+    expect(got['Fit to the largest node the pod can land on']).toEqual([
+      '4000m · candidates: 3 · capacity: 4 · podRequest: 4500m',
+      '–',
+    ])
+  })
+
+  it('names the rounding to integer CPU and shows what it rounded and what bounded it', () => {
+    const got = cells({
+      cpu: {
+        request: [
+          { stage: 'clamp', value: '2100m' },
+          { stage: 'integerCPU', value: '2', facts: { from: '2100m', bounded: 'maxAllowed' } },
+        ],
+      },
+    })
+
+    expect(got['Rounded to integer CPU']).toEqual([
+      '2000m · bounded: maxAllowed · from: 2100m',
+      '–',
+    ])
+  })
+
+  it('names the LimitRange stage by the side it bound, with the bound that moved the value', () => {
+    const got = cells({
+      cpu: {
+        request: [
+          { stage: 'clamp', value: '3' },
+          { stage: 'limitRange', value: '2', facts: { max: '2' } },
+        ],
+        limit: [
+          { stage: 'requestsLimitsRatio', value: '6', facts: { ratio: '3' } },
+          { stage: 'limitRange', value: '2', facts: { max: '2', ratio: '1500m' } },
+        ],
+      },
+    })
+
+    expect(got['Request within the LimitRange']).toEqual(['2000m · max: 2', '–'])
+    expect(got['Limit within the LimitRange']).toEqual(['2000m · max: 2 · ratio: 1500m', '–'])
+  })
+
   it('lists request stages then limit stages, each resource in its own order', () => {
     expect(
       stages({
@@ -105,6 +159,14 @@ describe('RecommendationTrace', () => {
 
     expect(got['burst']).toEqual(['–', '512Mi · determined: true · factor: 2'])
     expect(got['Limit removed']).toEqual(['–', 'removed'])
+  })
+
+  it("names the node fit of a DaemonSet's variant after the node size it is fitted to", () => {
+    const trace: ContainerTrace = { cpu: { request: [{ stage: 'nodeFit', value: '2' }] } }
+
+    expect(Object.keys(cells(trace))).toEqual(['Fit to the largest node the pod can land on'])
+    const w = mount(RecommendationTrace, { props: { trace, nodeSize: '8c-32Gi' } })
+    expect(w.find('tbody td').text()).toBe('Fit to the 8c-32Gi nodes')
   })
 
   it('renders nothing for an empty trace', () => {

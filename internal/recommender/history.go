@@ -112,10 +112,13 @@ type ResourceRange struct {
 // with the instant in its stages' context, so the OOM floor at an instant is
 // the floor as it stood then. What is not a signal is today's: the
 // autoscaler req was assembled with coordinates every instant, as an
-// autoscaler has no history, and the containers' own requests and limits are
-// those the identity holds now. The history is read through inputs in one range read,
-// under req's resources; the chain then runs at each instant without reading
-// anything else. The error is the one that made the history unavailable.
+// autoscaler has no history, the node capacity it was assembled with fits
+// every instant and the LimitRanges it was assembled with bound every
+// instant, as neither has one, and the containers' own requests and limits
+// are those the identity holds now. The history is read through inputs in one
+// range read, under req's resources; the chain then runs at each instant
+// without reading anything else. The error is the one that made the history
+// unavailable.
 func ComputeRange(ctx context.Context, inputs InputsFetcher, req Request, span Span) (RangeResult, error) {
 	h := inputs.FetchHistory(ctx, span, req.resources, []InputsRequest{req.fetch})[req.fetch.Identity]
 	if h.Err != nil {
@@ -165,9 +168,9 @@ func computeRange(req Request, h *History) RangeResult {
 	for _, p := range h.points {
 		at := req
 		at.inputs, at.now = p.Inputs, p.At
-		for _, c := range req.containers {
+		for _, cs := range sizeContainers(at) {
 			for _, res := range resourceKinds {
-				out.update(c.Name, res, func(rr *ResourceRange) { rr.add(res, c, at) })
+				out.update(cs.container.Name, res, func(rr *ResourceRange) { rr.add(res, cs, at) })
 			}
 		}
 	}
@@ -187,12 +190,13 @@ func (r RangeResult) update(name string, res resourceKind, f func(*ResourceRange
 	c[corev1.ResourceName(res)] = rr
 }
 
-// add appends what req computes for res of c as of req.now.
-func (rr *ResourceRange) add(res resourceKind, c corev1.Container, req Request) {
-	if v, ok := req.inputs.usage(c.Name, res); ok {
+// add appends what req computed for res of the container cs sizes, as of
+// req.now.
+func (rr *ResourceRange) add(res resourceKind, cs containerSizing, req Request) {
+	if v, ok := req.inputs.usage(cs.container.Name, res); ok {
 		rr.Usage = append(rr.Usage, promclient.TimeValue{Timestamp: req.now, Value: v})
 	}
-	sized, _ := size(res, c, req)
+	sized := cs.resources[res]
 	if sized == nil {
 		return
 	}

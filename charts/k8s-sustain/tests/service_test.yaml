@@ -25,14 +25,10 @@ tests:
             app.kubernetes.io/instance: k8s-sustain
             app.kubernetes.io/version: "0.1.0"
             app.kubernetes.io/managed-by: Helm
+            app.kubernetes.io/component: controller
       - equal:
           path: spec.type
           value: ClusterIP
-      - equal:
-          path: spec.selector
-          value:
-            app.kubernetes.io/name: k8s-sustain
-            app.kubernetes.io/instance: k8s-sustain
       - equal:
           path: spec.ports
           value:

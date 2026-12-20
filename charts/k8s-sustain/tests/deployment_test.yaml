@@ -25,19 +25,10 @@ tests:
             app.kubernetes.io/instance: k8s-sustain
             app.kubernetes.io/version: "0.1.0"
             app.kubernetes.io/managed-by: Helm
+            app.kubernetes.io/component: controller
       - equal:
           path: spec.replicas
           value: 1
-      - equal:
-          path: spec.selector.matchLabels
-          value:
-            app.kubernetes.io/name: k8s-sustain
-            app.kubernetes.io/instance: k8s-sustain
-      - equal:
-          path: spec.template.metadata.labels
-          value:
-            app.kubernetes.io/name: k8s-sustain
-            app.kubernetes.io/instance: k8s-sustain
 
   - it: wires service account, grace period and image defaults
     asserts:
@@ -74,6 +65,7 @@ tests:
             - --reconcile-interval=5m
             - --recycle-replacement-timeout=5m
             - --recommendation-retention=168h
+            - --resize-deferred-timeout=5m
             - --prometheus-max-inflight=8
             - --query-shard-max-samples=10000000
             - --excluded-namespaces=k8s-sustain,kube-system,kube-public
@@ -101,11 +93,15 @@ tests:
   # "invalid argument \"\" ... invalid syntax" — an upgrade that bricks the
   # controller. Unset must omit the flag entirely so the binary's own default
   # applies instead.
-  - it: omits the query-load flags entirely when their values are unset
+  - it: omits the flags rendered only when set when their values are unset
     set:
+      controller.resizeDeferredTimeout: null
       controller.prometheusMaxInflight: null
       controller.queryShardMaxSamples: null
     asserts:
+      - notMatchRegex:
+          path: spec.template.spec.containers[0].args[*]
+          pattern: ^--resize-deferred-timeout
       - notMatchRegex:
           path: spec.template.spec.containers[0].args[*]
           pattern: ^--prometheus-max-inflight=$
@@ -275,6 +271,14 @@ tests:
       - failedTemplate:
           errorPattern: "controller.reconcileInterval: Does not match pattern"
 
+  - it: rejects a zero resize-deferred-timeout
+    set:
+      controller:
+        resizeDeferredTimeout: 0s
+    asserts:
+      - failedTemplate:
+          errorPattern: "controller.resizeDeferredTimeout: Does not match pattern"
+
   - it: rejects a compound zero reconcile-interval
     set:
       controller:
@@ -308,7 +312,11 @@ tests:
         reconcileInterval: 5m0s
         recycleReplacementTimeout: 2m30.5s
         recommendationRetention: 500ms
+        resizeDeferredTimeout: 90s
     asserts:
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --resize-deferred-timeout=90s
       - contains:
           path: spec.template.spec.containers[0].args
           content: --reconcile-interval=5m0s

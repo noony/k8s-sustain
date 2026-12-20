@@ -4,7 +4,9 @@ import type { ContainerTrace, TraceStage } from '../lib/api'
 import { parseCPUQuantity, parseMemoryQuantity } from '../lib/format'
 import { limitModeOrder, limitModes } from '../lib/limits'
 
-const props = defineProps<{ trace: ContainerTrace }>()
+// nodeSize is set for the trace of a DaemonSet's variant, which is fitted to
+// the nodes of its own size.
+const props = defineProps<{ trace: ContainerTrace; nodeSize?: string }>()
 
 type Format = (q: string) => string
 
@@ -25,8 +27,17 @@ const stageLabels: Record<string, string> = {
   headroom: 'With headroom',
   clamp: 'Min/max clamp',
   coordination: 'Autoscaler coordination',
+  nodeFit: 'Fit to the largest node the pod can land on',
+  integerCPU: 'Rounded to integer CPU',
+  retained: 'Kept for lack of data',
   ...Object.fromEntries(limitModeOrder.map((m) => [m, limitModes[m].stageLabel])),
   guard: 'Limit raised to the request',
+}
+
+// The one stage that runs on both sides under the same name.
+const limitRangeLabels = {
+  request: 'Request within the LimitRange',
+  limit: 'Limit within the LimitRange',
 }
 
 function cell(st: TraceStage | undefined, fmt: Format): string | undefined {
@@ -57,6 +68,12 @@ function mergeOrder(...lists: string[][]): string[] {
   return out
 }
 
+function label(name: string, key: 'request' | 'limit'): string {
+  if (name === 'limitRange') return limitRangeLabels[key]
+  if (name === 'nodeFit' && props.nodeSize) return `Fit to the ${props.nodeSize} nodes`
+  return stageLabels[name] ?? name
+}
+
 function side(key: 'request' | 'limit') {
   const c = props.trace.cpu?.[key] ?? []
   const m = props.trace.memory?.[key] ?? []
@@ -65,7 +82,7 @@ function side(key: 'request' | 'limit') {
     m.map((s) => s.stage),
   ).map((name) => ({
     key: `${key}:${name}`,
-    label: stageLabels[name] ?? name,
+    label: label(name, key),
     cpu: cell(
       c.find((s) => s.stage === name),
       cpu,

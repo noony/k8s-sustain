@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"slices"
 	"sync"
 	"time"
 
@@ -17,6 +18,10 @@ import (
 const (
 	containerKindRegular = "regular"
 	containerKindInit    = "init"
+
+	// allNodes is the node_size of a Recommendation over all nodes: every
+	// identity's but a DaemonSet's variant.
+	allNodes = ""
 )
 
 // publication is every series one pass of a Policy desires: its rollup and
@@ -41,20 +46,24 @@ type identitySeries struct {
 }
 
 // memberSeries is one live member: the Recommendation it holds per
-// container, and the decreases the downsize threshold held back on its pods
-// this pass, per resource.
+// container, and the changes the Policy's thresholds withheld on its pods
+// this pass, per resource and direction.
 type memberSeries struct {
 	kind, name string
 	containers []containerSeries
-	suppressed map[string]int
+	suppressed map[workload.Suppression]int
 }
 
 // containerSeries is the Recommendation a member's container holds, next to
 // the requests its pod template declares.
 type containerSeries struct {
 	name, kind string
-	rec        workload.ContainerRecommendation
-	template   corev1.ResourceList
+	// rec is the value over all nodes, and bySize what a pod gets instead on
+	// a node of each size the identity holds a trusted variant for
+	// (docs/adr/0016). Only a DaemonSet's container has any.
+	rec      workload.ContainerRecommendation
+	bySize   map[string]workload.ContainerRecommendation
+	template corev1.ResourceList
 }
 
 // publisher owns every series the controller publishes about a Policy, the
@@ -112,11 +121,9 @@ func (p *publisher) publish(policy string, pub publication) {
 		for _, m := range s.members {
 			for _, c := range m.containers {
 				lv := []string{s.key.Namespace, m.kind, m.name, c.name, c.kind, policy}
-				if q := c.rec.CPURequest; q != nil {
-					gauges.set(recommendedCPUCores, cores(q), lv...)
-				}
-				if q := c.rec.MemoryRequest; q != nil {
-					gauges.set(recommendedMemoryBytes, float64(q.Value()), lv...)
+				gauges.setRecommended(c.rec, lv, allNodes)
+				for size, rec := range c.bySize {
+					gauges.setRecommended(rec, lv, size)
 				}
 				if q := c.template.Cpu(); !q.IsZero() {
 					gauges.set(templateCPUCores, cores(q), lv...)
@@ -165,8 +172,8 @@ func (id *published) publishIdentity(s identitySeries) {
 		id.counters.add(workloadRetryAttempts, float64(s.health.Attempts), ns, kind, name)
 	}
 	for _, m := range s.members {
-		for res, n := range m.suppressed {
-			id.counters.add(recycleSuppressedTotal, float64(n), ns, kind, name, res)
+		for held, n := range m.suppressed {
+			id.counters.add(recycleSuppressedTotal, float64(n), ns, kind, name, string(held.Resource), string(held.Direction))
 		}
 	}
 	if s.tooYoung {
@@ -271,7 +278,7 @@ func (p *publisher) identityLocked(key promclient.WorkloadIdentity) *published {
 }
 
 // maxLabels is the most labels any vector the publisher writes carries.
-const maxLabels = 6
+const maxLabels = 7
 
 // series is one child of a metric vector, named by its label values.
 type series struct {
@@ -294,6 +301,18 @@ func (s seriesSet) track(vec *prometheus.MetricVec, lv []string) {
 func (s seriesSet) set(g *prometheus.GaugeVec, v float64, lv ...string) {
 	s.track(g.MetricVec, lv)
 	g.WithLabelValues(lv...).Set(v)
+}
+
+// setRecommended sets the recommended-value gauges of the container lv names
+// to rec, the Recommendation of its pods on nodes of nodeSize.
+func (s seriesSet) setRecommended(rec workload.ContainerRecommendation, lv []string, nodeSize string) {
+	lv = append(slices.Clip(lv), nodeSize)
+	if q := rec.CPURequest; q != nil {
+		s.set(recommendedCPUCores, cores(q), lv...)
+	}
+	if q := rec.MemoryRequest; q != nil {
+		s.set(recommendedMemoryBytes, float64(q.Value()), lv...)
+	}
 }
 
 func (s seriesSet) add(c *prometheus.CounterVec, v float64, lv ...string) {

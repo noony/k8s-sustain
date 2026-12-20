@@ -11,6 +11,9 @@ import (
 	"k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/validation"
 	structuralschema "k8s.io/apiextensions-apiserver/pkg/apiserver/schema"
 	"k8s.io/apiextensions-apiserver/pkg/apiserver/schema/cel"
+	structuraldefaulting "k8s.io/apiextensions-apiserver/pkg/apiserver/schema/defaulting"
+	apiservervalidation "k8s.io/apiextensions-apiserver/pkg/apiserver/validation"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 	celconfig "k8s.io/apiserver/pkg/apis/cel"
 	"sigs.k8s.io/yaml"
@@ -76,6 +79,43 @@ func validatePolicy(t *testing.T, crd *apiextensions.CustomResourceDefinition, p
 	return errs
 }
 
+// update.eviction.lastReadyPod takes Keep or Evict alone, and an eviction
+// block that leaves it out is stored with Keep.
+func TestPolicyLastReadyPodIsKeepOrEvict(t *testing.T) {
+	crd := policyCRD(t)
+	policy := func(eviction string) map[string]any {
+		var obj map[string]any
+		doc := "apiVersion: k8s.sustain.io/v1alpha1\nkind: Policy\nmetadata: {name: p}\nspec: {rightSizing: {update: {eviction: " + eviction + "}}}"
+		if err := yaml.Unmarshal([]byte(doc), &obj); err != nil {
+			t.Fatalf("parse Policy: %v", err)
+		}
+		return obj
+	}
+	validator, _, err := apiservervalidation.NewSchemaValidator(crd.Spec.Validation.OpenAPIV3Schema)
+	if err != nil {
+		t.Fatalf("schema validator: %v", err)
+	}
+	for value, valid := range map[string]bool{"Keep": true, "Evict": true, "keep": false, "Never": false, `""`: false} {
+		t.Run("value "+value, func(t *testing.T) {
+			errs := apiservervalidation.ValidateCustomResource(nil, policy("{lastReadyPod: "+value+"}"), validator)
+			if valid != (len(errs) == 0) {
+				t.Errorf("errors = %v, want valid = %v", errs, valid)
+			}
+		})
+	}
+
+	s, err := structuralschema.NewStructural(crd.Spec.Validation.OpenAPIV3Schema)
+	if err != nil {
+		t.Fatalf("structural schema: %v", err)
+	}
+	obj := policy("{ignoreAutoscalerSafeToEvictAnnotations: true}")
+	structuraldefaulting.Default(obj, s)
+	got, _, err := unstructured.NestedString(obj, "spec", "rightSizing", "update", "eviction", "lastReadyPod")
+	if err != nil || got != "Keep" {
+		t.Errorf("lastReadyPod left out is stored as %q (err %v), want Keep", got, err)
+	}
+}
+
 func TestPolicyLabelSelectorRejectsControllerAddedLabels(t *testing.T) {
 	crd := policyCRD(t)
 	selector := func(s string) string {
@@ -102,6 +142,44 @@ func TestPolicyLabelSelectorRejectsControllerAddedLabels(t *testing.T) {
 	} {
 		t.Run("accepts "+name, func(t *testing.T) {
 			if errs := validatePolicy(t, crd, selector(s)); len(errs) > 0 {
+				t.Errorf("errors = %v, want none", errs)
+			}
+		})
+	}
+}
+
+// keepIntegerCPU needs a CPU limit that follows the rounded request: only
+// equalsToRequest and keepLimitRequestRatio keep it equal to the request.
+func TestPolicyKeepIntegerCPURequiresACPULimitThatFollowsTheRequest(t *testing.T) {
+	crd := policyCRD(t)
+	policy := func(rightSizing string) string {
+		return "apiVersion: k8s.sustain.io/v1alpha1\nkind: Policy\nmetadata: {name: p}\nspec: {rightSizing: " + rightSizing + "}"
+	}
+	for name, rightSizing := range map[string]string{
+		"keepLimit":              `{keepIntegerCPU: true, resourcesConfigs: {cpu: {limits: {keepLimit: true}}}}`,
+		"noLimit":                `{keepIntegerCPU: true, resourcesConfigs: {cpu: {limits: {noLimit: true}}}}`,
+		"requestsLimitsRatio":    `{keepIntegerCPU: true, resourcesConfigs: {cpu: {limits: {requestsLimitsRatio: 1}}}}`,
+		"no CPU limit strategy":  `{keepIntegerCPU: true}`,
+		"the strategy on memory": `{keepIntegerCPU: true, resourcesConfigs: {memory: {limits: {equalsToRequest: true}}}}`,
+		"equalsToRequest: false": `{keepIntegerCPU: true, resourcesConfigs: {cpu: {limits: {equalsToRequest: false}}}}`,
+	} {
+		t.Run("rejects "+name, func(t *testing.T) {
+			errs := validatePolicy(t, crd, policy(rightSizing))
+			if len(errs) != 1 || !strings.HasSuffix(errs[0].Field, "spec.rightSizing.keepIntegerCPU") ||
+				!strings.Contains(errs[0].Error(), "keepIntegerCPU requires the CPU limit strategy to be equalsToRequest or keepLimitRequestRatio") {
+				t.Errorf("errors = %v, want keepIntegerCPU refused", errs)
+			}
+		})
+	}
+	for name, rightSizing := range map[string]string{
+		"equalsToRequest":       `{keepIntegerCPU: true, resourcesConfigs: {cpu: {limits: {equalsToRequest: true}}}}`,
+		"keepLimitRequestRatio": `{keepIntegerCPU: true, resourcesConfigs: {cpu: {limits: {keepLimitRequestRatio: true}}}}`,
+		"the field unset":       `{resourcesConfigs: {cpu: {limits: {noLimit: true}}}}`,
+		"the field false":       `{keepIntegerCPU: false, resourcesConfigs: {cpu: {limits: {keepLimit: true}}}}`,
+		"no right-sizing":       `{}`,
+	} {
+		t.Run("accepts "+name, func(t *testing.T) {
+			if errs := validatePolicy(t, crd, policy(rightSizing)); len(errs) > 0 {
 				t.Errorf("errors = %v, want none", errs)
 			}
 		})

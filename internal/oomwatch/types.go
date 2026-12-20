@@ -18,6 +18,11 @@ import (
 type Key struct {
 	promclient.WorkloadIdentity
 	Container string
+	// NodeSize is empty for the record of the identity's kills on every
+	// node. A DaemonSet's kill is recorded a second time under the size of
+	// the node it happened on, for the variant of that size
+	// (docs/adr/0016).
+	NodeSize string
 }
 
 // OOMRecord is the in-memory representation of an observed OOM kill.
@@ -57,6 +62,10 @@ type Source interface {
 	// ByWorkload returns an identity's per-container records, none older than
 	// the source's retention. Returns an empty map when there is nothing.
 	ByWorkload(id promclient.WorkloadIdentity) map[string]*OOMRecord
+	// BySize returns, per node size, the per-container records of an
+	// identity's kills on nodes of that size, as ByWorkload returns those on
+	// every node. Only a DaemonSet has any.
+	BySize(id promclient.WorkloadIdentity) map[string]map[string]*OOMRecord
 }
 
 // Sink is the write-only API used by the watcher to persist observations.

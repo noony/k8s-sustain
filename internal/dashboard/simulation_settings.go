@@ -2,6 +2,7 @@ package dashboard
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"slices"
@@ -20,6 +21,9 @@ type simulationSettings struct {
 	ResourcesConfigs       sustainv1alpha1.ResourcesConfigs       `json:"resourcesConfigs"`
 	AutoscalerCoordination sustainv1alpha1.AutoscalerCoordination `json:"autoscalerCoordination"`
 	ExcludeInitContainers  bool                                   `json:"excludeInitContainers"`
+	NodeFit                sustainv1alpha1.NodeFit                `json:"nodeFit"`
+	DaemonSetSizing        sustainv1alpha1.DaemonSetSizing        `json:"daemonSetSizing"`
+	KeepIntegerCPU         bool                                   `json:"keepIntegerCPU"`
 }
 
 func settingsOf(spec sustainv1alpha1.RightSizingSpec) simulationSettings {
@@ -27,6 +31,9 @@ func settingsOf(spec sustainv1alpha1.RightSizingSpec) simulationSettings {
 		ResourcesConfigs:       spec.ResourcesConfigs,
 		AutoscalerCoordination: spec.AutoscalerCoordination,
 		ExcludeInitContainers:  spec.ExcludeInitContainers,
+		NodeFit:                cmp.Or(spec.NodeFit, sustainv1alpha1.NodeFitLargest),
+		DaemonSetSizing:        cmp.Or(spec.DaemonSetSizing, sustainv1alpha1.DaemonSetSizingPerNodeSize),
+		KeepIntegerCPU:         spec.KeepIntegerCPU,
 	}
 }
 
@@ -35,6 +42,9 @@ func (s simulationSettings) rightSizing() sustainv1alpha1.RightSizingSpec {
 		ResourcesConfigs:       s.ResourcesConfigs,
 		AutoscalerCoordination: s.AutoscalerCoordination,
 		ExcludeInitContainers:  s.ExcludeInitContainers,
+		NodeFit:                s.NodeFit,
+		DaemonSetSizing:        s.DaemonSetSizing,
+		KeepIntegerCPU:         s.KeepIntegerCPU,
 	}
 }
 
@@ -53,6 +63,7 @@ var quantityFields = [][]string{
 	{"requests", "minAllowed"},
 	{"requests", "maxAllowed"},
 	{"downsizeThreshold", "minDecrease"},
+	{"upsizeThreshold", "minIncrease"},
 }
 
 // override merges patch, a JSON merge patch (RFC 7386) of simulationSettings,
@@ -85,6 +96,9 @@ func (s simulationSettings) override(patch json.RawMessage) (simulationSettings,
 	if err := dec.Decode(&out); err != nil {
 		return s, &settingsError{field: "override", msg: err.Error()}
 	}
+	// A null removes the setting, which then takes the CRD's default.
+	out.NodeFit = cmp.Or(out.NodeFit, sustainv1alpha1.NodeFitLargest)
+	out.DaemonSetSizing = cmp.Or(out.DaemonSetSizing, sustainv1alpha1.DaemonSetSizingPerNodeSize)
 	admitted := s.violations()
 	for _, v := range out.violations() {
 		if !slices.Contains(admitted, v) {
@@ -126,6 +140,15 @@ func (s simulationSettings) violations() []settingsError {
 	if a := s.AutoscalerCoordination.ReplicaBudgetAnchor; a != nil && (*a < 0 || *a > 1) {
 		out = append(out, settingsError{field: "autoscalerCoordination.replicaBudgetAnchor", msg: fmt.Sprintf("%v must be between 0 and 1", *a)})
 	}
+	if f := s.NodeFit; f != "" && f != sustainv1alpha1.NodeFitLargest && f != sustainv1alpha1.NodeFitDisabled {
+		out = append(out, settingsError{field: "nodeFit", msg: fmt.Sprintf("%q must be Largest or Disabled", f)})
+	}
+	if d := s.DaemonSetSizing; d != "" && d != sustainv1alpha1.DaemonSetSizingPerNodeSize && d != sustainv1alpha1.DaemonSetSizingAllNodes {
+		out = append(out, settingsError{field: "daemonSetSizing", msg: fmt.Sprintf("%q must be PerNodeSize or AllNodes", d)})
+	}
+	if l := s.ResourcesConfigs.CPU.Limits; s.KeepIntegerCPU && !l.EqualsToRequest && !l.KeepLimitRequestRatio {
+		out = append(out, settingsError{field: "keepIntegerCPU", msg: "keepIntegerCPU requires the CPU limit strategy to be equalsToRequest or keepLimitRequestRatio"})
+	}
 	return out
 }
 
@@ -165,6 +188,9 @@ func resourceViolations(path string, c sustainv1alpha1.ResourceConfig) []setting
 	}
 	if d := c.DownsizeThreshold; d != nil && d.Percent != nil && (*d.Percent < 0 || *d.Percent > 100) {
 		broken(".downsizeThreshold.percent", "%d must be between 0 and 100", *d.Percent)
+	}
+	if u := c.UpsizeThreshold; u != nil && u.Percent != nil && (*u.Percent < 0 || *u.Percent > 100) {
+		broken(".upsizeThreshold.percent", "%d must be between 0 and 100", *u.Percent)
 	}
 	return out
 }

@@ -27,11 +27,13 @@ const (
 	MaxRetryDelay  = 5 * time.Minute
 )
 
-var stepFailures = map[workload.Step]string{
-	workload.StepPrometheus: "Prometheus query failed",
-	workload.StepPatch:      "Pod recycle failed",
-	workload.StepResize:     "In-place pod resize failed",
-	workload.StepStore:      "Recommendation could not be stored for the webhook",
+// stepFailures names, per step, the action its failure's event carries and
+// how its note starts.
+var stepFailures = map[workload.Step]struct{ action, what string }{
+	workload.StepPrometheus: {"Fetch", "Prometheus query failed"},
+	workload.StepPatch:      {"Recycle", "Pod recycle failed"},
+	workload.StepResize:     {"Resize", "In-place pod resize failed"},
+	workload.StepStore:      {"Store", "Recommendation could not be stored for the webhook"},
 }
 
 // MemberKey names a member across passes and Policies.
@@ -77,9 +79,18 @@ type Result struct {
 	Err  error
 }
 
-// Event is the Warning a member's result calls for.
+// Event is the Warning a member's result calls for. The event recorder counts
+// an event again, under its first message, when the member, Reason and Action
+// are those of one it holds: Action names the step that failed, and Message
+// holds nothing that differs from one failure of that step to the next but
+// the error.
 type Event struct {
-	Reason, Message string
+	Reason, Action, Message string
+	// Attempt counts the member's consecutive transient failures and RetryAt
+	// is when its retry is due, both zero for a permanent failure. They
+	// differ at every attempt, so they are for the log, never for Message.
+	Attempt int
+	RetryAt time.Time
 }
 
 // Health is an identity's, over the members every Policy claims for it.
@@ -107,8 +118,8 @@ type Verdict struct {
 	// Identities is the health of every identity the pass reported.
 	Identities map[promclient.WorkloadIdentity]Health
 	// Events is the Warning each member that calls for one gets, once per
-	// transition: every transient attempt, naming when the next runs, and a
-	// permanent failure only when the member enters it.
+	// transition: every transient attempt, and a permanent failure only when
+	// the member enters it.
 	Events map[MemberKey]Event
 }
 
@@ -299,14 +310,15 @@ func (l *Ledger) failLocked(res Result) *Event {
 	prev := e.failure
 	f := &failure{step: res.Step, permanent: permanentError(res.Err)}
 	e.failure = f
-	what := stepFailures[res.Step]
+	step := stepFailures[res.Step]
 	if f.permanent {
 		if prev != nil && prev.permanent {
 			return nil
 		}
 		return &Event{
 			Reason:  "ReconciliationFailed",
-			Message: fmt.Sprintf("%s: %v. Permanent error, retried every reconcile without backoff", what, res.Err),
+			Action:  step.action,
+			Message: fmt.Sprintf("%s: %v. Permanent error, retried every reconcile without backoff", step.what, res.Err),
 		}
 	}
 	f.attempts = 1
@@ -321,7 +333,10 @@ func (l *Ledger) failLocked(res Result) *Event {
 	f.due = l.clock.Now().Add(min(BaseRetryDelay<<min(f.attempts-1, maxShift), MaxRetryDelay))
 	return &Event{
 		Reason:  "ReconciliationRetryScheduled",
-		Message: fmt.Sprintf("%s: %v. Attempt %d failed, retrying at %s", what, res.Err, f.attempts, f.due.Format(time.RFC3339)),
+		Action:  step.action,
+		Message: fmt.Sprintf("%s: %v. Transient error, retried with backoff", step.what, res.Err),
+		Attempt: f.attempts,
+		RetryAt: f.due,
 	}
 }
 

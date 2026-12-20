@@ -1,0 +1,149 @@
+# Unit test for the per-size rules the OOM floor reads for a DaemonSet's
+# variants: k8s_sustain:workload_oom_by_node_size_24h,
+# k8s_sustain:container_oom_limit_by_node_size_24h:bytes and
+# k8s_sustain:container_peak_memory_by_node_size_24h:bytes, and the two rules
+# the first two derive from, k8s_sustain:container_oom_kills_by_node_size and
+# k8s_sustain:container_oom_kill_limit_by_node_size:bytes.
+#
+# A kill counts for the size of the node it happened on, with the limit it
+# happened at and the peak of the pods on that size alone, so a kill on one
+# size floors that size's variant only. The all-nodes rules still count every
+# kill, and a workload of another kind has no per-size series.
+rule_files:
+  - rules-only.yaml
+
+evaluation_interval: 1m
+
+tests:
+  # 30s samples, matching a real scrape interval.
+  - interval: 30s
+    input_series:
+      - series: 'kube_node_status_capacity{node="small",resource="cpu"}'
+        values: '8x30'
+      - series: 'kube_node_status_capacity{node="small",resource="memory"}'
+        values: '33339683635x30'
+      - series: 'kube_node_status_capacity{node="large",resource="cpu"}'
+        values: '64x30'
+      - series: 'kube_node_status_capacity{node="large",resource="memory"}'
+        values: '270582939648x30'
+
+      # DaemonSet agent on the small node: runs at a 96Mi limit, OOM-killed
+      # and restarted at t=6m.
+      - series: 'kube_pod_owner{namespace="kube-system",pod="agent-s",owner_kind="DaemonSet",owner_name="agent",owner_is_controller="true"}'
+        values: '1x30'
+      - series: 'kube_pod_info{namespace="kube-system",pod="agent-s",node="small"}'
+        values: '1x30'
+      - series: 'container_spec_memory_limit_bytes{namespace="kube-system",pod="agent-s",container="agent",cgroup="s1",image="agent:v1",node="small"}'
+        values: '100663296x11'
+      - series: 'container_spec_memory_limit_bytes{namespace="kube-system",pod="agent-s",container="agent",cgroup="s2",image="agent:v1",node="small"}'
+        values: '_x12 100663296x18'
+      - series: 'kube_pod_container_status_restarts_total{namespace="kube-system",pod="agent-s",container="agent"}'
+        values: '0x11 1x18'
+      - series: 'kube_pod_container_status_last_terminated_reason{namespace="kube-system",pod="agent-s",container="agent",reason="OOMKilled"}'
+        values: '0x11 1x18'
+      - series: 'container_memory_working_set_bytes{namespace="kube-system",pod="agent-s",container="agent",image="agent:v1",node="small"}'
+        values: '83886080x30'
+      - series: 'container_memory_max_usage_bytes{namespace="kube-system",pod="agent-s",container="agent",image="agent:v1",node="small"}'
+        values: '100663296x30'
+
+      # On the large node: runs at a 512Mi limit, OOM-killed and restarted at
+      # t=8m.
+      - series: 'kube_pod_owner{namespace="kube-system",pod="agent-l",owner_kind="DaemonSet",owner_name="agent",owner_is_controller="true"}'
+        values: '1x30'
+      - series: 'kube_pod_info{namespace="kube-system",pod="agent-l",node="large"}'
+        values: '1x30'
+      - series: 'container_spec_memory_limit_bytes{namespace="kube-system",pod="agent-l",container="agent",cgroup="l1",image="agent:v1",node="large"}'
+        values: '536870912x15'
+      - series: 'container_spec_memory_limit_bytes{namespace="kube-system",pod="agent-l",container="agent",cgroup="l2",image="agent:v1",node="large"}'
+        values: '_x16 536870912x14'
+      - series: 'kube_pod_container_status_restarts_total{namespace="kube-system",pod="agent-l",container="agent"}'
+        values: '0x15 1x14'
+      - series: 'kube_pod_container_status_last_terminated_reason{namespace="kube-system",pod="agent-l",container="agent",reason="OOMKilled"}'
+        values: '_x16 1x14'
+      - series: 'container_memory_working_set_bytes{namespace="kube-system",pod="agent-l",container="agent",image="agent:v1",node="large"}'
+        values: '419430400x30'
+
+      # A StatefulSet's pod on the large node, OOM-killed at t=6m.
+      - series: 'kube_pod_owner{namespace="shop",pod="db-0",owner_kind="StatefulSet",owner_name="db",owner_is_controller="true"}'
+        values: '1x30'
+      - series: 'kube_pod_info{namespace="shop",pod="db-0",node="large"}'
+        values: '1x30'
+      - series: 'kube_pod_container_status_restarts_total{namespace="shop",pod="db-0",container="db"}'
+        values: '0x11 1x18'
+      - series: 'kube_pod_container_status_last_terminated_reason{namespace="shop",pod="db-0",container="db",reason="OOMKilled"}'
+        values: '0x11 1x18'
+      - series: 'container_memory_working_set_bytes{namespace="shop",pod="db-0",container="db",image="db:v1",node="large"}'
+        values: '209715200x30'
+
+    promql_expr_test:
+      # Each kill is recorded once, under the size of its node.
+      - expr: k8s_sustain:container_oom_kills_by_node_size
+        eval_time: 6m
+        exp_samples:
+          - labels: 'k8s_sustain:container_oom_kills_by_node_size{container="agent",namespace="kube-system",owner_kind="DaemonSet",owner_name="agent",pod="agent-s",node_size="8c-31Gi"}'
+            value: 1
+      - expr: k8s_sustain:container_oom_kills_by_node_size
+        eval_time: 7m
+        exp_samples: []
+      - expr: k8s_sustain:container_oom_kills_by_node_size
+        eval_time: 8m
+        exp_samples:
+          - labels: 'k8s_sustain:container_oom_kills_by_node_size{container="agent",namespace="kube-system",owner_kind="DaemonSet",owner_name="agent",pod="agent-l",node_size="64c-252Gi"}'
+            value: 1
+      # And its killed-at limit three minutes later, under the same size.
+      - expr: k8s_sustain:container_oom_kill_limit_by_node_size:bytes
+        eval_time: 9m
+        exp_samples:
+          - labels: 'k8s_sustain:container_oom_kill_limit_by_node_size:bytes{container="agent",namespace="kube-system",owner_kind="DaemonSet",owner_name="agent",pod="agent-s",node_size="8c-31Gi"}'
+            value: 100663296
+      - expr: k8s_sustain:container_oom_kill_limit_by_node_size:bytes
+        eval_time: 11m
+        exp_samples:
+          - labels: 'k8s_sustain:container_oom_kill_limit_by_node_size:bytes{container="agent",namespace="kube-system",owner_kind="DaemonSet",owner_name="agent",pod="agent-l",node_size="64c-252Gi"}'
+            value: 536870912
+
+      - expr: k8s_sustain:workload_oom_by_node_size_24h
+        eval_time: 12m
+        exp_samples:
+          - labels: 'k8s_sustain:workload_oom_by_node_size_24h{container="agent",namespace="kube-system",owner_kind="DaemonSet",owner_name="agent",node_size="8c-31Gi"}'
+            value: 1
+          - labels: 'k8s_sustain:workload_oom_by_node_size_24h{container="agent",namespace="kube-system",owner_kind="DaemonSet",owner_name="agent",node_size="64c-252Gi"}'
+            value: 1
+      - expr: k8s_sustain:workload_oom_by_node_size_24h
+        eval_time: 7m
+        exp_samples:
+          - labels: 'k8s_sustain:workload_oom_by_node_size_24h{container="agent",namespace="kube-system",owner_kind="DaemonSet",owner_name="agent",node_size="8c-31Gi"}'
+            value: 1
+      - expr: k8s_sustain:container_oom_limit_by_node_size_24h:bytes
+        eval_time: 12m
+        exp_samples:
+          - labels: 'k8s_sustain:container_oom_limit_by_node_size_24h:bytes{container="agent",namespace="kube-system",owner_kind="DaemonSet",owner_name="agent",node_size="8c-31Gi"}'
+            value: 100663296
+          - labels: 'k8s_sustain:container_oom_limit_by_node_size_24h:bytes{container="agent",namespace="kube-system",owner_kind="DaemonSet",owner_name="agent",node_size="64c-252Gi"}'
+            value: 536870912
+      - expr: k8s_sustain:container_peak_memory_by_node_size_24h:bytes
+        eval_time: 12m
+        exp_samples:
+          - labels: 'k8s_sustain:container_peak_memory_by_node_size_24h:bytes{container="agent",namespace="kube-system",owner_kind="DaemonSet",owner_name="agent",node_size="8c-31Gi"}'
+            value: 100663296
+          - labels: 'k8s_sustain:container_peak_memory_by_node_size_24h:bytes{container="agent",namespace="kube-system",owner_kind="DaemonSet",owner_name="agent",node_size="64c-252Gi"}'
+            value: 419430400
+
+      # The all-nodes rules count both kills, at the higher of their limits.
+      - expr: k8s_sustain:workload_oom_24h
+        eval_time: 12m
+        exp_samples:
+          - labels: 'k8s_sustain:workload_oom_24h{container="agent",namespace="kube-system",owner_kind="DaemonSet",owner_name="agent"}'
+            value: 2
+          - labels: 'k8s_sustain:workload_oom_24h{container="db",namespace="shop",owner_kind="StatefulSet",owner_name="db"}'
+            value: 1
+      - expr: k8s_sustain:container_oom_limit_24h:bytes
+        eval_time: 12m
+        exp_samples:
+          - labels: 'k8s_sustain:container_oom_limit_24h:bytes{container="agent",namespace="kube-system",owner_kind="DaemonSet",owner_name="agent"}'
+            value: 536870912
+      - expr: k8s_sustain:container_peak_memory_24h:bytes{owner_kind="DaemonSet"}
+        eval_time: 12m
+        exp_samples:
+          - labels: 'k8s_sustain:container_peak_memory_24h:bytes{container="agent",namespace="kube-system",owner_kind="DaemonSet",owner_name="agent"}'
+            value: 419430400

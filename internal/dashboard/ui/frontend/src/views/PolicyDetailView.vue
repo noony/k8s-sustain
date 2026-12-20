@@ -130,6 +130,18 @@ function excludeInit(): boolean {
   return policy.value?.spec?.rightSizing?.excludeInitContainers === true
 }
 
+function fitsLargestNode(): boolean {
+  return policy.value?.spec?.rightSizing?.nodeFit !== 'Disabled'
+}
+
+function sizesDaemonSetsPerNodeSize(): boolean {
+  return policy.value?.spec?.rightSizing?.daemonSetSizing !== 'AllNodes'
+}
+
+function keepsIntegerCPU(): boolean {
+  return policy.value?.spec?.rightSizing?.keepIntegerCPU === true
+}
+
 function updateTypes() {
   return policy.value?.spec?.rightSizing?.update?.types || policy.value?.update
 }
@@ -304,8 +316,28 @@ function renderYaml(p: typeof policy.value): string {
           }}</span>
         </div>
         <div class="rec-row">
+          <span class="label">Last Ready pod</span>
+          <span class="value">{{
+            eviction().lastReadyPod === 'Evict' ? 'evicted' : 'never evicted'
+          }}</span>
+        </div>
+        <div class="rec-row">
           <span class="label">Exclude init containers</span>
           <span class="value">{{ excludeInit() ? 'yes' : 'no' }}</span>
+        </div>
+        <div class="rec-row">
+          <span class="label">Fit requests to the largest node the pod can land on</span>
+          <span class="value" data-test="node-fit">{{ fitsLargestNode() ? 'yes' : 'no' }}</span>
+        </div>
+        <div class="rec-row">
+          <span class="label">Size DaemonSets</span>
+          <span class="value" data-test="daemonset-sizing">{{
+            sizesDaemonSetsPerNodeSize() ? 'per node size' : 'over all nodes'
+          }}</span>
+        </div>
+        <div class="rec-row">
+          <span class="label">Keep integer CPU</span>
+          <span class="value" data-test="integer-cpu">{{ keepsIntegerCPU() ? 'yes' : 'no' }}</span>
         </div>
         <div class="rec-row">
           <span class="label">Autoscaler coordination</span>

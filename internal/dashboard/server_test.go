@@ -10,6 +10,9 @@ import (
 	"testing"
 
 	dto "github.com/prometheus/client_model/go"
+	"k8s.io/utils/clock"
+
+	"github.com/noony/k8s-sustain/internal/recommender/recommendertest"
 )
 
 func metricsRegistry() interface {
@@ -149,5 +152,26 @@ func TestUnmatchedAPIPathReturnsJSON404(t *testing.T) {
 	}
 	if env.Error.Code != ErrCodeNotFound {
 		t.Errorf("error.code = %q, want %q", env.Error.Code, ErrCodeNotFound)
+	}
+}
+
+// A dashboard without a capacity reader or a LimitRange reader is refused
+// when its HTTP server is built, not at the first Simulation it is asked for.
+func TestNewHTTPServer_RefusesAServerWithoutAClusterReader(t *testing.T) {
+	srv := &Server{Logger: testLogger(t), Clock: clock.RealClock{}}
+
+	if got, err := srv.NewHTTPServer(":0"); err == nil || got != nil || !strings.Contains(err.Error(), "node capacity reader not configured") {
+		t.Fatalf("NewHTTPServer = %v, %v; want it refused for its missing capacity reader", got, err)
+	}
+
+	srv.Capacity = recommendertest.StaticCapacity{}
+	if got, err := srv.NewHTTPServer(":0"); err == nil || got != nil || !strings.Contains(err.Error(), "LimitRange reader not configured") {
+		t.Fatalf("NewHTTPServer = %v, %v; want it refused for its missing LimitRange reader", got, err)
+	}
+
+	srv.Bounds = recommendertest.StaticBounds{}
+	got, err := srv.NewHTTPServer(":0")
+	if err != nil || got == nil || got.Addr != ":0" {
+		t.Fatalf("NewHTTPServer = %v, %v; want a server bound to :0", got, err)
 	}
 }

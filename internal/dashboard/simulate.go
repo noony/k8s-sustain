@@ -24,12 +24,16 @@ type simulationResult struct {
 	Policy string `json:"policy,omitempty"`
 	// Effective is what it ran with: the Policy's settings with the override
 	// merged in and every default explicit.
-	Effective      simulationSettings                        `json:"effective"`
-	Outcome        sustainv1alpha1.RecommendationOutcome     `json:"outcome"`
-	Containers     map[string]simulationContainerResult      `json:"containers"`
-	Trace          map[string]sustainv1alpha1.ContainerTrace `json:"trace,omitempty"`
-	InitContainers []string                                  `json:"initContainers,omitempty"`
-	Resources      map[string]containerResources             `json:"resources,omitempty"`
+	Effective  simulationSettings                        `json:"effective"`
+	Outcome    sustainv1alpha1.RecommendationOutcome     `json:"outcome"`
+	Containers map[string]simulationContainerResult      `json:"containers"`
+	Trace      map[string]sustainv1alpha1.ContainerTrace `json:"trace,omitempty"`
+	// Variants is what the Simulation computes per node size for a DaemonSet
+	// sized so, beside Containers, its value over all nodes; absent for any
+	// other identity. History is the value over all nodes alone.
+	Variants       []nodeSizeVariant             `json:"variants,omitempty"`
+	InitContainers []string                      `json:"initContainers,omitempty"`
+	Resources      map[string]containerResources `json:"resources,omitempty"`
 	// History is what the Simulation computes at each instant of its chart
 	// range, nil when it could not be read.
 	History *simulationHistory `json:"history,omitempty"`
@@ -108,7 +112,7 @@ func (s *Server) runSimulation(ctx context.Context, req simulateRequest) (*simul
 		return nil, err
 	}
 
-	a := recommender.Assemble(ctx, s.Inputs, autoscaler.NewNamespacedSnapshot(s.K8sClient), s.Clock.Now, settings.rightSizing(), []*inventory.Identity{id})[0]
+	a := recommender.Assemble(ctx, s.Inputs, autoscaler.NewNamespacedSnapshot(s.K8sClient), s.Capacity, s.Bounds, s.Clock.Now, settings.rightSizing(), []*inventory.Identity{id})[0]
 	if a.Err != nil {
 		return nil, a.Err
 	}
@@ -120,6 +124,7 @@ func (s *Server) runSimulation(ctx context.Context, req simulateRequest) (*simul
 		Outcome:        res.Outcome.Recorded(),
 		Containers:     simulationContainers(res, a.Request.Inputs()),
 		Trace:          res.Traces,
+		Variants:       s.simulatedVariants(ctx, a.Variants),
 		InitContainers: initContainerNamesOf(id),
 		Resources:      containerResourcesOf(id),
 	}
@@ -220,24 +225,9 @@ func (s *Server) rightSizing(ctx context.Context, name string) (sustainv1alpha1.
 func simulationContainers(res recommender.Result, inputs *recommender.WorkloadInputs) map[string]simulationContainerResult {
 	out := make(map[string]simulationContainerResult, len(res.Recs))
 	for name, rec := range res.Recs {
-		cr := simulationContainerResult{
-			CPUUsageCores:      inputs.Usage(name, corev1.ResourceCPU),
-			MemoryUsageBytes:   inputs.Usage(name, corev1.ResourceMemory),
-			CPULimitRemoved:    rec.RemoveCPULimit,
-			MemoryLimitRemoved: rec.RemoveMemoryLimit,
-		}
-		if rec.CPURequest != nil {
-			cr.CPURequest = rec.CPURequest.String()
-		}
-		if rec.MemoryRequest != nil {
-			cr.MemoryRequest = rec.MemoryRequest.String()
-		}
-		if rec.CPULimit != nil {
-			cr.CPULimit = rec.CPULimit.String()
-		}
-		if rec.MemoryLimit != nil {
-			cr.MemoryLimit = rec.MemoryLimit.String()
-		}
+		cr := renderedRecommendation(rec)
+		cr.CPUUsageCores = inputs.Usage(name, corev1.ResourceCPU)
+		cr.MemoryUsageBytes = inputs.Usage(name, corev1.ResourceMemory)
 		out[name] = cr
 	}
 	return out

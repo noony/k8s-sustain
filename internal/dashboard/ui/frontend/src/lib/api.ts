@@ -93,6 +93,7 @@ export interface PolicySelector {
 
 export interface EvictionPolicy {
   ignoreAutoscalerSafeToEvictAnnotations?: boolean
+  lastReadyPod?: 'Keep' | 'Evict'
 }
 
 export interface AutoscalerCoordination {
@@ -116,6 +117,9 @@ export interface PolicySpec {
       }
       autoscalerCoordination?: AutoscalerCoordination
       excludeInitContainers?: boolean
+      nodeFit?: NodeFit
+      daemonSetSizing?: DaemonSetSizing
+      keepIntegerCPU?: boolean
     }
   }
   // top-level update map is also exposed by the backend (flat snapshot of spec.rightSizing.update.types)
@@ -310,13 +314,49 @@ export interface StoredRecommendation {
   containers?: Record<string, RecommendationContainer>
   /** How each container's values were derived, stage by stage. */
   trace?: Record<string, ContainerTrace>
+  /** Per container, the resources that kept their value because the last pass had no data for them. */
+  retained?: Record<string, RetainedResources>
+  /** What a DaemonSet holds per node size beside `containers`, its all-nodes value; absent for an identity that holds none. */
+  variants?: NodeSizeVariant[]
 }
+
+/** Since when each resource of a container has kept its stored value for lack of data; a computed one is absent. */
+export interface RetainedResources {
+  cpu?: string
+  memory?: string
+}
+
+/** A DaemonSet's variant for one node size: stored on the detail page, computed in a Simulation. */
+export interface NodeSizeVariant {
+  /** The node size, as `<cores>c-<GiB>Gi`. */
+  nodeSize: string
+  /** How many nodes of the size the cluster has now; absent when the nodes could not be read. */
+  nodes?: number
+  /** Since when the DaemonSet has had data for the size; absent while it has none. */
+  since?: string
+  /** False while the size has no values of its own: its pods get the all-nodes Recommendation. */
+  trusted: boolean
+  /** Set only for a trusted size. */
+  containers?: Record<string, RecommendationContainer>
+  trace?: Record<string, ContainerTrace>
+  /** As `StoredRecommendation.retained`, for a stored variant; a Simulation retains nothing. */
+  retained?: Record<string, RetainedResources>
+}
+
+/** Which node a pod's requests are fitted to. */
+export type NodeFit = 'Largest' | 'Disabled'
+
+/** Which nodes a DaemonSet's Recommendation is computed over. */
+export type DaemonSetSizing = 'PerNodeSize' | 'AllNodes'
 
 /** The settings of a Policy's right-sizing spec that shape a Recommendation. */
 export interface SimulationSettings {
   resourcesConfigs: { cpu?: ResourceConfig; memory?: ResourceConfig }
   autoscalerCoordination: AutoscalerCoordination
   excludeInitContainers?: boolean
+  nodeFit?: NodeFit
+  daemonSetSizing?: DaemonSetSizing
+  keepIntegerCPU?: boolean
 }
 
 export type Resource = keyof SimulationSettings['resourcesConfigs']
@@ -360,6 +400,8 @@ export interface SimulationResult {
   containers: Record<string, RecommendationContainer>
   /** How each container's values were derived, stage by stage. */
   trace?: Record<string, ContainerTrace>
+  /** What the Simulation computes per node size for a DaemonSet sized so, beside `containers`; absent otherwise. */
+  variants?: NodeSizeVariant[]
   initContainers?: string[]
   resources?: Record<string, ContainerResources>
   /** The Simulation at each instant of its chart range; absent when it could not be read. */
