@@ -2966,9 +2966,16 @@ chart's <code>k8s-sustain.fullname</code> helper, ...):</p>
 <a id="__codelineno-5-22" name="__codelineno-5-22" href="#__codelineno-5-22"></a><span class="w">      </span><span class="no">podSelector:</span>
 <a id="__codelineno-5-23" name="__codelineno-5-23" href="#__codelineno-5-23"></a><span class="w">        </span><span class="no">matchLabels:</span>
 <a id="__codelineno-5-24" name="__codelineno-5-24" href="#__codelineno-5-24"></a><span class="w">          </span><span class="no">app.kubernetes.io/name: {{ include "k8s-sustain.name" . }}</span>
-<a id="__codelineno-5-25" name="__codelineno-5-25" href="#__codelineno-5-25"></a><span class="w">      </span><span class="no">ingress:</span>
-<a id="__codelineno-5-26" name="__codelineno-5-26" href="#__codelineno-5-26"></a><span class="w">        </span><span class="no">- {}</span>
+<a id="__codelineno-5-25" name="__codelineno-5-25" href="#__codelineno-5-25"></a><span class="w">          </span><span class="no">app.kubernetes.io/instance: {{ .Release.Name }}</span>
+<a id="__codelineno-5-26" name="__codelineno-5-26" href="#__codelineno-5-26"></a><span class="w">          </span><span class="no">app.kubernetes.io/component: webhook</span>
+<a id="__codelineno-5-27" name="__codelineno-5-27" href="#__codelineno-5-27"></a><span class="w">      </span><span class="no">ingress:</span>
+<a id="__codelineno-5-28" name="__codelineno-5-28" href="#__codelineno-5-28"></a><span class="w">        </span><span class="no">- {}</span>
 </code></pre></div>
+<p>Every pod of the release carries <code>app.kubernetes.io/name</code>, <code>app.kubernetes.io/instance</code>
+and <code>app.kubernetes.io/component</code> (<code>controller</code>, <code>webhook</code> or <code>dashboard</code>), and each
+component's Deployment, Service, PodDisruptionBudget and ServiceMonitor select on all
+three. A manifest that targets one component must select on the component label too:
+the name and instance labels alone match all three components.</p>
 <hr />
 <h2 id="prometheus-subchart">Prometheus subchart<a class="headerlink" href="#prometheus-subchart" title="Permanent link">&para;</a></h2>
 <table>
