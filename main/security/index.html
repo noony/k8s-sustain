@@ -2268,7 +2268,7 @@
 <p>The chart creates two ServiceAccounts, each bound to a ClusterRole (<code>charts/k8s-sustain/templates/rbac.yaml</code>):</p>
 <ul>
 <li><strong><code>&lt;fullname&gt;</code></strong>, shared by the controller and the webhook.</li>
-<li><strong><code>&lt;fullname&gt;-dashboard</code></strong>, for the dashboard (only when <code>dashboard.enabled</code>), with a strictly narrower role: <code>get</code>/<code>list</code>/<code>watch</code> only, no pod patch, resize or eviction, and no writes to any k8s-sustain resource. It reads <code>nodes</code> and <code>limitranges</code> as the controller does, so a Simulation is fitted to the largest node and kept within its namespace's LimitRanges as a Recommendation is.</li>
+<li><strong><code>&lt;fullname&gt;-dashboard</code></strong>, for the dashboard (only when <code>dashboard.enabled</code>), with a strictly narrower role: <code>get</code>/<code>list</code>/<code>watch</code> only, no pod patch, resize or eviction, and no writes to any k8s-sustain resource. It reads <code>nodes</code> and <code>limitranges</code> as the controller does, so a Simulation is fitted to the largest node, assembled per node size for a DaemonSet, and kept within its namespace's LimitRanges as a Recommendation is.</li>
 </ul>
 <p>The controller/webhook ClusterRole grants:</p>
 <table>
@@ -2328,7 +2328,7 @@
 <tr>
 <td><code>nodes</code></td>
 <td>get, list, watch</td>
-<td>the capacity of the largest node, which requests are <a href="../concepts/recommendation-pipeline/#node-fit">fitted</a> to — nodes are never written</td>
+<td>the capacity of the largest node, which requests are <a href="../concepts/recommendation-pipeline/#node-fit">fitted</a> to, and each node's size, which a DaemonSet's <a href="../concepts/recommendation-pipeline/#variants">variants</a> are computed and fitted per — nodes are never written</td>
 </tr>
 <tr>
 <td><code>limitranges</code></td>

@@ -827,6 +827,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#variants" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        DaemonSets and node sizes
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#diagram" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1980,6 +1991,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#variants" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        DaemonSets and node sizes
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#diagram" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2131,7 +2153,7 @@ requests apply on next pod creation via webhook injection.</p>
 <p>Every query of the batch is evaluated as of one instant: the pass reads its clock once, before the fetch, and computes every identity as of that same instant, so a fetch that takes minutes cannot mix inputs from different moments.</p>
 <p>Each <a href="#signals">signal</a> is read one after the other, its identities split into shards of one query each. Shards are sized by a projected sample budget — containers × the signal's samples per container, summed across the workloads packed into a shard — capped by <code>--query-shard-max-samples</code> (default <code>10,000,000</code>). The CPU and memory usage queries load one sample per minute of their window; the OOM query reads three 24h rules as an instant vector, one sample per rule, so its shards are bounded by the 1,000-workload cap on a shard instead. The cap exists because Prometheus's own <code>--query.max-samples</code> (default <code>50,000,000</code>) <em>rejects</em> an over-budget query outright, which would fail every workload sharing that shard rather than just the excess ones; the default leaves a 5× margin. Independently, <code>--prometheus-max-inflight</code> (default 8) caps concurrent queries across the whole controller process so k8s-sustain cannot saturate a Prometheus shared with dashboards and alerting.</p>
 <p>A shard query that fails is retried once. If it fails again, its identities are re-queried one shard each, with the same query narrowed to one name, so a shard Prometheus rejects as a whole does not cost its healthy members their inputs — a single identity is just a batch of one. An identity whose CPU or memory query still fails on its own has failed its fetch: each of its workloads is retried with backoff (see <a href="../architecture/#application">Application</a>). The OOM signal is best-effort: when it cannot be read, the identity is computed without an OOM floor.</p>
-<p>Every kind batches identically, including <code>Job</code> and <code>Pod</code>. An identity whose container count is unknown (no observed-resources snapshot to size it by) gets a shard of its own; a departed identity with no snapshot at all is skipped, since there is no container set to compute against. An identity whose every workload is in retry backoff is not fetched.</p>
+<p>Every kind batches identically, including <code>Job</code> and <code>Pod</code>; a DaemonSet sized per node size is read through the per-size rules as well, in shards of its kind's own (see <a href="#variants">DaemonSets and node sizes</a>). An identity whose container count is unknown (no observed-resources snapshot to size it by) gets a shard of its own; a departed identity with no snapshot at all is skipped, since there is no container set to compute against. An identity whose every workload is in retry backoff is not fetched.</p>
 <p>The dashboard's simulations read their inputs the same way, one workload or a whole policy per call, and read a Simulation's <a href="#history">history</a> through the same queries run over a range.</p>
 <p>Coverage and health are observed separately and must not be derived from one another — see <a href="../../reference/metrics/#batch-fetch-coverage-vs-failures">Batch fetch coverage vs. failures</a>.</p>
 <h2 id="signals">Signals<a class="headerlink" href="#signals" title="Permanent link">&para;</a></h2>
@@ -2197,7 +2219,7 @@ requests apply on next pod creation via webhook injection.</p>
 - <strong>Overhead.</strong> Multiply by <code>(100 / hpa_target_pct) × 1.10</code>, or by 1 for a resource the autoscaler has no <code>averageUtilization</code> target on.
 - <strong>Replica-budget correction (CPU only).</strong> When <code>autoscalerCoordination.replicaBudgetAnchor</code> is set, multiply the CPU request by <code>clamp(current_replicas / target_replicas, 0.5, 2.0)</code>, where <code>target_replicas = round(min + anchor × (max - min))</code> — see <a href="../autoscaler-coordination/#replica-budget-correction-opt-in">Autoscaler Coordination</a>.
 - <strong>Clamp again.</strong> The clamps from step 6 are re-applied so explicit policy caps survive coordination.
-8. <strong>Node fit.</strong> Unless the Policy sets <code>nodeFit: Disabled</code>, the pod's requests are kept within what the largest node can hold — see <a href="#node-fit">Node fit</a>. DaemonSets are never fitted.
+8. <strong>Node fit.</strong> Unless the Policy sets <code>nodeFit: Disabled</code>, the pod's requests are kept within what the largest node can hold — see <a href="#node-fit">Node fit</a>. A DaemonSet is never fitted to the largest node: each of its <a href="#variants">variants</a> is fitted to the nodes of its own size.
 9. <strong>LimitRange, on the request.</strong> The request is raised to the <code>min</code> and capped at the <code>max</code> of the namespace's LimitRanges, and raised to meet a kept limit their ratio applies to — see <a href="#limitranges">LimitRanges</a>. This bound wins over every stage before it.
 10. <strong>Integer CPU (CPU only).</strong> Under a Policy that sets <code>keepIntegerCPU: true</code>, the CPU request of a container declaring integer CPU is rounded to an integer CPU, within every bound above — see <a href="#integer-cpu">Integer CPU</a>.
 11. <strong>Limit strategy.</strong> Apply the <code>limits</code> strategy to the final request: <code>equalsToRequest</code>, <code>requestsLimitsRatio</code> (request × ratio) and <code>keepLimitRequestRatio</code> (request × the container's current limit-to-request ratio) derive a limit; <code>noLimit</code> removes it; <code>keepLimit</code>, the default, keeps the container's own limit. <code>keepLimitRequestRatio</code> keeps the container's limit when it has no request or no limit to take a ratio from.
@@ -2214,7 +2236,7 @@ requests apply on next pod creation via webhook injection.</p>
 <p><strong>The fit.</strong> When the pod request exceeds the capacity, every recommended container's request is lowered by one common factor so that the sum fits, rounded down to a whole millicore or MiB.</p>
 <p><strong>The floor.</strong> A request is never lowered below what its signals read — the highest of the usage percentile and the OOM floor, before headroom — nor below <code>minAllowed</code>. The fit therefore trims only headroom and coordination. Observed usage is itself proof that a node held the container, which keeps a cluster whose large nodes exist only on demand (node auto-provisioning, a pool scaled to zero) from being sized down to the small nodes present when the pass ran. A container its floor holds leaves the others to give up more; when the floors alone exceed the capacity, every request stays at its floor.</p>
 <p>A request the fit lowered was set by no signal: the <code>determined</code> fact of an <code>oomFloor</code> stage is <code>false</code> then, as after a clamp.</p>
-<p>What the fit does not model: node selectors, taints, tolerations and affinity. A pod restricted to a node pool smaller than the cluster's largest node can still get a request that pool cannot hold. A DaemonSet's pods must fit every node the DaemonSet targets rather than the largest one, so DaemonSet identities are left as computed.</p>
+<p>What the fit does not model: node selectors, taints, tolerations and affinity. A pod restricted to a node pool smaller than the cluster's largest node can still get a request that pool cannot hold. A DaemonSet's pods must fit every node the DaemonSet targets rather than the largest one, so a DaemonSet's value over all nodes is left as computed; each of its <a href="#variants">variants</a> is fitted to the nodes of its own size instead.</p>
 <h2 id="limitranges">LimitRanges<a class="headerlink" href="#limitranges" title="Permanent link">&para;</a></h2>
 <p>The apiserver rejects a pod whose containers break a LimitRange of its namespace, and refuses a resize toward such values. It validates the pod after the webhook has injected into it, so the webhook failing open does not help: it did not fail. A Recommendation therefore satisfies the LimitRanges of its namespace, whatever the Policy asks.</p>
 <p><strong>What is read.</strong> The controller and the dashboard read a namespace's LimitRanges when they assemble its identities, once per namespace per pass or Simulation. Only <code>type: Container</code> items count. A container must satisfy every LimitRange of its namespace, so the bounds of a resource are the highest <code>min</code>, the lowest <code>max</code> and the lowest <code>maxLimitRequestRatio</code> across them. When the read fails, the namespace's identities are computed without bounds and the failure is logged once for the namespace. The webhook reads no LimitRange: one created or changed between two passes is honoured from the next pass on.</p>
@@ -2278,6 +2300,22 @@ requests apply on next pod creation via webhook injection.</p>
 <p>It is never rounded down below 1 CPU, below <code>minAllowed</code>, or below the <code>min</code> of the namespace's LimitRanges. When no whole number of CPUs fits between those and the bound above, the request stays as the earlier stages left it, and the container will not get exclusive cores.</p>
 <p><strong>The limit.</strong> The limit strategy runs on the rounded request. The Policy CRD requires <code>keepIntegerCPU</code> to come with <code>equalsToRequest</code> or <code>keepLimitRequestRatio</code> on CPU, and a qualifying container's ratio is 1, so its CPU limit equals the rounded request under either. The pod is Guaranteed only if its memory limit equals its memory request too, in every container: use one of the same two strategies for memory on a workload declared Guaranteed. The CRD cannot check that a pod is Guaranteed.</p>
 <p>The stage is traced when the request was not already an integer: with the request it rounded (<code>from</code>), and, when it rounded down or left the request as it was, the bound that stopped it rounding up (<code>bounded</code>). A request it changed was set by no signal.</p>
+<h2 id="variants">DaemonSets and node sizes<a class="headerlink" href="#variants" title="Permanent link">&para;</a></h2>
+<p>Every workload is sized from its busiest pod, which suits replicas any node may hold. A DaemonSet's pod stays on one node for life, and what it uses often follows the node: an agent watches more pods and ships more logs on a large node than on a small one. Sized from its busiest pod alone, a DaemonSet makes every node reserve what the largest node's pod needs. So a DaemonSet's Recommendation holds, beside the value computed over all its nodes, one <strong>variant</strong> per node size.</p>
+<p><strong>Node size.</strong> A node's size is its <code>capacity.cpu</code> in whole cores and its <code>capacity.memory</code> rounded to the nearest GiB, written <code>&lt;cores&gt;c-&lt;GiB&gt;Gi</code>: <code>8c-31Gi</code>. Nodes of one size are treated alike whatever their instance type, and two capacities a GiB apart are two sizes. The recording rules derive it from kube-state-metrics (<a href="../../reference/recording-rules/#k8s_sustainnode_size"><code>k8s_sustain:node_size</code></a>) and the controller from the Node object; a test holds the two to the same rounding.</p>
+<p><strong>A variant</strong> is the chain above run on one size's own evidence, under the Policy's settings unchanged:</p>
+<ul>
+<li>the usage percentile of the busiest pod among those on nodes of that size;</li>
+<li>the OOM kills that happened on nodes of that size, with the limit each happened at. A kill the controller sees live counts for the size of the node it happened on, and for the value over all nodes.</li>
+</ul>
+<p>The per-size inputs come from the <a href="../../reference/recording-rules/#signal-contracts">per-size recording rules</a>, in the same queries as the inputs over all nodes. A shard of DaemonSets sized per node size counts one more set of samples per node size in the cluster against <code>--query-shard-max-samples</code>.</p>
+<p><strong>Trust.</strong> A size is dated from when the DaemonSet first had data for it, stored as the variant's <code>since</code>. The variant holds no values until the size has been seen for 4 hours, or for the Policy's window when that is shorter: the longer of its CPU and memory windows, and never less than the 10 minutes of the <a href="#stages">workload-age gate</a>. So a Policy with the default 168h windows trusts a size after 4 hours, one whose longest window is <code>1h</code> after 1 hour, and one with <code>5m</code> windows after 10 minutes. A size waits longer than a new workload because the value over all nodes is there meanwhile, computed on the whole window, while the per-size recording rules start with no history: trusted after 10 minutes, a variant would first lower the DaemonSet's requests on 10 minutes of samples. An OOM kill on a node of that size excuses its age, as one excuses a Too young workload.</p>
+<p><strong>Fit.</strong> Each variant is <a href="#node-fit">fitted</a> to its own size: to the lowest, over that size's <code>Ready</code>, uncordoned nodes, of <code>allocatable</code> less the requests of the pods the other DaemonSets run there, with the same floor. The value over all nodes is never fitted. Under <code>nodeFit: Disabled</code> no variant is fitted either.</p>
+<p><strong>A size with no node left</strong> keeps its variant for <code>--recommendation-retention</code> (default 168h) after the cluster last had a node of that size, recomputed while its window still holds samples. Then it is dropped, and not created again until a node of that size is back.</p>
+<p><strong>The Recommendation over all nodes</strong> is computed and stored as for any other workload, in <code>status.containers</code>. The variants are stored beside it, in <a href="../workload-recommendations/#schema"><code>status.variants</code></a>, where <code>kubectl get wlrec &lt;name&gt; -o yaml</code> shows them. Pods are injected and resized with the Recommendation over all nodes.</p>
+<p><strong>Opting out.</strong> A Policy with <a href="../../reference/policy/#specrightsizingdaemonsetsizing"><code>daemonSetSizing: AllNodes</code></a> computes and stores the value over all nodes alone, and removes the variants its DaemonSets hold.</p>
+<p><strong>Without the node-size series.</strong> The per-size rules need <code>kube_pod_info</code> and <code>kube_node_status_capacity</code> from kube-state-metrics (see <a href="../../getting-started/prerequisites/#prometheus">Prerequisites</a>). Without them they record nothing: every DaemonSet keeps its one Recommendation over all nodes, and each pass logs the DaemonSets it has usage for and no per-size data.</p>
+<p>A Simulation and its <a href="#history">history</a> are over all nodes.</p>
 <h2 id="diagram">Diagram<a class="headerlink" href="#diagram" title="Permanent link">&para;</a></h2>
 <pre class="mermaid"><code>flowchart LR
     G[workload-age gate&lt;br/&gt;≥10 min, bypassed on OOM] --&gt; K[keepRequest&lt;br/&gt;skip resource] --&gt; Q[Prometheus query&lt;br/&gt;percentile over window]
@@ -2481,6 +2519,7 @@ requests apply on next pod creation via webhook injection.</p>
 <li>Percentile, headroom, clamps: <a href="../../reference/policy/#cpurequests-memoryrequests"><code>spec.rightSizing.resourcesConfigs</code></a>.</li>
 <li>HPA overhead and replica anchor: <a href="../../reference/policy/#specrightsizingautoscalercoordination"><code>spec.rightSizing.autoscalerCoordination</code></a>. Detection rules and rationale in <a href="../autoscaler-coordination/">Autoscaler Coordination</a>.</li>
 <li>Node fit: <a href="../../reference/policy/#specrightsizingnodefit"><code>spec.rightSizing.nodeFit</code></a>.</li>
+<li>DaemonSet variants: <a href="../../reference/policy/#specrightsizingdaemonsetsizing"><code>spec.rightSizing.daemonSetSizing</code></a>.</li>
 <li>LimitRanges: no Policy setting. The namespace's own LimitRanges always apply — see <a href="#limitranges">LimitRanges</a>.</li>
 <li>Integer CPU: <a href="../../reference/policy/#specrightsizingkeepintegercpu"><code>spec.rightSizing.keepIntegerCPU</code></a>.</li>
 <li>Limits derivation: <a href="../../reference/policy/#cpulimits-memorylimits"><code>spec.rightSizing.resourcesConfigs.&lt;cpu|memory&gt;.limits</code></a>.</li>

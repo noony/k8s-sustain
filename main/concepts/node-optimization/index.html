@@ -1986,14 +1986,21 @@ them would add a large, cloud-coupled surface that duplicates mature tooling.
 k8s-sustain deliberately stops at the pod boundary and hands the node layer to
 the tools below.</p>
 <h2 id="what-k8s-sustain-reads-of-the-nodes">What k8s-sustain reads of the nodes<a class="headerlink" href="#what-k8s-sustain-reads-of-the-nodes" title="Permanent link">&para;</a></h2>
-<p>k8s-sustain reads Nodes for one thing: the capacity of the largest <code>Ready</code>,
-schedulable node, so that a recommendation never asks for more than any node
-can hold (see <a href="../recommendation-pipeline/#node-fit">Node fit</a>). It needs only
-<code>get</code>/<code>list</code>/<code>watch</code> on <code>nodes</code> for that. It still does not manage nodes: it
-never creates, resizes, cordons, drains or deletes one, and it does not choose
-instance types or node pools. A cluster whose large nodes are provisioned on
-demand is not sized down to the small nodes present at a given moment either:
-the fit never lowers a request below the usage it observed.</p>
+<p>k8s-sustain reads Nodes for two things. The first is the capacity of the
+largest <code>Ready</code>, schedulable node, so that a recommendation never asks for more
+than any node can hold (see <a href="../recommendation-pipeline/#node-fit">Node fit</a>).
+The second is each node's size, its CPU cores and its memory to the nearest
+GiB: a DaemonSet's pod stays on one node for life, so a DaemonSet gets one
+recommendation per node size, computed from its pods on nodes of that size and
+fitted to them (see
+<a href="../recommendation-pipeline/#variants">DaemonSets and node sizes</a>).</p>
+<p>It needs only <code>get</code>/<code>list</code>/<code>watch</code> on <code>nodes</code> for that. It still does not
+manage nodes: it never creates, resizes, cordons, drains or deletes one, and it
+does not choose instance types or node pools. A node's size is read, never
+chosen. A cluster whose large nodes are provisioned on demand is not sized down
+to the small nodes present at a given moment either: the fit never lowers a
+request below the usage it observed, and a node size that has scaled to zero
+keeps its recommendation for the retention window.</p>
 <h2 id="recommended-node-autoscalers">Recommended node autoscalers<a class="headerlink" href="#recommended-node-autoscalers" title="Permanent link">&para;</a></h2>
 <div class="tabbed-set tabbed-alternate" data-tabs="1:3"><input checked="checked" id="__tabbed_1_1" name="__tabbed_1" type="radio" /><input id="__tabbed_1_2" name="__tabbed_1" type="radio" /><input id="__tabbed_1_3" name="__tabbed_1" type="radio" /><div class="tabbed-labels"><label for="__tabbed_1_1">AWS (EKS)</label><label for="__tabbed_1_2">GKE</label><label for="__tabbed_1_3">Azure / other</label></div>
 <div class="tabbed-content">

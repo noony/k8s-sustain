@@ -2219,6 +2219,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#variants" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Variants
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#the-policy-pass" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -3023,6 +3034,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#variants" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Variants
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#the-policy-pass" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -3408,7 +3430,11 @@ requests, <code>HistoryCalls()</code> every history fetch and its span, and
 assert what was fetched and how. The assembly's capacity port has its fake
 there too: <code>recommendertest.StaticCapacity{Capacity: capacity.Largest{…}}</code>
 serves one capacity to every read, <code>StaticCapacity{Err: …}</code> fails every read,
-and the zero value knows no capacity, so nothing is fitted to a node. So has
+and the zero value knows no capacity, so nothing is fitted to a node. Its
+<code>Nodes</code> and <code>Pods</code> are the cluster the node sizes are read from, and
+<code>StaticInputs.SetForSize(id, size, …)</code> serves a DaemonSet's inputs for one
+node size, as <code>Set</code> serves those over all nodes; only a request asking for
+inputs per node size gets them. So has
 its LimitRange port: <code>recommendertest.StaticBounds{ByNamespace: …}</code> serves each
 namespace the <code>limitrange.Bounds</code> it holds for it (build them with
 <code>limitrange.Of</code> from LimitRange objects), <code>StaticBounds{Err: …}</code> fails every
@@ -3459,7 +3485,7 @@ runs. The full posture and the verification commands are documented in
 <a id="__codelineno-5-7" name="__codelineno-5-7" href="#__codelineno-5-7"></a>├── internal/
 <a id="__codelineno-5-8" name="__codelineno-5-8" href="#__codelineno-5-8"></a>│   ├── autoscaler/        # HPA / KEDA lookup of the members of an identity
 <a id="__codelineno-5-9" name="__codelineno-5-9" href="#__codelineno-5-9"></a>│   ├── cache/             # Shared in-process caches: a TTL LRU, and a read-through over it (one fetch per key, detached fetch deadline, panic → error)
-<a id="__codelineno-5-10" name="__codelineno-5-10" href="#__codelineno-5-10"></a>│   ├── capacity/          # What the largest node can hold, read from Nodes and DaemonSet pods once a minute
+<a id="__codelineno-5-10" name="__codelineno-5-10" href="#__codelineno-5-10"></a>│   ├── capacity/          # What the largest node can hold, a node's size, and the nodes by size, read from Nodes and DaemonSet pods once a minute
 <a id="__codelineno-5-11" name="__codelineno-5-11" href="#__codelineno-5-11"></a>│   ├── config/            # Centralized Viper config (flags, env, file)
 <a id="__codelineno-5-12" name="__codelineno-5-12" href="#__codelineno-5-12"></a>│   ├── controller/        # Policy reconciler: the pass and the publisher of its metric series
 <a id="__codelineno-5-13" name="__codelineno-5-13" href="#__codelineno-5-13"></a>│   ├── dashboard/         # Dashboard HTTP server + embedded Vue SPA (ui/)
@@ -3750,7 +3776,14 @@ average: the signal line and the OOM markers. To add a signal:</p>
    to do for the Simulator's charts: the signal's history is its query run
    over a range, and its stage runs at every instant of it. Its
    <code>historyQuery</code> returns nothing unless that history must date something no
-   instant of its query can, as the OOM floor's kill markers</li>
+   instant of its query can, as the OOM floor's kill markers. Its <code>query</code>
+   takes <code>perNodeSize</code>: with it, the query reads the per-size form of each
+   of its rules as well, in the same expression, for a shard of DaemonSets
+   sized per node size. Every series of a per-size rule carries <code>node_size</code>,
+   which <code>PromInputs</code> reads to hand <code>collect</code> one size's samples at a time,
+   so <code>collect</code> only has to read a per-size rule's sample as the sample of
+   the rule it is the per-size form of. A signal without per-size rules
+   would leave every <a href="#variants">variant</a> computed without it</li>
 <li>List it in <code>signals</code> (<code>internal/recommender/signal.go</code>). Within a role,
    stages run in list order, which settles a tie between base signals. A base
    signal or adjuster shapes the request; a limit adjuster may only raise the
@@ -3768,7 +3801,10 @@ average: the signal line and the OOM markers. To add a signal:</p>
 <li>Declare its Prometheus contract next to its query, in its <code>contract</code>
    method: the recording rules the query reads, the labels each aggregates by
    (<code>shardLabels</code>, the identity and the container), the evaluation interval
-   its shard cost assumes (zero if none), any rule only its history read
+   its shard cost assumes (zero if none), the per-size form of each rule
+   (<code>NodeSizeRules</code>, one per rule, in the same order: the same computation
+   joined to <code>k8s_sustain:pod_node_size</code> and aggregated by the same labels
+   and <code>node_size</code>), any rule only its history read
    reads (<code>HistoryRules</code>, as the OOM floor's kill rule), the cAdvisor and
    kube-state-metrics series those rules compute from, through every rule
    they read in turn, and the cAdvisor series a rule reads per container
@@ -3799,9 +3835,10 @@ average: the signal line and the OOM markers. To add a signal:</p>
    side with its own trace stage from what was fetched, from its list entry
    alone; that every stage of a signal gets its context; that base signals
    combine by max; and it checks that every listed signal's contract declares
-   exactly the rules its query reads and that its <code>collect</code> reads a sample of
-   each of them, so no series its query returns is dropped for a metric name
-   <code>collect</code> does not handle</li>
+   exactly the rules its query reads, per node size and not, that its
+   <code>collect</code> reads a sample of each of them, so no series its query returns
+   is dropped for a metric name <code>collect</code> does not handle, and that it reads
+   a per-size rule's sample as it reads the rule's</li>
 <li>Add it to the signals table in
    <a href="../concepts/recommendation-pipeline/#signals">Recommendation Pipeline</a> and
    describe its stage there</li>
@@ -4181,13 +4218,14 @@ size and a TTL, not a new mechanism.</p>
 <li>the containers recommended (<code>ContainersOf</code>, where the controller and Simulations apply <code>excludeInitContainers</code>): the identity's, its init containers too unless the spec excludes them, which also sizes the fetch; an identity with no containers at all (one the inventory has not seen) is recommended for every container its inputs report;</li>
 <li>the autoscaler: each member the identity's containers come from (<code>Identity.Contributors</code>) is looked up under its own name, and the first in name order that has one shapes the Recommendation (<code>ForIdentity</code>); a departed identity has none. The reads run while the inputs are fetched, each namespace's in order in a goroutine of its own, a few namespaces at once (<code>autoscalerReadConcurrency</code>), and the assembly waits for them before it returns. <code>NamespacedSnapshot</code> caches no failed read, so the assembly stops reading a namespace once a read of it failed: every identity of that namespace is recommended uncoordinated, at the cost of one failed read and one log line per namespace;</li>
 <li>the node fit: what the largest node can hold, read from the <code>Capacity</code> port once per assembly, while the inputs are fetched, and only when the spec fits an identity of the batch (<code>nodeFit</code> is not <code>Disabled</code> and one is not a DaemonSet's). Each fitted identity's Request then carries the capacity with how its containers share a pod: which are classic init containers, fitted alone, and which sidecars the spec excludes, counted with the requests they declare. A failed read is logged once and leaves every identity of the batch unfitted;</li>
+<li>the <a href="#variants">variants</a> of a DaemonSet the spec sizes per node size: the nodes by size, read from the <code>Capacity</code> port before the fetch, which is asked for each such identity's inputs per node size and told how many sizes the cluster has; then one more Request per size the inputs hold;</li>
 <li>the LimitRange bounds: what each identity's namespace asks, read from the <code>Bounds</code> port once per namespace per assembly, a few namespaces at once (<code>boundsReadConcurrency</code>), while the inputs are fetched. Each Request carries its namespace's bounds, and its containers as the apiserver completes them with the namespace's defaults (<code>defaulted</code>): copies, because the inventory's containers are shared with the informer cache. An excluded sidecar counts in the node fit with its defaulted request too. A failed read is logged once for its namespace and leaves that namespace's identities unbounded;</li>
 <li>the spec's resources with every default explicit (<code>WithDefaults</code>: the window, the percentile and headroom unless the request is kept, <code>keepLimit</code> when no strategy is set), which the fetch and the computation both use and a Simulation returns as its effective settings;</li>
 <li>one instant per batch, read from <code>now</code> once, before the fetch, and handed to it: every query is evaluated as of it, and the live decorator merges only the kills at or before it, so the age gate, the inputs and the live OOM window are judged as of one instant. The caller owns the clock: the controller passes <code>PolicyReconciler.Clock</code>, the dashboard <code>Server.Clock</code>. Both readers must hold one, and a test fixes the instant with a fake one.</li>
 </ul>
 <p><code>Request</code> has no exported field: only the assembly builds one outside the package, so every Request carries its instant (a zero one would make every dated identity Too young) and the identity it fetches for, which <code>ComputeRange</code> reads the identity's history with. The dashboard never reads a signal's values itself.</p>
 <h4 id="node-capacity">Node capacity<a class="headerlink" href="#node-capacity" title="Permanent link">&para;</a></h4>
-<p><code>internal/capacity</code> answers one question: per resource, the most a pod can request on any node now (<code>capacity.Largest</code>). <code>capacity.Reader</code> lists the Nodes and the Pods, keeps the nodes that are <code>Ready</code> and not cordoned, subtracts from each one's <code>allocatable</code> what its live DaemonSet-owned pods request (as the scheduler counts a pod: its long-running containers together, or its hungriest init container beside the sidecars started before it, plus overhead), and keeps the highest CPU and the highest memory independently. A node with nothing left is no capacity rather than a capacity of zero, so a cluster with no schedulable node fits nothing.</p>
+<p><code>internal/capacity</code> answers how much a pod can request on the cluster's nodes, and what size each node is (see <a href="#variants">Variants</a>). First, per resource, the most a pod can request on any node now (<code>capacity.Largest</code>). <code>capacity.Reader</code> lists the Nodes and the Pods, keeps the nodes that are <code>Ready</code> and not cordoned, subtracts from each one's <code>allocatable</code> what its live DaemonSet-owned pods request (as the scheduler counts a pod: its long-running containers together, or its hungriest init container beside the sidecars started before it, plus overhead), and keeps the highest CPU and the highest memory independently. A node with nothing left is no capacity rather than a capacity of zero, so a cluster with no schedulable node fits nothing.</p>
 <p>The controller and the dashboard each hold one <code>Reader</code> for the life of the process (<code>PolicyReconciler.Capacity</code>, <code>Server.Capacity</code>, both required: <code>Reconcile</code> and the dashboard's <code>NewHTTPServer</code> return an error without one), served through <code>cache.ReadThrough</code> for one minute: every pass and every Simulation within the minute share one read, concurrent ones one fetch, and a failed read is not kept. The controller reads through its manager's informers, whose Node informer drops <code>status.images</code> (<code>k8s.ManagerCache</code>); the dashboard's client is uncached, so its read is two Lists a minute at most, and only while Simulations run.</p>
 <p>The stage that uses it, <code>fitNodes</code> in <code>internal/recommender/nodefit.go</code>, is not a signal: it reads nothing from Prometheus and judges the pod, not a container. <code>Compute</code> therefore sizes in passes (<code>sizeContainers</code>): <code>requestSide</code> for every container and resource, <code>fitNodes</code> per resource over all of them, <code>boundRequest</code>, the <a href="#limitrange-bounds">LimitRange bound</a> on every request, <code>keepIntegerCPU</code>, the <a href="#integer-cpu">rounding to integer CPU</a> over all of them again, then <code>limitSide</code> for every container, which closes each request trace and runs the limit chain on the final request. A stage that must see several containers at once goes between the first and the last pass; one that judges a container alone stays in <code>requestSide</code> or the limit chain. A history (<code>ComputeRange</code>) runs the same passes at each instant, with the capacity the Request was assembled with.</p>
 <h4 id="limitrange-bounds">LimitRange bounds<a class="headerlink" href="#limitrange-bounds" title="Permanent link">&para;</a></h4>
@@ -4203,6 +4241,17 @@ size and a TTL, not a new mechanism.</p>
 <li>the capacity from <code>podFit.room</code> (<code>nodefit.go</code>), which counts the containers running beside one exactly as <code>fitNodes</code> does (a classic init container alone, an unsized container with the request it declares, excluded sidecars included) and answers the most that container's request can be for the pod to fit. It is asked per container, in order, after the previous ones were rounded, so the pod never passes the capacity because two containers each rounded up. A Request without a fit (<code>nodeFit: Disabled</code>, a DaemonSet, an unread capacity) has no such bound.</li>
 </ul>
 <p><code>declaresIntegerCPU</code> decides which containers qualify, from the container the chain sizes: the copy completed with the namespace's defaults. The rounding goes up, down when up passes the lowest of the upper bounds, and nowhere when down would go below 1 CPU or a lower bound the request currently satisfies. The stage is traced whenever the request was not an integer already, with <code>from</code> and, unless it rounded up, <code>bounded</code> naming the bound that stopped it. <code>integercpu_test.go</code> holds the table at <code>Compute</code>, and a sweep through the admission checker of <code>limitrange_test.go</code>: a rounded request and its limit pass every LimitRange. The CRD rule tying the field to <code>equalsToRequest</code> or <code>keepLimitRequestRatio</code> on CPU is what makes the limit side follow with no code of its own: both strategies derive the limit from the final request.</p>
+<h4 id="variants">Variants<a class="headerlink" href="#variants" title="Permanent link">&para;</a></h4>
+<p>A DaemonSet whose Policy does not set <code>daemonSetSizing: AllNodes</code> is sized per node size (<code>sizedPerNode</code> in <code>internal/recommender/variants.go</code>): beside its Request over all nodes, <code>Assemble</code> returns one Request per node size its inputs hold (<code>Assembled.Variants</code>, nil for every other identity). <code>Compute</code> knows nothing of it and runs once per Request.</p>
+<ul>
+<li><strong>The size</strong> is <code>capacity.NodeSize(node)</code>: <code>capacity.SizeOf</code> on the node's CPU and memory capacity as kube-state-metrics reports them, each rounded half up as PromQL's <code>round</code> does. The recording rule <code>k8s_sustain:node_size</code> derives the same label, and <code>hack/signalcontract</code> (<code>nodesize_test.go</code>) reads the rule's promtool fixture and fails when <code>SizeOf</code> gives another size for one of its nodes. Change the rule, the fixture and <code>SizeOf</code> together.</li>
+<li><strong>The nodes by size</strong> are <code>capacity.Sizes</code>, from the same read as <code>Largest</code>: <code>Present()</code> lists the sizes of every node, whatever its condition; <code>Capacity(size, own…)</code> is, per resource, the lowest <code>allocatable</code> over that size's <code>Ready</code>, uncordoned nodes less what the DaemonSets other than <code>own</code> (the identity's members, by UID) request there.</li>
+<li><strong>The inputs.</strong> <code>InputsRequest.NodeSizes</code> asks for an identity's inputs per node size and is the number of sizes to count them at; <code>InputsResult.BySize</code> returns one <code>WorkloadInputs</code> per size any signal had a sample for. <code>PromInputs</code> plans such identities in shards of their own, at the signal's cost times one plus the sizes, reads them with <code>signal.query(…, perNodeSize: true)</code>, and splits the samples by <code>ShardSample.NodeSize</code> before <code>collect</code>. A history never reads per size: <code>FetchHistory</code> clears the ask.</li>
+<li><strong>Live kills.</strong> The OOM watcher records a DaemonSet's kill a second time under the size of its node (<code>oomwatch.Key.NodeSize</code>, read from the Node with <code>capacity.NodeSize</code>), and <code>WithLiveOOMs</code> merges <code>Source.BySize</code> into the matching size's inputs, creating them for a size the rules hold nothing of yet.</li>
+<li><strong>A variant's Request</strong> (<code>variantsOf</code>) is the Request over all nodes with that size's inputs, dated by <code>firstSeen</code>: the <code>since</code> the identity's stored variant holds (<code>Identity.Recommendation</code>), or the instant of the assembly for a size it stores none of. It asks the age gate for more than a workload's Request does: <code>variantMinAge</code> sets the Request's <code>minAge</code> to <code>VariantTrustAge</code> (4 hours), or to the longer of the Policy's CPU and memory windows when that is shorter, and to <code>MinWorkloadAge</code> at least, where <code>Assemble</code> gives every other Request <code>MinWorkloadAge</code>. <code>Compute</code> applies the one gate (<code>tooYoung</code>) to whichever age the Request carries, so a new size is Too young for that long, and a Simulation's variant waits as the controller's does. It is fitted with <code>fitTo</code> to <code>Sizes.Capacity</code>, which the Request over all nodes never is.</li>
+<li><strong>Storing them.</strong> The controller computes each variant (<code>computeVariants</code> in <code>recommendation_pass.go</code>) and hands them to <code>wlrcache.Record</code> as <code>Decision.Variants</code>; <code>recordVariants</code> (<code>internal/wlrcache/variants.go</code>) is the one place that decides what <code>status.variants</code> holds: created only for a size the cluster has a node of, values written only by a Computed decision, <code>lastSeen</code> refreshed every <code>RefreshInterval</code>, dropped once the size has had no node for the retention window. A nil <code>Decision.Variants</code> (FetchFailed, Conflicted) leaves them alone; one with <code>PerNodeSize: false</code> removes them.</li>
+</ul>
+<p>Nothing reads <code>status.variants</code> back but <code>firstSeen</code>: the webhook, the patcher and the dashboard serve, apply and show the Recommendation over all nodes.</p>
 <h4 id="the-policy-pass">The Policy pass<a class="headerlink" href="#the-policy-pass" title="Permanent link">&para;</a></h4>
 <p><code>Reconcile</code> reads the Policy, handles deletion and the finalizer, takes the <code>inventory.TakeForPolicy</code> snapshot, and runs one pass over it (<code>runPass</code> in <code>internal/controller/pass.go</code>). Everything after the pass consumes the <strong>report</strong> it returns, one entry per identity on the work-list (its key, whether it is departed, whether it was fetched and, if so, its outcome, whether its fetch resolved, whether a departed identity failed, one <code>applyResult</code> per live member, the Recommendation a live identity holds for the Policy after the pass, and what computing it found: its autoscaler, whether its members disagree on it, and the containers the OOM floor determined): the <a href="#apply-results-and-the-ledger">ledger</a> settles the member results (<code>Ledger.Settle</code>) and answers each live identity's health, its failed members and the Warnings to emit, which <code>warn</code> emits, the <a href="#metric-series">series publisher</a> publishes what the report and that answer describe, the <a href="#sweep-grace">sweep</a> runs against the snapshot, as of its <code>TakenAt</code>, <code>passCondition</code> derives the <code>Ready</code> condition from the identities that failed (<code>passReport.failed</code>) and those Blocked, and the ledger schedules the requeue. The pass keeps no state between passes, and no step reads another's struct fields: each takes what it needs from the earlier steps' return values, in the order the pass calls them.</p>
 <ul>
@@ -4253,7 +4302,7 @@ size and a TTL, not a new mechanism.</p>
 <p>A member's Recommendation series show what the identity holds for the Policy (<code>wlrcache.Held</code> when the pass recorded nothing new), never only what the pass computed, so a fetch failure or a backoff does not drop them. They are narrowed to the containers the Policy recommends of the identity (<code>recommender.ContainersOf</code>, where <code>excludeInitContainers</code> is applied), so a Recommendation kept from before the Policy excluded init containers does not show them. A new controller series is a field of the publication and a line in <code>publish</code>.</p>
 <h3 id="oom-watcher">OOM watcher<a class="headerlink" href="#oom-watcher" title="Permanent link">&para;</a></h3>
 <h4 id="cache-per-field-merge">Cache: per-field merge<a class="headerlink" href="#cache-per-field-merge" title="Permanent link">&para;</a></h4>
-<p>The OOM cache is keyed by <code>(namespace, ownerKind, ownerName, container)</code>, so every pod of a workload writes to the same slot, and pods are reconciled in parallel. The slot is a per-field merge rather than last-write-wins:</p>
+<p>The OOM cache is keyed by <code>(namespace, ownerKind, ownerName, container)</code>, so every pod of a workload writes to the same slot, and pods are reconciled in parallel. A DaemonSet's kill is written to a second slot too, keyed by the size of its node as well, which <code>Source.BySize</code> reads and <code>ByWorkload</code> does not (see <a href="#variants">Variants</a>); each slot merges as described here. The slot is a per-field merge rather than last-write-wins:</p>
 <ul>
 <li><strong>Identity and timestamps</strong> (pod name/UID, terminated-at, observed-at, restart count) come from the newest observation, ordered by <code>(terminated-at, restart-count)</code>. Restart count only breaks ties on an equal timestamp, which <code>metav1.Time</code>'s one-second resolution makes common; across two pods the counters are unrelated, so a cross-pod tie picks arbitrarily between two equally recent stamps.</li>
 <li><strong>The OOM-time memory limit</strong> (the bump anchor for the memory floor) is the largest limit seen across those pods, not the most recent. A Deployment bumped 128Mi → 256Mi can have an old un-resized pod (128Mi) OOM after an already-resized one (256Mi); anchoring on the newer 128Mi would bump the floor to a value 256Mi already proved insufficient. The recommender <code>max()</code>es this record against the Prometheus anchor for the same reason.</li>
@@ -4323,7 +4372,7 @@ while the <code>values.yaml</code> side still passes.</p>
 <ul>
 <li><code>Request(ctx, client, known, ref, policy, observed)</code> — the webhook's stub, or its snapshot refresh (<code>ShouldRequest</code> decides whether there is anything to do).</li>
 <li><code>Ensure(ctx, client, ref, policy, observed, Lifetimes)</code> — the governing Policy's per-cycle claim on a live identity: create or adopt, replace the snapshot when it differs, clear <code>departed</code>. It returns the object as written.</li>
-<li><code>Record(ctx, client, known, Decision, now, Lifetimes)</code> — the one status write per identity per cycle: the outcome, the Recommendation and trace for <code>Computed</code>, the <code>departed</code> fact and the <a href="#servable-until"><code>servableUntil</code></a> stamp, into the object <code>Ensure</code> returned (or, for a departed or Conflicted identity, the one the inventory read). <code>now</code> comes from <code>PolicyReconciler.Clock</code>, the clock that dates the pass's snapshot, so a test clock drives <code>observedAt</code> and <code>servableUntil</code>. An unchanged decision costs no write, except the refresh of a <code>Computed</code> one's <code>observedAt</code> every <code>RefreshInterval</code>. A missing object is an error, never a silent no-op.</li>
+<li><code>Record(ctx, client, known, Decision, now, Lifetimes)</code> — the one status write per identity per cycle: the outcome, the Recommendation and trace for <code>Computed</code>, a DaemonSet's <a href="#variants">variants</a>, the <code>departed</code> fact and the <a href="#servable-until"><code>servableUntil</code></a> stamp, into the object <code>Ensure</code> returned (or, for a departed or Conflicted identity, the one the inventory read). <code>now</code> comes from <code>PolicyReconciler.Clock</code>, the clock that dates the pass's snapshot, so a test clock drives <code>observedAt</code> and <code>servableUntil</code>. An unchanged decision costs no write, except the refresh of a <code>Computed</code> one's <code>observedAt</code> every <code>RefreshInterval</code>. A missing object is an error, never a silent no-op.</li>
 <li><code>Read(known, policy, now)</code> — the <a href="#read-verdict">read verdict</a>.</li>
 <li><code>Expired(known, policy, Standing, at, Lifetimes)</code> — the sweep verdict: keep or delete, given where the identity stands in the reconcile's snapshot (governed, ungoverned, departed, Conflicted) taken at <code>at</code>.</li>
 <li><code>Sweep(ctx, client, policy, Standings, at, Lifetimes)</code>, <code>Release(ctx, client, policy)</code> and <code>Reap(ctx, client)</code> — the only three deletes: a Policy's objects judged by <code>Expired</code>, a deleted Policy's objects, and objects naming a Policy that no longer exists. The controller supplies the standings (<code>standingIn</code>, a function over its snapshot: <code>wlrcache</code> does not import the inventory) and the snapshot's instant.</li>
