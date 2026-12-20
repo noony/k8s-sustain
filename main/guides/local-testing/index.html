@@ -3149,7 +3149,7 @@ Burstable, which Kubernetes forbids through the <code>/resize</code> subresource
   eviction blocked by the PDB (429) is skipped and retried on the next
   reconcile.</li>
 <li>The replacement pods run <code>Burstable</code> with CPU request ~<code>220m</code> (no limit)
-  and memory request ~<code>128Mi</code> (limit ~<code>192Mi</code>).</li>
+  and memory request ~<code>120Mi</code> (limit ~<code>180Mi</code>).</li>
 </ul>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-19-1" name="__codelineno-19-1" href="#__codelineno-19-1"></a><span class="c1"># Guaranteed before the recycle, Burstable after</span>
 <a id="__codelineno-19-2" name="__codelineno-19-2" href="#__codelineno-19-2"></a>kubectl<span class="w"> </span>get<span class="w"> </span>pod<span class="w"> </span>-n<span class="w"> </span>scenario-qos-change<span class="w"> </span>-l<span class="w"> </span><span class="nv">app</span><span class="o">=</span>stress<span class="w"> </span><span class="se">\</span>
@@ -3201,6 +3201,10 @@ Kubernetes version.</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-21-1" name="__codelineno-21-1" href="#__codelineno-21-1"></a>kubectl<span class="w"> </span>patch<span class="w"> </span>resourcequota<span class="w"> </span>-n<span class="w"> </span>scenario-quota-reject<span class="w"> </span>cpu-requests<span class="w"> </span><span class="se">\</span>
 <a id="__codelineno-21-2" name="__codelineno-21-2" href="#__codelineno-21-2"></a><span class="w">  </span>--type<span class="w"> </span>merge<span class="w"> </span>-p<span class="w"> </span><span class="s1">'{"spec":{"hard":{"requests.cpu":"2"}}}'</span>
 </code></pre></div>
+<p>Allow several minutes: nothing tells the ReplicaSet controller that the quota
+changed, so the missing pod comes back at its next retry, and the controller
+evicts the next pod at its own next retry, both of which have backed off by
+then.</p>
 <h3 id="single-replica"><code>single-replica</code><a class="headerlink" href="#single-replica" title="Permanent link">&para;</a></h3>
 <p>1-replica Deployment, <strong>no PodDisruptionBudget</strong>, requesting <code>100m</code> CPU for
 ~<code>300m</code> of load. As in <a href="#quota-reject"><code>quota-reject</code></a>, the pod is Burstable
