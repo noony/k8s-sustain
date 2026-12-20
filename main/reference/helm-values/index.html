@@ -2391,7 +2391,7 @@ chart's <a href="#extra-manifests"><code>extraManifests</code></a>.</p>
 <tr>
 <td><code>controller.recycleReplacementTimeout</code></td>
 <td><code>5m</code></td>
-<td>How long a replacement pod may take to arrive in the eviction path: how long to wait after an eviction for the workload to have its pods back and Ready before aborting the loop, and how long a pod already running the recommendation may stay unschedulable before the workload is Blocked. Increase on clusters where Karpenter / cluster-autoscaler node provisioning regularly takes longer.</td>
+<td>How long a replacement pod may take to arrive in the eviction path: how long to wait after an eviction for the workload to have its pods back and Ready before aborting the loop, and how long a pass holds its evictions back while a pod already running the recommendation is not Ready, whatever keeps it from being Ready (it cannot be scheduled, it has not started, its readiness probe fails), before the workload is Blocked. Increase on clusters where node autoscaling (Karpenter / cluster-autoscaler) regularly takes longer than the default.</td>
 </tr>
 <tr>
 <td><code>controller.resizeDeferredTimeout</code></td>
