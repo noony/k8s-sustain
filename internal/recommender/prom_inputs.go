@@ -3,6 +3,8 @@ package recommender
 import (
 	"context"
 	"fmt"
+	"maps"
+	"slices"
 	"sync"
 	"time"
 
@@ -46,7 +48,10 @@ func NewPromInputs(c *promclient.Client, maxSamples int) *PromInputs {
 
 // FetchInputs fetches every signal as of at, one after the other. An identity
 // whose query for a required signal fails even on its own gets that error. A
-// failed best-effort signal leaves it holding that signal's empty values.
+// failed best-effort signal leaves it holding that signal's empty values. An
+// identity asked for per node size gets, from the same queries, one more set
+// of inputs per size any signal returned a sample of, each holding the empty
+// values of a signal that returned none for the size.
 func (p *PromInputs) FetchInputs(
 	ctx context.Context,
 	at time.Time,
@@ -59,19 +64,40 @@ func (p *PromInputs) FetchInputs(
 			inputs[r.Identity] = emptyInputs()
 		}
 	}
+	bySize := make(map[promclient.WorkloadIdentity]map[string]*WorkloadInputs)
 
-	failed := p.fetchSignals(ctx, cfg, reqs, 1, func(s signal, shard promclient.Shard) (func(), error) {
-		samples, err := p.client.QueryShard(ctx, s.query(cfg, shard), at)
+	failed := p.fetchSignals(ctx, cfg, reqs, 1, func(s signal, shard promclient.Shard, perNodeSize bool) (func(), error) {
+		samples, err := p.client.QueryShard(ctx, s.query(cfg, shard, perNodeSize), at)
 		if err != nil {
 			return nil, err
 		}
-		byIdentity := make(map[promclient.WorkloadIdentity][]promclient.ShardSample, len(shard.Names))
+		type sized struct {
+			id   promclient.WorkloadIdentity
+			size string
+		}
+		grouped := make(map[sized][]promclient.ShardSample, len(shard.Names))
 		for _, smp := range samples {
-			byIdentity[smp.Identity] = append(byIdentity[smp.Identity], smp)
+			if smp.NodeSize != "" && !perNodeSize {
+				continue
+			}
+			k := sized{id: smp.Identity, size: smp.NodeSize}
+			grouped[k] = append(grouped[k], smp)
 		}
 		return func() {
 			for _, id := range shard.Identities() {
-				inputs[id].set(s, s.collect(byIdentity[id]))
+				inputs[id].set(s, s.collect(grouped[sized{id: id}]))
+			}
+			for k, smp := range grouped {
+				if k.size == "" || inputs[k.id] == nil {
+					continue
+				}
+				if bySize[k.id] == nil {
+					bySize[k.id] = make(map[string]*WorkloadInputs)
+				}
+				if bySize[k.id][k.size] == nil {
+					bySize[k.id][k.size] = emptyInputs()
+				}
+				bySize[k.id][k.size].set(s, s.collect(smp))
 			}
 		}, nil
 	})
@@ -82,7 +108,7 @@ func (p *PromInputs) FetchInputs(
 			out[id] = InputsResult{Err: err}
 			continue
 		}
-		out[id] = InputsResult{Inputs: in}
+		out[id] = InputsResult{Inputs: in, BySize: bySize[id]}
 	}
 	return out
 }
@@ -91,13 +117,18 @@ func (p *PromInputs) FetchInputs(
 // signal's own shard query, the one FetchInputs runs, run as a range query
 // under the same sharding, its cost counted at every instant, with its
 // history query beside it in the same shard. A failed signal fails an
-// identity's history as FetchInputs fails its inputs.
+// identity's history as FetchInputs fails its inputs. No per-size rule is
+// read, whatever reqs ask.
 func (p *PromInputs) FetchHistory(
 	ctx context.Context,
 	span Span,
 	cfg sustainv1alpha1.ResourcesConfigs,
 	reqs []InputsRequest,
 ) map[promclient.WorkloadIdentity]HistoryResult {
+	reqs = slices.Clone(reqs)
+	for i := range reqs {
+		reqs[i].NodeSizes = 0
+	}
 	instants := span.instants()
 	histories := make(map[promclient.WorkloadIdentity][]*WorkloadInputs, len(reqs))
 	for _, r := range reqs {
@@ -111,8 +142,8 @@ func (p *PromInputs) FetchHistory(
 		histories[r.Identity] = inputs
 	}
 
-	failed := p.fetchSignals(ctx, cfg, reqs, instants, func(s signal, shard promclient.Shard) (func(), error) {
-		series, err := p.client.QueryShardRange(ctx, s.query(cfg, shard), span.timeRange(), span.Step)
+	failed := p.fetchSignals(ctx, cfg, reqs, instants, func(s signal, shard promclient.Shard, _ bool) (func(), error) {
+		series, err := p.client.QueryShardRange(ctx, s.query(cfg, shard, false), span.timeRange(), span.Step)
 		if err != nil {
 			return nil, err
 		}
@@ -166,7 +197,10 @@ func (p *PromInputs) FetchHistory(
 }
 
 // fetchSignals reads every signal, one after the other, over shards planned
-// at its samples per container times points. read queries one shard and
+// at its samples per container times points. The identities asked for per
+// node size are planned apart from the others, in shards of their own read
+// with perNodeSize, at one more set of samples per node size: the per-size
+// rules hold as many series again for each. read queries one shard and
 // returns what applies its answer, which runs under a lock. The result holds
 // the identities a required signal could not be read for even on their own,
 // with the error; a failed best-effort signal is only logged.
@@ -175,25 +209,28 @@ func (p *PromInputs) fetchSignals(
 	cfg sustainv1alpha1.ResourcesConfigs,
 	reqs []InputsRequest,
 	points int,
-	read func(s signal, shard promclient.Shard) (apply func(), err error),
+	read func(s signal, shard promclient.Shard, perNodeSize bool) (apply func(), err error),
 ) map[promclient.WorkloadIdentity]error {
 	logger := log.FromContext(ctx)
 	failed := make(map[promclient.WorkloadIdentity]error)
 	dropped := make(map[promclient.WorkloadIdentity]bool)
+	groups := byNodeSizes(reqs)
 	for _, s := range signals {
-		shards, d := p.plan(reqs, s.samplesPerContainer(cfg)*points)
-		for _, id := range d {
-			dropped[id] = true
-		}
-		errs := eachShard(ctx, s.name(), shards, func(shard promclient.Shard) (func(), error) { return read(s, shard) })
-		for id, err := range errs {
-			if !s.required() {
-				logger.V(1).Info(s.name()+" inputs unavailable; computing without them",
-					"namespace", id.Namespace, "ownerKind", id.OwnerKind, "ownerName", id.OwnerName, "err", err)
-				continue
+		for _, g := range groups {
+			shards, d := p.plan(g.reqs, s.samplesPerContainer(cfg)*points*(1+g.nodeSizes))
+			for _, id := range d {
+				dropped[id] = true
 			}
-			if failed[id] == nil {
-				failed[id] = fmt.Errorf("%s inputs: %w", s.name(), err)
+			errs := eachShard(ctx, s.name(), shards, func(shard promclient.Shard) (func(), error) { return read(s, shard, g.nodeSizes > 0) })
+			for id, err := range errs {
+				if !s.required() {
+					logger.V(1).Info(s.name()+" inputs unavailable; computing without them",
+						"namespace", id.Namespace, "ownerKind", id.OwnerKind, "ownerName", id.OwnerName, "err", err)
+					continue
+				}
+				if failed[id] == nil {
+					failed[id] = fmt.Errorf("%s inputs: %w", s.name(), err)
+				}
 			}
 		}
 	}
@@ -202,6 +239,33 @@ func (p *PromInputs) fetchSignals(
 			"namespace", id.Namespace, "ownerKind", id.OwnerKind, "ownerName", id.OwnerName)
 	}
 	return failed
+}
+
+// sizeGroup is the requests asking for the same number of node sizes, zero
+// for those asking for none.
+type sizeGroup struct {
+	nodeSizes int
+	reqs      []InputsRequest
+}
+
+// byNodeSizes groups reqs by the node sizes they ask for, fewest first, each
+// identity in the group of its first request.
+func byNodeSizes(reqs []InputsRequest) []sizeGroup {
+	seen := make(map[promclient.WorkloadIdentity]bool, len(reqs))
+	grouped := map[int][]InputsRequest{}
+	for _, r := range reqs {
+		if seen[r.Identity] {
+			continue
+		}
+		seen[r.Identity] = true
+		n := max(r.NodeSizes, 0)
+		grouped[n] = append(grouped[n], r)
+	}
+	out := make([]sizeGroup, 0, len(grouped))
+	for _, n := range slices.Sorted(maps.Keys(grouped)) {
+		out = append(out, sizeGroup{nodeSizes: n, reqs: grouped[n]})
+	}
+	return out
 }
 
 // plan partitions reqs into shards at one cost per container. An identity of

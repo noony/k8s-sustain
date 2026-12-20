@@ -68,7 +68,8 @@ func TestOverrideRejectsWhatTheCRDRejects(t *testing.T) {
 	cases := map[string]string{
 		"autoscalerCoordination.replicaBudgetAnchor:minimum": `{"autoscalerCoordination":{"replicaBudgetAnchor":-0.1}}`,
 		"autoscalerCoordination.replicaBudgetAnchor:maximum": `{"autoscalerCoordination":{"replicaBudgetAnchor":1.5}}`,
-		"nodeFit:enum": `{"nodeFit":"Smallest"}`,
+		"nodeFit:enum":         `{"nodeFit":"Smallest"}`,
+		"daemonSetSizing:enum": `{"daemonSetSizing":"PerNode"}`,
 		"keepIntegerCPU:keepIntegerCPU requires the CPU limit strategy to be equalsToRequest or keepLimitRequestRatio": `{"keepIntegerCPU":true}`,
 	}
 	for _, r := range []string{"cpu", "memory"} {
@@ -116,7 +117,7 @@ func TestOverrideRulesCoverTheCRD(t *testing.T) {
 		rightSizing = rightSizing["properties"].(map[string]any)[p].(map[string]any)
 	}
 	declared := map[string]bool{}
-	settings := []string{"resourcesConfigs", "autoscalerCoordination", "excludeInitContainers", "nodeFit", "keepIntegerCPU"}
+	settings := []string{"resourcesConfigs", "autoscalerCoordination", "excludeInitContainers", "nodeFit", "daemonSetSizing", "keepIntegerCPU"}
 	for _, field := range settings {
 		schemaRules(t, field, rightSizing["properties"].(map[string]any)[field].(map[string]any), declared)
 	}
@@ -138,7 +139,8 @@ func TestOverrideRulesCoverTheCRD(t *testing.T) {
 	covered := map[string]bool{
 		"autoscalerCoordination.replicaBudgetAnchor:minimum": true,
 		"autoscalerCoordination.replicaBudgetAnchor:maximum": true,
-		"nodeFit:enum": true,
+		"nodeFit:enum":         true,
+		"daemonSetSizing:enum": true,
 		"keepIntegerCPU:keepIntegerCPU requires the CPU limit strategy to be equalsToRequest or keepLimitRequestRatio": true,
 	}
 	for _, r := range []string{"cpu", "memory"} {

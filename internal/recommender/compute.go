@@ -26,7 +26,7 @@ import (
 const MinWorkloadAge = 10 * time.Minute
 
 // tooYoung reports whether an identity first seen at since is younger than
-// MinWorkloadAge at now, with no signal's values excusing it.
+// minAge at now, with no signal's values excusing it.
 //
 // since is when the identity was first seen: its earliest member's creation
 // or its WorkloadRecommendation's, whichever is older (inventory.Identity).
@@ -48,8 +48,8 @@ const MinWorkloadAge = 10 * time.Minute
 //
 // A zero since disables the gate: there is nothing to date the identity by,
 // and skipping would only mask the no-data outcome.
-func tooYoung(since, now time.Time, in *WorkloadInputs) bool {
-	if since.IsZero() || now.Sub(since) >= MinWorkloadAge {
+func tooYoung(since, now time.Time, minAge time.Duration, in *WorkloadInputs) bool {
+	if since.IsZero() || now.Sub(since) >= minAge {
 		return false
 	}
 	for _, v := range in.values {
@@ -77,8 +77,8 @@ type Outcome int
 const (
 	// Recommended means Result.Recs is the identity's Recommendation.
 	Recommended Outcome = iota
-	// TooYoung means the identity is younger than MinWorkloadAge with no
-	// signal excusing it, so its samples are not trusted yet.
+	// TooYoung means the identity is younger than the age its Request asks,
+	// with no signal excusing it, so its samples are not trusted yet.
 	TooYoung
 	// NoData means no container had a sample or an OOM anchor to recommend
 	// from.
@@ -118,6 +118,9 @@ type Request struct {
 	// since dates the identity for the age gate; see tooYoung. Zero disables
 	// the gate.
 	since time.Time
+	// minAge is the age the gate asks of since: MinWorkloadAge, or what a
+	// DaemonSet's variant waits for (variantMinAge).
+	minAge time.Duration
 	// now is the instant the computation runs as of: the age gate measures
 	// since against it.
 	now time.Time
@@ -168,7 +171,7 @@ func Compute(req Request) Result {
 	}
 
 	switch {
-	case tooYoung(req.since, req.now, req.inputs):
+	case tooYoung(req.since, req.now, req.minAge, req.inputs):
 		res.Outcome = TooYoung
 	case len(res.Recs) == 0:
 		res.Outcome = NoData

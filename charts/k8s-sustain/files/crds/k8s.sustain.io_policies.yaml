@@ -62,6 +62,17 @@ spec:
                         minimum: 0
                         type: number
                     type: object
+                  daemonSetSizing:
+                    default: PerNodeSize
+                    description: DaemonSetSizing says whether a DaemonSet gets, beside
+                      its Recommendation over all nodes, one variant per node size,
+                      computed from its pods on nodes of that size. AllNodes computes
+                      and stores the all-nodes Recommendation alone, and removes stored
+                      variants.
+                    enum:
+                    - PerNodeSize
+                    - AllNodes
+                    type: string
                   excludeInitContainers:
                     description: ExcludeInitContainers skips init containers, including
                       restartable sidecars, for every workload this policy targets.
@@ -75,9 +86,11 @@ spec:
                     type: boolean
                   nodeFit:
                     default: Largest
-                    description: NodeFit keeps a pod's requests within what the largest
-                      node can hold, never below what its signals read; Disabled leaves
-                      them as computed. DaemonSets are never fitted.
+                    description: 'NodeFit keeps a pod''s requests within what the
+                      largest node can hold, never below what its signals read; Disabled
+                      leaves them as computed. A DaemonSet is never fitted to the
+                      largest node: each of its variants is fitted to the nodes of
+                      its own size, and its all-nodes value is left as computed.'
                     enum:
                     - Largest
                     - Disabled

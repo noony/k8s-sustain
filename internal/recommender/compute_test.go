@@ -64,8 +64,8 @@ func TestCompute_DeclaredContainersBoundTheResult(t *testing.T) {
 	}
 }
 
-// The age gate holds an identity first seen less than MinWorkloadAge before
-// the instant computed as of, and any recent OOM, from Prometheus or the live
+// The age gate holds an identity first seen less than the age its Request asks
+// before the instant computed as of, and any recent OOM, from Prometheus or the live
 // watcher, excuses it so a crash-looping workload is not locked out.
 func TestCompute_AgeGate(t *testing.T) {
 	cases := []struct {
@@ -89,7 +89,7 @@ func TestCompute_AgeGate(t *testing.T) {
 				values = append(values, WithOOMKills(map[string]OOM{"side": *tc.oom}))
 			}
 
-			res := Compute(Request{containers: containers("app"), inputs: NewInputs(values...), since: tc.since, now: now})
+			res := Compute(Request{containers: containers("app"), inputs: NewInputs(values...), since: tc.since, minAge: MinWorkloadAge, now: now})
 
 			if got := res.Outcome == TooYoung; got != tc.wantTooYoung {
 				t.Errorf("TooYoung = %v, want %v (outcome %v)", got, tc.wantTooYoung, res.Outcome)

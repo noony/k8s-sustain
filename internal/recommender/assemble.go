@@ -23,8 +23,13 @@ type Autoscalers interface {
 
 // Assembled is one identity's Request, or why its inputs could not be read.
 type Assembled struct {
-	// Request is what Compute takes. Unset when Err is.
+	// Request is what Compute takes. Unset when Err is. A DaemonSet's is its
+	// Request over all nodes.
 	Request Request
+	// Variants is set for an identity sized per node size, a DaemonSet whose
+	// Policy does not size it over all nodes, even when it holds no variant
+	// yet. Nil for every other identity, and when Err is set.
+	Variants *Variants
 	// Autoscaler is what targets each of the identity's members. The Request
 	// is shaped against its Info.
 	Autoscaler autoscaler.Group
@@ -44,11 +49,15 @@ const autoscalerReadConcurrency = 4
 // (a departed identity has none), and leaves init containers out when spec
 // excludes them. Alongside too, it reads from nodes, once, what the largest
 // node can hold, for the identities spec fits to it (never a DaemonSet's); a
-// failed read leaves them all unfitted. And from bounds, once per namespace,
-// what its LimitRanges ask: each container is sized as the apiserver
-// completes it with the namespace's defaults, on a copy, and its request and
-// limit are kept within the namespace's bounds; a failed read leaves the
-// namespace's identities without either. Where spec keeps integer CPU,
+// failed read leaves them all unfitted. A DaemonSet spec sizes per node size
+// gets, beside its Request over all nodes, one Request per node size its
+// inputs hold (Variants): the nodes' sizes are read first, as the fetch
+// counts them, and each variant is fitted to its own. And from bounds, once
+// per namespace, what its LimitRanges ask: each container is sized as the
+// apiserver completes it with the namespace's defaults, on a copy, and its
+// request and limit are kept within the namespace's bounds; a failed read
+// leaves the namespace's identities without either. Where spec keeps integer
+// CPU,
 // a container declaring it gets an integer CPU request (keepIntegerCPU). An
 // identity with no containers at all, one the inventory has not seen, is
 // recommended for every container its inputs report. Every Request computes
@@ -63,12 +72,21 @@ func Assemble(ctx context.Context, inputs InputsFetcher, autoscalers Autoscalers
 			resources:    resources,
 			coordination: spec.AutoscalerCoordination,
 			since:        id.Since,
+			minAge:       MinWorkloadAge,
 			integerCPU:   spec.KeepIntegerCPU,
 		}
 		reqs[i] = InputsRequest{Identity: id.Key, Containers: len(ContainersOf(spec, id))}
 	}
 
 	at := now()
+	sizes := readSizes(ctx, nodes, spec, ids)
+	for i, id := range ids {
+		if sizedPerNode(spec, id) {
+			// At least one: a cluster whose nodes could not be read still has
+			// one size.
+			reqs[i].NodeSizes = max(len(sizes.Present()), 1)
+		}
+	}
 	read := readAutoscalers(ctx, autoscalers, ids)
 	readNodes := readCapacity(ctx, nodes, spec, ids)
 	readRanges := readBounds(ctx, bounds, ids)
@@ -88,6 +106,9 @@ func Assemble(ctx context.Context, inputs InputsFetcher, autoscalers Autoscalers
 		req.containers, req.limitsUndefined = defaulted(req.bounds, sizedContainers(spec, id, f.Inputs))
 		req.fetch = InputsRequest{Identity: id.Key, Containers: len(req.containers)}
 		req.fit = podFitOf(spec, id, largest, req.bounds)
+		if sizedPerNode(spec, id) {
+			out[i].Variants = variantsOf(spec, id, *req, f.BySize, sizes)
+		}
 	}
 	return out
 }

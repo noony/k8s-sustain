@@ -31,7 +31,10 @@ type signal interface {
 	// cfg, counted against PromInputs' sample budget.
 	samplesPerContainer(cfg sustainv1alpha1.ResourcesConfigs) int
 	// query is the PromQL reading the signal for every identity in shard.
-	query(cfg sustainv1alpha1.ResourcesConfigs, shard promclient.Shard) string
+	// With perNodeSize it reads the per-size rules contract names
+	// NodeSizeRules as well, for a shard of identities sized per node size:
+	// one more set of series per node size, each naming its size.
+	query(cfg sustainv1alpha1.ResourcesConfigs, shard promclient.Shard, perNodeSize bool) string
 	// historyQuery is the PromQL a history read runs besides query, for every
 	// identity in shard over a range stepping by step, and empty when it runs
 	// none: what a history dates that no instant of query can, from the
@@ -42,8 +45,10 @@ type signal interface {
 	// contract is what query reads from Prometheus and what that rests on.
 	contract() PromContract
 	// collect is the signal's values from one identity's samples, empty
-	// values from none. It reads a sample of every rule contract declares,
-	// history rules included, named as its query returns it.
+	// values from none: those of its pods on every node, or those of one
+	// node size, never both. It reads a sample of every rule contract
+	// declares, history and per-size rules included, named as its query
+	// returns it.
 	collect(samples []promclient.ShardSample) signalValues
 	// slot is where the signal's stage runs.
 	slot() slot
@@ -100,6 +105,11 @@ type PromContract struct {
 	// Interval is the evaluation interval of Rules the signal's sample cost
 	// assumes; zero when the cost does not depend on it.
 	Interval time.Duration
+	// NodeSizeRules are the per-size forms of Rules, which the signal's query
+	// reads besides them for a DaemonSet sized per node size
+	// (docs/adr/0016). Each aggregates by Labels and promclient.LabelNodeSize,
+	// exactly, and is evaluated at Interval.
+	NodeSizeRules []string
 	// HistoryRules are the recording rules only the signal's history read
 	// reads. That read sums each by Labels, so a history rule must keep every
 	// one of them and may keep more; it is not held to one aggregation.
@@ -126,6 +136,7 @@ func PromContracts() []PromContract {
 			Rules:               slices.Clone(c.Rules),
 			Labels:              slices.Clone(c.Labels),
 			Interval:            c.Interval,
+			NodeSizeRules:       slices.Clone(c.NodeSizeRules),
 			HistoryRules:        slices.Clone(c.HistoryRules),
 			CAdvisor:            slices.Clone(c.CAdvisor),
 			KubeStateMetrics:    slices.Clone(c.KubeStateMetrics),
@@ -143,6 +154,12 @@ var shardLabels = []string{"namespace", "owner_kind", "owner_name", "container"}
 // podWorkloadMetrics are the kube-state-metrics series k8s_sustain:pod_workload
 // maps a pod to its identity from. Every rule a signal reads joins it.
 var podWorkloadMetrics = []string{"kube_pod_owner", "kube_job_owner", "kube_replicaset_owner", "kube_pod_annotations"}
+
+// nodeSizeMetrics are the kube-state-metrics series k8s_sustain:pod_node_size
+// maps a DaemonSet's pod to the size of its node from. Every per-size rule
+// joins it. Without them the per-size rules record nothing and a DaemonSet
+// has no variant.
+var nodeSizeMetrics = []string{"kube_pod_info", "kube_node_status_capacity"}
 
 // role orders the stages of a resource and says how their contributions
 // combine: every base signal before every adjuster on the request side, then

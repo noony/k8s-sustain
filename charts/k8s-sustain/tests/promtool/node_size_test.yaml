@@ -1,0 +1,187 @@
+# Unit test for k8s_sustain:node_size and k8s_sustain:pod_node_size, which
+# every per-size rule joins.
+#
+# A node's size is its capacity.cpu rounded to whole cores and its
+# capacity.memory rounded to the nearest GiB, as one label. Nodes whose memory
+# rounds to the same GiB share a size, and a node missing either capacity
+# series has none. Only a DaemonSet's pods are mapped to their node's size, an
+# overridden one included, and a pod on a node without a size is not.
+rule_files:
+  - rules-only.yaml
+
+evaluation_interval: 1m
+
+tests:
+  - interval: 1m
+    input_series:
+      # 8 cores, 31.05 GiB and 31.4 GiB: one size.
+      - series: 'kube_node_status_capacity{node="small-a",resource="cpu"}'
+        values: '8x5'
+      - series: 'kube_node_status_capacity{node="small-a",resource="memory"}'
+        values: '33339683635x5'
+      - series: 'kube_node_status_capacity{node="small-b",resource="cpu"}'
+        values: '8x5'
+      - series: 'kube_node_status_capacity{node="small-b",resource="memory"}'
+        values: '33715493478x5'
+      # 31.5 GiB exactly rounds up, to another size.
+      - series: 'kube_node_status_capacity{node="small-c",resource="cpu"}'
+        values: '8x5'
+      - series: 'kube_node_status_capacity{node="small-c",resource="memory"}'
+        values: '33822867456x5'
+      # Two kube-state-metrics replicas report the large node.
+      - series: 'kube_node_status_capacity{node="large",resource="cpu",instance="ksm-0"}'
+        values: '64x5'
+      - series: 'kube_node_status_capacity{node="large",resource="cpu",instance="ksm-1"}'
+        values: '64x5'
+      - series: 'kube_node_status_capacity{node="large",resource="memory",instance="ksm-0"}'
+        values: '270582939648x5'
+      - series: 'kube_node_status_capacity{node="large",resource="memory",instance="ksm-1"}'
+        values: '270582939648x5'
+      # Other resources of a node are not part of its size.
+      - series: 'kube_node_status_capacity{node="large",resource="pods"}'
+        values: '110x5'
+      - series: 'kube_node_status_capacity{node="large",resource="ephemeral_storage"}'
+        values: '107374182400x5'
+      # A node whose memory capacity is missing, and one with none at all.
+      - series: 'kube_node_status_capacity{node="half",resource="cpu"}'
+        values: '4x5'
+
+      - series: 'kube_pod_owner{namespace="kube-system",pod="agent-a",owner_kind="DaemonSet",owner_name="agent",owner_is_controller="true"}'
+        values: '1x5'
+      - series: 'kube_pod_info{namespace="kube-system",pod="agent-a",node="small-a",created_by_kind="DaemonSet",created_by_name="agent"}'
+        values: '1x5'
+      - series: 'kube_pod_owner{namespace="kube-system",pod="agent-b",owner_kind="DaemonSet",owner_name="agent",owner_is_controller="true"}'
+        values: '1x5'
+      - series: 'kube_pod_info{namespace="kube-system",pod="agent-b",node="large",created_by_kind="DaemonSet",created_by_name="agent",instance="ksm-0"}'
+        values: '1x5'
+      - series: 'kube_pod_info{namespace="kube-system",pod="agent-b",node="large",created_by_kind="DaemonSet",created_by_name="agent",instance="ksm-1"}'
+        values: '1x5'
+      # On nodes without a size.
+      - series: 'kube_pod_owner{namespace="kube-system",pod="agent-c",owner_kind="DaemonSet",owner_name="agent",owner_is_controller="true"}'
+        values: '1x5'
+      - series: 'kube_pod_info{namespace="kube-system",pod="agent-c",node="half",created_by_kind="DaemonSet",created_by_name="agent"}'
+        values: '1x5'
+      - series: 'kube_pod_owner{namespace="kube-system",pod="agent-d",owner_kind="DaemonSet",owner_name="agent",owner_is_controller="true"}'
+        values: '1x5'
+      - series: 'kube_pod_info{namespace="kube-system",pod="agent-d",node="unknown",created_by_kind="DaemonSet",created_by_name="agent"}'
+        values: '1x5'
+      # Not scheduled yet.
+      - series: 'kube_pod_owner{namespace="kube-system",pod="agent-e",owner_kind="DaemonSet",owner_name="agent",owner_is_controller="true"}'
+        values: '1x5'
+      - series: 'kube_pod_info{namespace="kube-system",pod="agent-e",node="",created_by_kind="DaemonSet",created_by_name="agent"}'
+        values: '1x5'
+      # An owner-name override keeps the DaemonSet kind.
+      - series: 'kube_pod_owner{namespace="kube-system",pod="proxy-a",owner_kind="DaemonSet",owner_name="proxy-blue",owner_is_controller="true"}'
+        values: '1x5'
+      - series: 'kube_pod_annotations{namespace="kube-system",pod="proxy-a",annotation_k8s_sustain_io_owner_name="proxy"}'
+        values: '1x5'
+      - series: 'kube_pod_info{namespace="kube-system",pod="proxy-a",node="small-b",created_by_kind="DaemonSet",created_by_name="proxy-blue"}'
+        values: '1x5'
+      # A Deployment's pod has no size.
+      - series: 'kube_pod_owner{namespace="shop",pod="web-7d4-a",owner_kind="ReplicaSet",owner_name="web-7d4",owner_is_controller="true"}'
+        values: '1x5'
+      - series: 'kube_replicaset_owner{namespace="shop",replicaset="web-7d4",owner_kind="Deployment",owner_name="web",owner_is_controller="true"}'
+        values: '1x5'
+      - series: 'kube_pod_info{namespace="shop",pod="web-7d4-a",node="large",created_by_kind="ReplicaSet",created_by_name="web-7d4"}'
+        values: '1x5'
+
+    promql_expr_test:
+      - expr: k8s_sustain:node_size
+        eval_time: 2m
+        exp_samples:
+          - labels: 'k8s_sustain:node_size{node="small-a",node_size="8c-31Gi"}'
+            value: 1
+          - labels: 'k8s_sustain:node_size{node="small-b",node_size="8c-31Gi"}'
+            value: 1
+          - labels: 'k8s_sustain:node_size{node="small-c",node_size="8c-32Gi"}'
+            value: 1
+          - labels: 'k8s_sustain:node_size{node="large",node_size="64c-252Gi"}'
+            value: 1
+      - expr: k8s_sustain:pod_node_size
+        eval_time: 2m
+        exp_samples:
+          - labels: 'k8s_sustain:pod_node_size{namespace="kube-system",pod="agent-a",node_size="8c-31Gi"}'
+            value: 1
+          - labels: 'k8s_sustain:pod_node_size{namespace="kube-system",pod="agent-b",node_size="64c-252Gi"}'
+            value: 1
+          - labels: 'k8s_sustain:pod_node_size{namespace="kube-system",pod="proxy-a",node_size="8c-31Gi"}'
+            value: 1
+
+  # Rounding: each part to the nearest whole number, a half rounding up.
+  # hack/signalcontract reads this fixture and holds capacity.SizeOf to the
+  # same sizes, so the controller and the rules name a node alike.
+  - interval: 1m
+    input_series:
+      - series: 'kube_node_status_capacity{node="half-gib-up",resource="cpu"}'
+        values: '2x5'
+      - series: 'kube_node_status_capacity{node="half-gib-up",resource="memory"}'
+        values: '3758096384x5'
+      - series: 'kube_node_status_capacity{node="under-half-gib",resource="cpu"}'
+        values: '2x5'
+      - series: 'kube_node_status_capacity{node="under-half-gib",resource="memory"}'
+        values: '3758096383x5'
+      - series: 'kube_node_status_capacity{node="half-core-up",resource="cpu"}'
+        values: '1.5x5'
+      - series: 'kube_node_status_capacity{node="half-core-up",resource="memory"}'
+        values: '1073741824x5'
+      - series: 'kube_node_status_capacity{node="under-half-core",resource="cpu"}'
+        values: '2.499x5'
+      - series: 'kube_node_status_capacity{node="under-half-core",resource="memory"}'
+        values: '536870912x5'
+      - series: 'kube_node_status_capacity{node="tiny",resource="cpu"}'
+        values: '0.4x5'
+      - series: 'kube_node_status_capacity{node="tiny",resource="memory"}'
+        values: '536870911x5'
+      - series: 'kube_node_status_capacity{node="huge",resource="cpu"}'
+        values: '448x5'
+      - series: 'kube_node_status_capacity{node="huge",resource="memory"}'
+        values: '13194139533312x5'
+    promql_expr_test:
+      - expr: k8s_sustain:node_size
+        eval_time: 2m
+        exp_samples:
+          - labels: 'k8s_sustain:node_size{node="half-gib-up",node_size="2c-4Gi"}'
+            value: 1
+          - labels: 'k8s_sustain:node_size{node="under-half-gib",node_size="2c-3Gi"}'
+            value: 1
+          - labels: 'k8s_sustain:node_size{node="half-core-up",node_size="2c-1Gi"}'
+            value: 1
+          - labels: 'k8s_sustain:node_size{node="under-half-core",node_size="2c-1Gi"}'
+            value: 1
+          - labels: 'k8s_sustain:node_size{node="tiny",node_size="0c-0Gi"}'
+            value: 1
+          - labels: 'k8s_sustain:node_size{node="huge",node_size="448c-12288Gi"}'
+            value: 1
+
+  # Without kube_node_status_capacity no node has a size and no pod is mapped;
+  # without kube_pod_info the nodes have a size and no pod is mapped.
+  - interval: 1m
+    input_series:
+      - series: 'kube_pod_owner{namespace="kube-system",pod="agent-a",owner_kind="DaemonSet",owner_name="agent",owner_is_controller="true"}'
+        values: '1x5'
+      - series: 'kube_pod_info{namespace="kube-system",pod="agent-a",node="small-a",created_by_kind="DaemonSet",created_by_name="agent"}'
+        values: '1x5'
+    promql_expr_test:
+      - expr: k8s_sustain:node_size
+        eval_time: 2m
+        exp_samples: []
+      - expr: k8s_sustain:pod_node_size
+        eval_time: 2m
+        exp_samples: []
+  - interval: 1m
+    input_series:
+      - series: 'kube_node_status_capacity{node="small-a",resource="cpu"}'
+        values: '8x5'
+      - series: 'kube_node_status_capacity{node="small-a",resource="memory"}'
+        values: '33339683635x5'
+      - series: 'kube_pod_owner{namespace="kube-system",pod="agent-a",owner_kind="DaemonSet",owner_name="agent",owner_is_controller="true"}'
+        values: '1x5'
+    promql_expr_test:
+      - expr: k8s_sustain:node_size
+        eval_time: 2m
+        exp_samples:
+          - labels: 'k8s_sustain:node_size{node="small-a",node_size="8c-31Gi"}'
+            value: 1
+      - expr: k8s_sustain:pod_node_size
+        eval_time: 2m
+        exp_samples: []

@@ -25,6 +25,7 @@ spec:
     recommendOnly: false        # set true to dry-run just this policy
     excludeInitContainers: false
     nodeFit: Largest            # Disabled leaves requests as computed
+    daemonSetSizing: PerNodeSize # AllNodes computes one value for every node
     keepIntegerCPU: false       # true keeps integer CPU requests integer (static CPU manager)
     update:
       types:
@@ -173,10 +174,22 @@ formulas and detection rules.
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `nodeFit` | `Largest` \| `Disabled` | `Largest` | `Largest` keeps the requests of a pod within what the largest `Ready`, schedulable node can hold once its DaemonSet pods are served, never lowering a request below what its signals read nor below `minAllowed`. `Disabled` leaves requests as computed. DaemonSets are never fitted. |
+| `nodeFit` | `Largest` \| `Disabled` | `Largest` | `Largest` keeps the requests of a pod within what the largest `Ready`, schedulable node can hold once its DaemonSet pods are served, never lowering a request below what its signals read nor below `minAllowed`. `Disabled` leaves requests as computed. A DaemonSet is never fitted to the largest node: each of its [variants](#specrightsizingdaemonsetsizing) is fitted to the nodes of its own size, and its value over all nodes is left as computed. |
 
 See [Node fit](../concepts/recommendation-pipeline.md#node-fit) for how the
 capacity is read and what the fit leaves alone.
+
+### `spec.rightSizing.daemonSetSizing`
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `daemonSetSizing` | `PerNodeSize` \| `AllNodes` | `PerNodeSize` | `PerNodeSize` computes for each DaemonSet, beside its Recommendation over all its nodes, one variant per node size (a node's CPU cores and its memory to the nearest GiB), from the usage and the OOM kills of its pods on nodes of that size, and stores them in the WorkloadRecommendation's `status.variants`. A size's variant holds values once the DaemonSet has had data for the size for 4 hours, or for the longer of the `cpu` and `memory` windows when that is shorter, and never sooner than 10 minutes. `AllNodes` computes and stores the Recommendation over all nodes alone, and removes the variants its DaemonSets hold. Other kinds are unaffected. |
+
+See [DaemonSets and node sizes](../concepts/recommendation-pipeline.md#variants)
+for what a variant is computed from, when a size is trusted and how long a
+size with no node left is kept. The variants need two kube-state-metrics
+series, listed in the [prerequisites](../getting-started/prerequisites.md#prometheus);
+without them a DaemonSet has none under either value.
 
 ### `spec.rightSizing.keepIntegerCPU`
 

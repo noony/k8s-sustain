@@ -300,36 +300,41 @@ func check(c chart, contracts []recommender.PromContract) []string {
 	}
 	for _, k := range contracts {
 		labels := slices.Sorted(slices.Values(k.Labels))
+		sizeLabels := slices.Sorted(slices.Values(append(slices.Clone(k.Labels), promclient.LabelNodeSize)))
 		allRecorded := true
-		for _, name := range k.Rules {
-			defs := c.rules[name]
-			if len(defs) == 0 {
-				report("signal %s reads %s, which prometheusRule.groups in %s does not record", k.Signal, name, valuesFile)
-				allRecorded = false
-				continue
-			}
-			for _, d := range defs {
-				if k.Interval != 0 {
-					every, err := model.ParseDuration(d.Interval)
-					if err != nil || time.Duration(every) != k.Interval {
-						report("signal %s reads %s every %s, but group %s evaluates it at interval %q",
-							k.Signal, name, model.Duration(k.Interval), d.Group, d.Interval)
+		reads := func(names []string, labels []string) {
+			for _, name := range names {
+				defs := c.rules[name]
+				if len(defs) == 0 {
+					report("signal %s reads %s, which prometheusRule.groups in %s does not record", k.Signal, name, valuesFile)
+					allRecorded = false
+					continue
+				}
+				for _, d := range defs {
+					if k.Interval != 0 {
+						every, err := model.ParseDuration(d.Interval)
+						if err != nil || time.Duration(every) != k.Interval {
+							report("signal %s reads %s every %s, but group %s evaluates it at interval %q",
+								k.Signal, name, model.Duration(k.Interval), d.Group, d.Interval)
+						}
+					}
+					by, ok := aggregatedBy(d.Expr)
+					if !ok {
+						report("signal %s reads %s, whose whole expression must be one aggregation `by (%s)`",
+							k.Signal, name, strings.Join(labels, ", "))
+					} else if !slices.Equal(by, labels) {
+						report("signal %s reads %s, which aggregates by (%s), not exactly (%s)",
+							k.Signal, name, strings.Join(by, ", "), strings.Join(labels, ", "))
 					}
 				}
-				by, ok := aggregatedBy(d.Expr)
-				if !ok {
-					report("signal %s reads %s, whose whole expression must be one aggregation `by (%s)`",
-						k.Signal, name, strings.Join(labels, ", "))
-				} else if !slices.Equal(by, labels) {
-					report("signal %s reads %s, which aggregates by (%s), not exactly (%s)",
-						k.Signal, name, strings.Join(by, ", "), strings.Join(labels, ", "))
+				if !c.fixtured[name] {
+					report("signal %s reads %s, which no promtool fixture in %s evaluates with expected samples",
+						k.Signal, name, fixturesDir)
 				}
 			}
-			if !c.fixtured[name] {
-				report("signal %s reads %s, which no promtool fixture in %s evaluates with expected samples",
-					k.Signal, name, fixturesDir)
-			}
 		}
+		reads(k.Rules, labels)
+		reads(k.NodeSizeRules, sizeLabels)
 
 		for _, name := range k.HistoryRules {
 			if len(c.rules[name]) == 0 {
@@ -350,7 +355,7 @@ func check(c chart, contracts []recommender.PromContract) []string {
 			declared[m] = true
 		}
 		if allRecorded {
-			read := slices.Concat(k.Rules, k.HistoryRules)
+			read := slices.Concat(k.Rules, k.NodeSizeRules, k.HistoryRules)
 			recorded, raw := c.through(read)
 			for _, name := range slices.Sorted(maps.Keys(recorded)) {
 				if !slices.Contains(read, name) && !c.fixtured[name] {
@@ -471,6 +476,24 @@ func TestCheckReportsEachBreach(t *testing.T) {
 			throttleRule + ", which prometheusRule.groups in " + valuesFile + " does not record",
 		},
 		{
+			"a per-size rule the chart does not record",
+			func(_ *chart, k *recommender.PromContract) { k.NodeSizeRules = []string{throttleRule} },
+			throttleRule + ", which prometheusRule.groups in " + valuesFile + " does not record",
+		},
+		{
+			"a per-size rule that does not keep the node size",
+			func(c *chart, k *recommender.PromContract) {
+				defs := slices.Clone(c.rules[k.NodeSizeRules[0]])
+				defs[0].Expr = `
+					max by (namespace, owner_kind, owner_name, container) (
+					  k8s_sustain:container_cpu_usage_by_workload:rate1m
+					  * on(namespace, pod) group_left(node_size) k8s_sustain:pod_node_size
+					)`
+				c.rules[k.NodeSizeRules[0]] = defs
+			},
+			"aggregates by (container, namespace, owner_kind, owner_name), not exactly (container, namespace, node_size, owner_kind, owner_name)",
+		},
+		{
 			"a raw metric the keep-list drops",
 			func(c *chart, k *recommender.PromContract) {
 				c.rules[throttleRule] = []recordingrules.Rule{{Group: "throttle", Interval: "1m", Expr: `
@@ -480,6 +503,10 @@ func TestCheckReportsEachBreach(t *testing.T) {
 					)`}}
 				c.fixtured[throttleRule] = true
 				k.Rules = []string{throttleRule}
+				k.NodeSizeRules = nil
+				k.KubeStateMetrics = slices.DeleteFunc(slices.Clone(k.KubeStateMetrics), func(m string) bool {
+					return m == "kube_pod_info" || m == "kube_node_status_capacity"
+				})
 				k.CAdvisor = []string{"container_cpu_cfs_throttled_periods_total"}
 			},
 			"needs cAdvisor metric container_cpu_cfs_throttled_periods_total, which the metric_relabel_configs of prometheus.scrapeConfigs.kubernetes-nodes-cadvisor",

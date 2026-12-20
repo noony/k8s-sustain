@@ -52,7 +52,7 @@ tests:
     asserts:
       - lengthEqual:
           path: spec.groups[0].rules
-          count: 8
+          count: 12
       - equal:
           path: spec.groups[0].rules[4].record
           value: k8s_sustain:pod_owner_kind_internal
@@ -79,11 +79,38 @@ tests:
       # Rules of one group run in order at the same instant, so a pod killed
       # before its first scrape is already mapped when its kill is recorded.
       - equal:
-          path: spec.groups[0].rules[6].record
+          path: spec.groups[0].rules[8].record
           value: k8s_sustain:container_oom_kills
       - matchRegex:
-          path: spec.groups[0].rules[6].expr
+          path: spec.groups[0].rules[8].expr
           pattern: 'k8s_sustain:pod_workload\s*$'
+
+  - it: maps a DaemonSet pod to its node's size after every pod_workload rule, and sizes each kill and its limit when they are recorded
+    set:
+      prometheusRule.enabled: true
+    asserts:
+      # A per-size kill is sparse like the kill it sizes: it can only be
+      # recorded at the evaluation that records the kill, once the pod is
+      # mapped to its identity and to its node's size, and its limit at the
+      # evaluation that records the limit.
+      - equal:
+          path: spec.groups[0].rules[6].record
+          value: k8s_sustain:node_size
+      - equal:
+          path: spec.groups[0].rules[7].record
+          value: k8s_sustain:pod_node_size
+      - matchRegex:
+          path: spec.groups[0].rules[7].expr
+          pattern: 'k8s_sustain:pod_workload\{owner_kind="DaemonSet"\}'
+      - equal:
+          path: spec.groups[0].rules[9].record
+          value: k8s_sustain:container_oom_kills_by_node_size
+      - equal:
+          path: spec.groups[0].rules[11].record
+          value: k8s_sustain:container_oom_kill_limit_by_node_size:bytes
+      - matchRegex:
+          path: spec.groups[0].rules[11].expr
+          pattern: 'k8s_sustain:container_oom_kills_by_node_size offset 3m'
 
   - it: records the killed-at limit in the kill rule's group, reading the kill as far back as its window of running instances
     set:
@@ -93,13 +120,13 @@ tests:
       # with no sample in the last 3m are exactly those with none since the
       # kill read 3m back.
       - equal:
-          path: spec.groups[0].rules[7].record
+          path: spec.groups[0].rules[10].record
           value: k8s_sustain:container_oom_kill_limit:bytes
       - matchRegex:
-          path: spec.groups[0].rules[7].expr
+          path: spec.groups[0].rules[10].expr
           pattern: 'unless\s+last_over_time\(container_spec_memory_limit_bytes\{[^}]*\}\[3m\]\)'
       - matchRegex:
-          path: spec.groups[0].rules[7].expr
+          path: spec.groups[0].rules[10].expr
           pattern: 'k8s_sustain:container_oom_kills offset 3m'
 
   - it: adds additionalLabels

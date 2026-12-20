@@ -5,9 +5,12 @@ package recommendertest
 
 import (
 	"context"
+	"maps"
 	"slices"
 	"sync"
 	"time"
+
+	corev1 "k8s.io/api/core/v1"
 
 	sustainv1alpha1 "github.com/noony/k8s-sustain/api/v1alpha1"
 	"github.com/noony/k8s-sustain/internal/capacity"
@@ -21,13 +24,16 @@ import (
 // values with Set gets inputs holding them, one given a history with
 // SetHistory gets that history, one given an error with Fail gets the error,
 // and any other identity gets empty inputs, at every instant of a history, as
-// Prometheus answers for an identity with no samples. Inputs are built with
+// Prometheus answers for an identity with no samples. An identity given values
+// for a node size with SetForSize gets them as that size's inputs, when a
+// request asks for its inputs per node size. Inputs are built with
 // recommender.NewInputs, so they read exactly as PromInputs' do. Every call is
 // recorded so a test can assert on what was fetched, as of which instant or
 // over which span, and under which settings.
 type StaticInputs struct {
 	mu           sync.Mutex
 	inputs       map[promclient.WorkloadIdentity]*recommender.WorkloadInputs
+	bySize       map[promclient.WorkloadIdentity]map[string]*recommender.WorkloadInputs
 	histories    map[promclient.WorkloadIdentity]*recommender.History
 	errs         map[promclient.WorkloadIdentity]error
 	historyErrs  map[promclient.WorkloadIdentity]error
@@ -57,6 +63,7 @@ var _ recommender.InputsFetcher = (*StaticInputs)(nil)
 func NewStaticInputs() *StaticInputs {
 	return &StaticInputs{
 		inputs:      make(map[promclient.WorkloadIdentity]*recommender.WorkloadInputs),
+		bySize:      make(map[promclient.WorkloadIdentity]map[string]*recommender.WorkloadInputs),
 		histories:   make(map[promclient.WorkloadIdentity]*recommender.History),
 		errs:        make(map[promclient.WorkloadIdentity]error),
 		historyErrs: make(map[promclient.WorkloadIdentity]error),
@@ -69,6 +76,20 @@ func (s *StaticInputs) Set(id promclient.WorkloadIdentity, values ...recommender
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.inputs[id] = recommender.NewInputs(values...)
+	delete(s.errs, id)
+	return s
+}
+
+// SetForSize serves id, for the node size named size, inputs holding values,
+// as Set serves its inputs over all nodes. Only a request asking for inputs
+// per node size gets them.
+func (s *StaticInputs) SetForSize(id promclient.WorkloadIdentity, size string, values ...recommender.InputsOption) *StaticInputs {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.bySize[id] == nil {
+		s.bySize[id] = make(map[string]*recommender.WorkloadInputs)
+	}
+	s.bySize[id][size] = recommender.NewInputs(values...)
 	delete(s.errs, id)
 	return s
 }
@@ -90,6 +111,7 @@ func (s *StaticInputs) Fail(id promclient.WorkloadIdentity, err error) *StaticIn
 	defer s.mu.Unlock()
 	s.errs[id] = err
 	delete(s.inputs, id)
+	delete(s.bySize, id)
 	delete(s.histories, id)
 	return s
 }
@@ -104,7 +126,8 @@ func (s *StaticInputs) FailHistory(id promclient.WorkloadIdentity, err error) *S
 	return s
 }
 
-// FetchInputs answers every request from what Set and Fail configured.
+// FetchInputs answers every request from what Set, SetForSize and Fail
+// configured.
 func (s *StaticInputs) FetchInputs(
 	_ context.Context,
 	at time.Time,
@@ -124,7 +147,11 @@ func (s *StaticInputs) FetchInputs(
 		if in == nil {
 			in = recommender.NewInputs()
 		}
-		out[r.Identity] = recommender.InputsResult{Inputs: in}
+		res := recommender.InputsResult{Inputs: in}
+		if r.NodeSizes > 0 {
+			res.BySize = maps.Clone(s.bySize[r.Identity])
+		}
+		out[r.Identity] = res
 	}
 	return out
 }
@@ -196,10 +223,14 @@ func (s *StaticInputs) Requested(id promclient.WorkloadIdentity) bool {
 	return false
 }
 
-// StaticCapacity serves Capacity to every read, or fails every read with Err.
-// The zero value knows no capacity, so no identity is fitted to a node.
+// StaticCapacity serves Capacity as the largest node and, as the cluster's
+// sizes, those of Nodes with Pods running on them, to every read, or fails
+// every read with Err. The zero value knows no capacity and no node, so no
+// identity is fitted to a node and the cluster has no node size.
 type StaticCapacity struct {
 	Capacity capacity.Largest
+	Nodes    []corev1.Node
+	Pods     []corev1.Pod
 	Err      error
 }
 
@@ -207,6 +238,13 @@ var _ recommender.Capacity = StaticCapacity{}
 
 func (c StaticCapacity) Largest(context.Context) (capacity.Largest, error) {
 	return c.Capacity, c.Err
+}
+
+func (c StaticCapacity) Sizes(context.Context) (capacity.Sizes, error) {
+	if c.Err != nil {
+		return capacity.Sizes{}, c.Err
+	}
+	return capacity.SizesOf(c.Nodes, c.Pods), nil
 }
 
 // StaticBounds serves each namespace the bounds ByNamespace holds for it and

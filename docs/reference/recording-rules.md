@@ -24,24 +24,29 @@ Computing percentiles over multi-day windows from raw `container_cpu_usage_secon
 | `container_peak_memory_24h:bytes`, `container_oom_limit_24h:bytes` | OOM floor anchors (recommender) |
 | `workload_oom_24h`, `workload_drifted` | Risk signals: the OOM count feeds the recommender's OOM floor and the dashboard's At risk state; `workload_drifted` is for your own alerts and dashboards |
 | `workload_*_usage:*` | Per-workload usage totals (dashboard trend) |
+| `node_size`, `pod_node_size` | Node → [node size](../concepts/recommendation-pipeline.md#variants), and DaemonSet pod → the size of its node (foundational for the per-size rules) |
+| `workload_max_pod_cpu_by_node_size:cores`, `workload_max_pod_memory_by_node_size:bytes` | Busiest pod of a DaemonSet among those on nodes of one size: the percentile input of that size's variant |
+| `container_oom_kills_by_node_size`, `container_oom_kill_limit_by_node_size:bytes` | A DaemonSet's OOM kills and their killed-at limits, each under the size of the node it happened on |
+| `workload_oom_by_node_size_24h`, `container_peak_memory_by_node_size_24h:bytes`, `container_oom_limit_by_node_size_24h:bytes` | The OOM floor's inputs for a DaemonSet's variants |
 
 ## Signal contracts
 
-Each [recommendation signal](../concepts/recommendation-pipeline.md#signals) declares what it needs from Prometheus next to its query, as a `PromContract` (`internal/recommender`): the rules it reads, the labels they aggregate by, the evaluation interval its query cost assumes, the rules only its [history](../concepts/recommendation-pipeline.md#history) read reads, and the raw series those rules compute from, through every rule they read in turn.
+Each [recommendation signal](../concepts/recommendation-pipeline.md#signals) declares what it needs from Prometheus next to its query, as a `PromContract` (`internal/recommender`): the rules it reads, the labels they aggregate by, the evaluation interval its query cost assumes, the per-size form of each rule, which it reads besides for a [DaemonSet's variants](../concepts/recommendation-pipeline.md#variants), the rules only its [history](../concepts/recommendation-pipeline.md#history) read reads, and the raw series those rules compute from, through every rule they read in turn.
 
-| Signal | Rules it reads | Aggregated by | Interval | History rules | cAdvisor series | kube-state-metrics series |
-|---|---|---|---|---|---|---|
-| CPU usage | `workload_max_pod_cpu:cores` | `namespace`, `owner_kind`, `owner_name`, `container` | 1m | none | `container_cpu_usage_seconds_total` | `kube_pod_owner`, `kube_job_owner`, `kube_replicaset_owner`, `kube_pod_annotations` |
-| Memory usage | `workload_max_pod_memory:bytes` | the same | 1m | none | `container_memory_working_set_bytes` | the same four |
-| OOM floor | `workload_oom_24h`, `container_peak_memory_24h:bytes`, `container_oom_limit_24h:bytes` | the same | none assumed | `container_oom_kills` | `container_memory_max_usage_bytes`, `container_memory_peak_working_set_bytes`, `container_memory_working_set_bytes`, `container_spec_memory_limit_bytes` | `kube_pod_container_status_restarts_total`, `kube_pod_container_status_last_terminated_reason`, `kube_pod_container_status_terminated_reason`, `kube_pod_restart_policy` and the same four |
+| Signal | Rules it reads | Aggregated by | Interval | Per-size rules | History rules | cAdvisor series | kube-state-metrics series |
+|---|---|---|---|---|---|---|---|
+| CPU usage | `workload_max_pod_cpu:cores` | `namespace`, `owner_kind`, `owner_name`, `container` | 1m | `workload_max_pod_cpu_by_node_size:cores` | none | `container_cpu_usage_seconds_total` | `kube_pod_owner`, `kube_job_owner`, `kube_replicaset_owner`, `kube_pod_annotations`, `kube_pod_info`, `kube_node_status_capacity` |
+| Memory usage | `workload_max_pod_memory:bytes` | the same | 1m | `workload_max_pod_memory_by_node_size:bytes` | none | `container_memory_working_set_bytes` | the same six |
+| OOM floor | `workload_oom_24h`, `container_peak_memory_24h:bytes`, `container_oom_limit_24h:bytes` | the same | none assumed | `workload_oom_by_node_size_24h`, `container_peak_memory_by_node_size_24h:bytes`, `container_oom_limit_by_node_size_24h:bytes` | `container_oom_kills` | `container_memory_max_usage_bytes`, `container_memory_peak_working_set_bytes`, `container_memory_working_set_bytes`, `container_spec_memory_limit_bytes` | `kube_pod_container_status_restarts_total`, `kube_pod_container_status_last_terminated_reason`, `kube_pod_container_status_terminated_reason`, `kube_pod_restart_policy` and the same six |
 
 - **Labels.** A query reads a whole shard of identities at once and attributes each series by these four labels. A series missing one is dropped; a rule keeping one more, such as `pod`, would hand a container several series, and the usage signals keep only one of them.
+- **Per-size rules.** Each is the per-size form of the rule beside it: the same computation over a DaemonSet's pods on nodes of one [node size](../concepts/recommendation-pipeline.md#variants), aggregated by the four labels and `node_size`, at the same interval. A signal reads them, in the same query, only for DaemonSets whose Policy sizes them per node size, and a shard of such DaemonSets counts one more set of samples per node size in the cluster against the sample budget. A history read never reads them.
 - **History rules.** A rule only a signal's history read reads: the OOM floor's history counts, per step, the kills [`container_oom_kills`](#k8s_sustaincontainer_oom_kills) recorded, for the OOM markers of the Simulator and the workload detail page. The read sums it by the four labels, so it must keep them all; it keeps `pod` too.
 - **Interval.** The usage signals read their rule as a plain range vector, so its 1m interval is the percentile's sample resolution and what the shard sample budget counts. The OOM floor reads its rules as an instant vector, one sample per rule, whatever their interval.
-- **Series.** The four kube-state-metrics series shared by every signal are what `pod_workload` maps a pod to its identity from; `kube_pod_annotations` carries the owner-name override. The OOM floor's other four are what [`container_oom_kills`](#k8s_sustaincontainer_oom_kills) detects a kill from.
+- **Series.** Of the six kube-state-metrics series shared by every signal, four are what `pod_workload` maps a pod to its identity from; `kube_pod_annotations` carries the owner-name override. `kube_pod_info` and `kube_node_status_capacity` are what [`pod_node_size`](#k8s_sustainpod_node_size) maps a DaemonSet's pod to the size of its node from: without them the per-size rules record nothing, every DaemonSet keeps its one Recommendation over all nodes, and nothing else changes. The OOM floor's other four are what [`container_oom_kills`](#k8s_sustaincontainer_oom_kills) detects a kill from.
 - **Per container instance.** The OOM floor reads `container_spec_memory_limit_bytes` per container instance: a restarted container runs in a new cgroup, and [`container_oom_kill_limit:bytes`](#k8s_sustaincontainer_oom_kill_limitbytes) tells the instance a kill ended from the one replacing it only while each is a series of its own. cAdvisor names an instance in its `id` label (the cgroup path) and its `name` label (the runtime's container ID); the bundled scrape drops both from every metric to save series, and keeps the last segment of `id` as `cgroup` for this one metric.
 
-`go test ./hack/signalcontract`, part of `make test`, checks the chart against every contract. Each rule a signal reads must be recorded in `prometheusRule.groups`, be one aggregation `by` exactly the declared labels over its whole expression, and evaluate at the declared interval. It and every rule it reads in turn, such as `container_oom_kills` or `pod_workload`, must be evaluated with expected samples by a promtool fixture in `charts/k8s-sustain/tests/promtool/` (run by `make helm-promtool`). Following the rules they read down to raw series, those series must be exactly the declared ones, and each must be kept by its exporter's keep-list in the bundled Prometheus: the `metric_relabel_configs` of `prometheus.scrapeConfigs.kubernetes-nodes-cadvisor`, or of the `kube-state-metrics` job in `prometheus.extraScrapeConfigs`. A series read per container instance must come out of the cAdvisor job's `metric_relabel_configs` as two series for two instances of one container: the test applies them to two such samples, and fails on an action it cannot apply. A signal that needs a series the chart does not keep yet, such as cAdvisor's CFS throttling counters, fails the test until the keep-list keeps it. Expressions are read textually, without the PromQL parser, so a rule a signal reads has to stay a single `<aggregation> by (…) (…)`. A history rule is held to less: it must be recorded, and a promtool fixture must evaluate it alone with expected samples that each carry the four labels, which `make helm-promtool` holds to the rule's real output.
+`go test ./hack/signalcontract`, part of `make test`, checks the chart against every contract. Each rule a signal reads must be recorded in `prometheusRule.groups`, be one aggregation `by` exactly the declared labels over its whole expression (a per-size rule by those and `node_size`), and evaluate at the declared interval. It and every rule it reads in turn, such as `container_oom_kills` or `pod_workload`, must be evaluated with expected samples by a promtool fixture in `charts/k8s-sustain/tests/promtool/` (run by `make helm-promtool`). Following the rules they read down to raw series, those series must be exactly the declared ones, and each must be kept by its exporter's keep-list in the bundled Prometheus: the `metric_relabel_configs` of `prometheus.scrapeConfigs.kubernetes-nodes-cadvisor`, or of the `kube-state-metrics` job in `prometheus.extraScrapeConfigs`. A series read per container instance must come out of the cAdvisor job's `metric_relabel_configs` as two series for two instances of one container: the test applies them to two such samples, and fails on an action it cannot apply. A signal that needs a series the chart does not keep yet, such as cAdvisor's CFS throttling counters, fails the test until the keep-list keeps it. Expressions are read textually, without the PromQL parser, so a rule a signal reads has to stay a single `<aggregation> by (…) (…)`. A history rule is held to less: it must be recorded, and a promtool fixture must evaluate it alone with expected samples that each carry the four labels, which `make helm-promtool` holds to the rule's real output. The same test holds the controller's own node-size function to [`node_size`](#k8s_sustainnode_size): for every node of the rule's promtool fixture it must give the size the fixture expects of the rule, so the two name a node alike.
 
 If you bring your own Prometheus, it must scrape every series in the table, and keep a label telling a container's instances apart on `container_spec_memory_limit_bytes`, such as cAdvisor's `id`, which kube-prometheus-stack keeps.
 
@@ -512,6 +517,124 @@ max by (namespace, owner_kind, owner_name, container) (
 ```
 
 Busiest-replica memory working set, per container, per workload. Same rationale and percentile usage as `workload_max_pod_cpu:cores` above.
+
+### `k8s_sustain:node_size`
+
+```promql
+max by (node, node_size) (
+  label_replace(
+    label_join(
+      count_values by (node) (
+        "node_size_cores",
+        round(max by (node) (kube_node_status_capacity{resource="cpu"}))
+      )
+      * on(node) group_left(node_size_gib)
+      count_values by (node) (
+        "node_size_gib",
+        round(max by (node) (kube_node_status_capacity{resource="memory"}) / 2^30)
+      ),
+      "node_size", "c-", "node_size_cores", "node_size_gib"
+    ),
+    "node_size", "${1}Gi", "node_size", "(.+)"
+  )
+)
+```
+
+One series per node, of value 1, whose `node_size` label is the node's size: its `capacity.cpu` rounded to whole cores and its `capacity.memory` rounded to the nearest GiB, such as `8c-31Gi`. PromQL turns a value into a label only through `count_values`, so each part is counted per node and the two are joined. A node missing either capacity series has no size. The controller computes the same size from the Node object, and `hack/signalcontract` fails when the two disagree.
+
+### `k8s_sustain:pod_node_size`
+
+```promql
+max by (namespace, pod, node_size) (
+  (
+    max by (namespace, pod, node) (kube_pod_info{node!=""})
+    and on(namespace, pod)
+    k8s_sustain:pod_workload{owner_kind="DaemonSet"}
+  )
+  * on(node) group_left(node_size)
+  k8s_sustain:node_size
+)
+```
+
+Maps each DaemonSet pod to the size of the node it runs on. Only a DaemonSet's Recommendation has one [variant](../concepts/recommendation-pipeline.md#variants) per node size, so a pod of any other kind has no row; an owner-name override keeps the DaemonSet kind, so an overridden DaemonSet pod is mapped too. Every per-size rule below joins it, and none records anything for a pod it does not map: a pod not scheduled yet, or on a node without a size.
+
+### `k8s_sustain:workload_max_pod_cpu_by_node_size:cores`
+
+```promql
+max by (namespace, owner_kind, owner_name, container, node_size) (
+  k8s_sustain:container_cpu_usage_by_workload:rate1m
+  * on(namespace, pod) group_left(node_size)
+  k8s_sustain:pod_node_size
+)
+```
+
+[`workload_max_pod_cpu:cores`](#k8s_sustainworkload_max_pod_cpucores) per node size: the busiest pod of a DaemonSet among those on nodes of one size. The CPU usage signal reads it, at the same percentile and window, for that size's variant. It sits in the same group, so it is evaluated at the same 1m interval.
+
+### `k8s_sustain:workload_max_pod_memory_by_node_size:bytes`
+
+```promql
+max by (namespace, owner_kind, owner_name, container, node_size) (
+  k8s_sustain:container_memory_by_workload:bytes
+  * on(namespace, pod) group_left(node_size)
+  k8s_sustain:pod_node_size
+)
+```
+
+[`workload_max_pod_memory:bytes`](#k8s_sustainworkload_max_pod_memorybytes) per node size.
+
+### `k8s_sustain:container_oom_kills_by_node_size`
+
+```promql
+k8s_sustain:container_oom_kills
+* on(namespace, pod) group_left(node_size)
+k8s_sustain:pod_node_size
+```
+
+Each OOM kill of a DaemonSet pod, with the size of the node it happened on. It is recorded at the evaluation that records the kill in [`container_oom_kills`](#k8s_sustaincontainer_oom_kills), in the same group, so a pod deleted since still counts for its size.
+
+### `k8s_sustain:container_oom_kill_limit_by_node_size:bytes`
+
+```promql
+k8s_sustain:container_oom_kill_limit:bytes
+* on(namespace, pod, container) group_left(node_size)
+(k8s_sustain:container_oom_kills_by_node_size offset 3m > bool 0)
+```
+
+The [killed-at limit](#k8s_sustaincontainer_oom_kill_limitbytes) of each kill of a DaemonSet pod, under the size the kill was recorded with. The offset is that rule's.
+
+### `k8s_sustain:workload_oom_by_node_size_24h`
+
+```promql
+sum by (namespace, owner_kind, owner_name, container, node_size) (
+  sum_over_time(k8s_sustain:container_oom_kills_by_node_size[24h])
+)
+```
+
+[`workload_oom_24h`](#k8s_sustainworkload_oom_24h) per node size: the kills of a DaemonSet's container on nodes of one size in the last 24h. A kill on one size floors the memory of that size's variant alone.
+
+### `k8s_sustain:container_oom_limit_by_node_size_24h:bytes`
+
+```promql
+max by (namespace, owner_kind, owner_name, container, node_size) (
+  max_over_time(k8s_sustain:container_oom_kill_limit_by_node_size:bytes[24h])
+)
+```
+
+[`container_oom_limit_24h:bytes`](#k8s_sustaincontainer_oom_limit_24hbytes) per node size.
+
+### `k8s_sustain:container_peak_memory_by_node_size_24h:bytes`
+
+```promql
+max by (namespace, owner_kind, owner_name, container, node_size) (
+  ( … the three sources of k8s_sustain:container_peak_memory_24h:bytes … )
+  * on(namespace, pod) group_left(owner_kind, owner_name)
+  k8s_sustain:pod_workload
+  * on(namespace, pod) group_left(node_size)
+  k8s_sustain:pod_node_size
+)
+```
+
+[`container_peak_memory_24h:bytes`](#k8s_sustaincontainer_peak_memory_24hbytes) per node size: the same three sources, over a DaemonSet's live pods on nodes of one size. It scans the same 24h of cAdvisor samples a second time.
 
 ## Customising
 
