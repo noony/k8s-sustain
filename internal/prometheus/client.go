@@ -66,7 +66,7 @@ func (c *Client) execInstant(ctx context.Context, expr string, ts time.Time, tim
 	defer release()
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	v, warnings, err := c.api.Query(ctx, expr, ts)
+	v, warnings, _, err := c.api.Query(ctx, expr, ts)
 	if err != nil {
 		c.recordQueryFailure(ctx)
 		return nil, err
@@ -118,7 +118,7 @@ func (c *Client) runRange(ctx context.Context, expr string, r prometheusv1.Range
 	defer release()
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	v, warnings, err := c.api.QueryRange(ctx, expr, r)
+	v, warnings, _, err := c.api.QueryRange(ctx, expr, r)
 	if err != nil {
 		c.recordQueryFailure(ctx)
 		return nil, err
