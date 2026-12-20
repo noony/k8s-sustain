@@ -173,9 +173,20 @@ The per-size inputs come from the [per-size recording rules](../reference/record
 
 **A size with no node left** keeps its variant for `--recommendation-retention` (default 168h) after the cluster last had a node of that size, recomputed while its window still holds samples. Then it is dropped, and not created again until a node of that size is back.
 
-**The Recommendation over all nodes** is computed and stored as for any other workload, in `status.containers`. The variants are stored beside it, in [`status.variants`](workload-recommendations.md#schema), where `kubectl get wlrec <name> -o yaml` shows them. Pods are injected and resized with the Recommendation over all nodes.
+**The Recommendation over all nodes** is computed and stored as for any other workload, in `status.containers`. The variants are stored beside it, in [`status.variants`](workload-recommendations.md#schema), where `kubectl get wlrec <name> -o yaml` shows them.
 
-**Opting out.** A Policy with [`daemonSetSizing: AllNodes`](../reference/policy.md#specrightsizingdaemonsetsizing) computes and stores the value over all nodes alone, and removes the variants its DaemonSets hold.
+**Which one a pod gets.** A pod of the DaemonSet gets the variant of its node's size, when it is created and for as long as it runs:
+
+- the webhook reads the node the pod is created for, its `spec.nodeName` or else the one node the DaemonSet controller pins it to with a required node affinity on `metadata.name`, sizes that node from its cache of Nodes, and injects that size's variant;
+- the controller judges each running pod against the variant of the node it runs on: what it is resized to in place, whether it is evicted, whether it counts stale, and whether it is evidence that replacements arrive healthy. Two pods of one DaemonSet on nodes of different sizes are held to different values, and neither is stale for differing from the value over all nodes.
+
+A pod gets the value over all nodes instead whenever its node's size is not known for certain or has no trusted variant: a size never seen or not trusted yet, a node the webhook's cache does not hold yet, a node that no longer exists or reports no capacity, a pod that names no node or may land on several. A pod on a large node given a small node's variant would be under-sized, so every doubt ends on the value over all nodes. A container the variant does not size takes its value over all nodes too.
+
+A variant is served under the rules of the Recommendation it is part of, and never without it: only to pods of the Policy that [computed](workload-recommendations.md#a-recommendation-is-served-only-to-its-policy) it, and only before the object's [`servableUntil`](workload-recommendations.md#how-long-a-recommendation-is-served).
+
+When a size becomes trusted, its pods move from the value over all nodes to the variant. That is usually a decrease, and it goes through the [downsize threshold](../reference/policy.md#downsize-threshold) like any other. A node the controller cannot read fails that DaemonSet's apply for the pass, which is retried, rather than moving its pods to the value over all nodes on a guess.
+
+**Opting out.** A Policy with [`daemonSetSizing: AllNodes`](../reference/policy.md#specrightsizingdaemonsetsizing) computes, stores and applies the value over all nodes alone, and removes the variants its DaemonSets hold. A pod created after the Policy is set so gets the value over all nodes at once, whatever variants are still stored; running pods move to it at the Policy's next pass.
 
 **Without the node-size series.** The per-size rules need `kube_pod_info` and `kube_node_status_capacity` from kube-state-metrics (see [Prerequisites](../getting-started/prerequisites.md#prometheus)). Without them they record nothing: every DaemonSet keeps its one Recommendation over all nodes, and each pass logs the DaemonSets it has usage for and no per-size data.
 

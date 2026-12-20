@@ -80,4 +80,4 @@ _Avoid_: OOM event, OOM (alone)
 An identity with an OOM kill in the last 24 hours.
 
 **Drifted**:
-An identity with pods whose running resources differ from its Recommendation by more than its Policy tolerates; a decrease the Policy suppresses, an increase too small to evict for, or a change to limits alone that waits for the pods' replacements, is not drift.
+An identity with pods whose running resources differ from its Recommendation, for a DaemonSet's pod the variant of its node's size, by more than its Policy tolerates; a decrease the Policy suppresses, an increase too small to evict for, or a change to limits alone that waits for the pods' replacements, is not drift.

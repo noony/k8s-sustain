@@ -67,6 +67,14 @@ type claimed struct {
 	err error
 }
 
+// recorded is an identity's WorkloadRecommendation as its decision was stored
+// in it, or why the decision could not be stored. Both are unset for an
+// identity the pass did not fetch, which records nothing.
+type recorded struct {
+	wlr *sustainv1alpha1.WorkloadRecommendation
+	err error
+}
+
 // runPass is one pass of policy over snap. It claims the
 // WorkloadRecommendation of every live identity policy governs, recommends
 // and records every identity it governs, and only then applies the
@@ -101,13 +109,13 @@ func (r *PolicyReconciler) runPass(ctx context.Context, policy *sustainv1alpha1.
 		switch {
 		case rep.departed:
 			if !shutdown {
-				rep.failed = recs[i].err != nil || stored[i] != nil
+				rep.failed = recs[i].err != nil || stored[i].err != nil
 				emitDepartedRefresh(ctx, w.id, rep)
 			}
-		case recs[i].outcome == sustainv1alpha1.OutcomeComputed && stored[i] == nil:
+		case recs[i].outcome == sustainv1alpha1.OutcomeComputed && stored[i].err == nil:
 			rep.held = recs[i].recs
 		default:
-			rep.held = recommendedOf(wlrcache.Held(w.id.Recommendation, policy.Name), recommender.ContainersOf(policy.Spec.RightSizing, w.id))
+			rep.held = recommendedOf(wlrcache.Held(w.id.Recommendation, policy.Name).AllNodes, recommender.ContainersOf(policy.Spec.RightSizing, w.id))
 		}
 		report[i] = rep
 	}
@@ -170,9 +178,10 @@ func (r *PolicyReconciler) claim(ctx context.Context, policyName string, work []
 // Recommendation, so the webhook reads "nothing to inject" instead of
 // "undecided"; a departed identity's record also marks it departed, so the
 // webhook keeps serving its retained Recommendation. It returns, per
-// identity, why its decision could not be stored.
-func (r *PolicyReconciler) record(ctx context.Context, work []passIdentity, claims []claimed, recs []recommendation) []error {
-	errs := make([]error, len(work))
+// identity, the object as stored, which is what the webhook serves from then
+// on, or why its decision could not be stored.
+func (r *PolicyReconciler) record(ctx context.Context, work []passIdentity, claims []claimed, recs []recommendation) []recorded {
+	out := make([]recorded, len(work))
 	now := r.Clock.Now()
 	var g errgroup.Group
 	g.SetLimit(r.WorkloadConcurrencyLimit)
@@ -180,17 +189,17 @@ func (r *PolicyReconciler) record(ctx context.Context, work []passIdentity, clai
 		switch {
 		case !w.fetched():
 		case claims[i].err != nil:
-			errs[i] = claims[i].err
+			out[i].err = claims[i].err
 		default:
 			d := recs[i].decision(w.id.Departed())
 			g.Go(func() error {
-				errs[i] = wlrcache.Record(ctx, r.Client, claims[i].wlr, d, now, r.lifetimes())
+				out[i].wlr, out[i].err = wlrcache.Record(ctx, r.Client, claims[i].wlr, d, now, r.lifetimes())
 				return nil
 			})
 		}
 	}
 	_ = g.Wait()
-	return errs
+	return out
 }
 
 // leftAlone turns the failures among results into members left alone, which

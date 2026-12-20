@@ -21,6 +21,8 @@ import (
 	"k8s.io/utils/clock"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
+
+	"github.com/noony/k8s-sustain/internal/capacity"
 )
 
 // ContainerRecommendation holds computed resource changes for a single
@@ -61,14 +63,14 @@ func liveCount(pods []*corev1.Pod) int {
 	return n
 }
 
-func countPods(pods []*corev1.Pod, recs map[string]ContainerRecommendation, tol Tolerance, fixed map[types.UID]bool) PodCounts {
+func countPods(pods []*corev1.Pod, t targets, tol Tolerance, fixed map[types.UID]bool) PodCounts {
 	var pc PodCounts
 	for _, pod := range pods {
 		if !countable(pod) {
 			continue
 		}
 		pc.Total++
-		if !fixed[pod.UID] && planFor(pod, recs, tol).stale() {
+		if !fixed[pod.UID] && planFor(pod, t.of(pod), tol).stale() {
 			pc.Stale++
 		}
 	}
@@ -168,6 +170,68 @@ func New(c client.Client, inPlace bool, opts ...Option) *Patcher {
 // InPlace reports whether the patcher uses in-place pod resource updates.
 func (p *Patcher) InPlace() bool { return p.inPlace }
 
+// targets is the Recommendation each pod of one member is driven toward and
+// judged against. Everything a pass decides about a pod reads it through of,
+// so no step can compare a pod with another pod's Recommendation.
+type targets struct {
+	allNodes map[string]ContainerRecommendation
+	// byNode holds, by node name, the Recommendation of the pods on the nodes
+	// whose size has a variant. Nil unless the member is a DaemonSet holding
+	// variants.
+	byNode map[string]map[string]ContainerRecommendation
+}
+
+// of is pod's Recommendation: its node's size's variant, or the one over all
+// nodes for a pod that names no single node, or whose node has no variant.
+func (t targets) of(pod *corev1.Pod) map[string]ContainerRecommendation {
+	if len(t.byNode) == 0 {
+		return t.allNodes
+	}
+	if node, ok := NodeOf(pod); ok {
+		if recs, ok := t.byNode[node]; ok {
+			return recs
+		}
+	}
+	return t.allNodes
+}
+
+// targetsOf resolves rec for pods. With variants it reads the node of each
+// pod once, sizes it as the recording rules do (capacity.NodeSize) and gives
+// the pod the variant of that size, as the webhook does at admission
+// (docs/adr/0016). A node that no longer exists, or reports no capacity, has
+// no size, and its pod keeps the Recommendation over all nodes. A node that
+// cannot be read fails the member instead: judged against the Recommendation
+// over all nodes, every pod running its variant would be resized or evicted
+// away from what the webhook gives its replacement.
+func (p *Patcher) targetsOf(ctx context.Context, rec Recommendation, pods []*corev1.Pod) (targets, error) {
+	t := targets{allNodes: rec.AllNodes}
+	if len(rec.Variants) == 0 {
+		return t, nil
+	}
+	t.byNode = map[string]map[string]ContainerRecommendation{}
+	bySize := map[string]map[string]ContainerRecommendation{}
+	read := map[string]bool{}
+	for _, pod := range pods {
+		node, ok := NodeOf(pod)
+		if !ok || read[node] {
+			continue
+		}
+		read[node] = true
+		size, sized, err := capacity.ReadNodeSize(ctx, p.client, node)
+		if err != nil {
+			return targets{}, fmt.Errorf("sizing the node of pod %s: %w", pod.Name, err)
+		}
+		if _, held := rec.Variants[size]; !sized || !held {
+			continue
+		}
+		if _, ok := bySize[size]; !ok {
+			bySize[size] = rec.ForNodeSize(size)
+		}
+		t.byNode[node] = bySize[size]
+	}
+	return t, nil
+}
+
 // changes collects what one pass did to a member's pods.
 type changes struct {
 	res        Result
@@ -238,10 +302,10 @@ func (c *changes) heldIncreases(plan podPlan, written []string) {
 }
 
 // result is the pass's Result, counted against pods unless it failed.
-func (c *changes) result(pods []*corev1.Pod, recs map[string]ContainerRecommendation, tol Tolerance, err error) (Result, error) {
+func (c *changes) result(pods []*corev1.Pod, t targets, tol Tolerance, err error) (Result, error) {
 	c.res.Containers = slices.Sorted(maps.Keys(c.containers))
 	if err == nil {
-		c.res.Pods, c.res.Counted = countPods(pods, recs, tol, c.fixed), true
+		c.res.Pods, c.res.Counted = countPods(pods, t, tol, c.fixed), true
 	}
 	return c.res, err
 }
@@ -249,25 +313,26 @@ func (c *changes) result(pods []*corev1.Pod, recs map[string]ContainerRecommenda
 // resizeInPlaceOnly resizes running pods in place and never evicts, for kinds
 // where eviction would destroy work nothing redoes. Without in-place support
 // it only counts.
-func (p *Patcher) resizeInPlaceOnly(ctx context.Context, pods []*corev1.Pod, recs map[string]ContainerRecommendation, s ApplySettings) (Result, error) {
+func (p *Patcher) resizeInPlaceOnly(ctx context.Context, pods []*corev1.Pod, t targets, s ApplySettings) (Result, error) {
 	c := newChanges()
 	logger := log.FromContext(ctx)
 	if !p.inPlace {
 		logger.V(1).Info("in-place resize disabled on this cluster; deferring to next pod creation via webhook")
-		return c.result(pods, recs, s.Tolerance, nil)
+		return c.result(pods, t, s.Tolerance, nil)
 	}
 
 	var errs []error
 	processed, skipped := 0, 0
 	for _, pod := range pods {
 		if ctx.Err() != nil {
-			return c.result(pods, recs, s.Tolerance, ctx.Err())
+			return c.result(pods, t, s.Tolerance, ctx.Err())
 		}
 		if pod.DeletionTimestamp != nil || pod.Status.Phase != corev1.PodRunning {
 			logger.V(1).Info("skipping pod", "pod", pod.Name, "phase", pod.Status.Phase, "deleting", pod.DeletionTimestamp != nil)
 			skipped++
 			continue
 		}
+		recs := t.of(pod)
 		plan := planFor(pod, recs, s.Tolerance)
 		c.suppressedDecreases(recs, plan)
 		processed++
@@ -285,7 +350,7 @@ func (p *Patcher) resizeInPlaceOnly(ctx context.Context, pods []*corev1.Pod, rec
 		}
 	}
 	logger.Info("in-place resize pass complete", "processed", processed, "skipped", skipped, "resized", len(c.res.Resized), "errors", len(errs))
-	return c.result(pods, recs, s.Tolerance, errors.Join(errs...))
+	return c.result(pods, t, s.Tolerance, errors.Join(errs...))
 }
 
 // givenUp is why the pass no longer resizes the pod of plan in place, or ""
@@ -375,7 +440,7 @@ type keptPod struct {
 // and those the pass would no longer evict. A pod kept on the kubelet's
 // verdict is evicted only while latest still shows a verdict the pass gives
 // up on, and one kept on stale resources only while its requests still change.
-func (p *Patcher) stillKept(kept []keptPod, latest []*corev1.Pod, recs map[string]ContainerRecommendation, tol Tolerance) []keptPod {
+func (p *Patcher) stillKept(kept []keptPod, latest []*corev1.Pod, t targets, tol Tolerance) []keptPod {
 	read := make(map[types.UID]*corev1.Pod, len(latest))
 	for _, pod := range latest {
 		read[pod.UID] = pod
@@ -386,7 +451,7 @@ func (p *Patcher) stillKept(kept []keptPod, latest []*corev1.Pod, recs map[strin
 		if !ok || !countable(pod) {
 			continue
 		}
-		plan := planFor(pod, recs, tol)
+		plan := planFor(pod, t.of(pod), tol)
 		var givenUp string
 		if p.inPlace && pod.Status.Phase == corev1.PodRunning {
 			givenUp = p.givenUp(plan)
@@ -407,7 +472,7 @@ func (p *Patcher) stillKept(kept []keptPod, latest []*corev1.Pod, recs map[strin
 // created costs the member one pod, within a pass or across passes. A pod
 // kept as the member's last Ready one is asked again once the pass has
 // replaced others.
-func (p *Patcher) recycle(ctx context.Context, rule applyRule, m Member, pods []*corev1.Pod, recs map[string]ContainerRecommendation, s ApplySettings) (Result, error) {
+func (p *Patcher) recycle(ctx context.Context, rule applyRule, m Member, pods []*corev1.Pod, t targets, s ApplySettings) (Result, error) {
 	c := newChanges()
 	logger := log.FromContext(ctx).WithValues("namespace", m.Object.GetNamespace(), "member", m.Object.GetName())
 	strategy := "eviction"
@@ -420,7 +485,7 @@ func (p *Patcher) recycle(ctx context.Context, rule applyRule, m Member, pods []
 	// Read before the loop: an in-place resize rewrites the spec of the pod it
 	// resizes, and a stale pod resized this pass is no proof against the
 	// recommendation.
-	gate := p.evictionGateFor(ctx, rule, m, pods, recs, s)
+	gate := p.evictionGateFor(ctx, rule, m, pods, t, s)
 	live := liveCount(pods)
 
 	var (
@@ -432,7 +497,7 @@ func (p *Patcher) recycle(ctx context.Context, rule applyRule, m Member, pods []
 	var judged []*corev1.Pod
 	rest := pods
 	replaced := func(pod *corev1.Pod) bool {
-		c.evicted(pod, recs)
+		c.evicted(pod, t.of(pod))
 		after, waitErr := p.waitForReplacement(ctx, rule, m, pod, live)
 		if waitErr != nil {
 			errs = append(errs, fmt.Errorf("after evicting %s: %w", pod.Name, waitErr))
@@ -445,14 +510,14 @@ func (p *Patcher) recycle(ctx context.Context, rule applyRule, m Member, pods []
 		// counted on a read older than the last wait.
 		live = liveCount(after)
 		judged, rest = c.asOf(judged, after), c.asOf(rest, after)
-		kept = p.stillKept(kept, after, recs, s.Tolerance)
+		kept = p.stillKept(kept, after, t, s.Tolerance)
 		return true
 	}
 	for len(rest) > 0 {
 		pod := rest[0]
 		judged, rest = append(judged, pod), rest[1:]
 		if ctx.Err() != nil {
-			return c.result(judged, recs, s.Tolerance, ctx.Err())
+			return c.result(judged, t, s.Tolerance, ctx.Err())
 		}
 		if pod.DeletionTimestamp != nil {
 			logger.V(1).Info("skipping terminating pod", "pod", pod.Name)
@@ -464,7 +529,9 @@ func (p *Patcher) recycle(ctx context.Context, rule applyRule, m Member, pods []
 			skipped++
 			continue
 		}
-		// Plan per pod: siblings may carry different current allocations.
+		// Plan per pod: siblings may carry different current allocations, and
+		// a DaemonSet's the Recommendation of another node size.
+		recs := t.of(pod)
 		plan := planFor(pod, recs, s.Tolerance)
 		c.suppressedDecreases(recs, plan)
 		var (
@@ -532,7 +599,7 @@ func (p *Patcher) recycle(ctx context.Context, rule applyRule, m Member, pods []
 		k := kept[0]
 		kept = kept[1:]
 		if ctx.Err() != nil {
-			return c.result(judged, recs, s.Tolerance, ctx.Err())
+			return c.result(judged, t, s.Tolerance, ctx.Err())
 		}
 		outcome := evictionKeptLastReady
 		if again {
@@ -551,7 +618,7 @@ func (p *Patcher) recycle(ctx context.Context, rule applyRule, m Member, pods []
 	logger.Info("recycle pass complete", "processed", processed, "skipped", skipped,
 		"resized", len(c.res.Resized), "evicted", len(c.res.Evicted), "keptLastReady", len(c.res.KeptLastReady),
 		"errors", len(errs), "strategy", strategy)
-	return c.result(judged, recs, s.Tolerance, errors.Join(errs...))
+	return c.result(judged, t, s.Tolerance, errors.Join(errs...))
 }
 
 // patchPodInPlace resizes a pod whose requests change in place, falling back
@@ -751,10 +818,10 @@ var (
 // that a replacement would arrive healthy. The post-eviction wait only sees
 // what happens during the pass that evicted, so without this each pass would
 // evict one more pod before halting on the same crash-looping, unschedulable
-// or missing replacement. Only a live pod already carrying recs is evidence:
-// a stale one that crash-loops or cannot be scheduled is evicted like any
-// other, since the new numbers may be its fix.
-func (p *Patcher) evictionGateFor(ctx context.Context, rule applyRule, m Member, pods []*corev1.Pod, recs map[string]ContainerRecommendation, s ApplySettings) evictionGate {
+// or missing replacement. Only a live pod already carrying its Recommendation
+// is evidence: a stale one that crash-loops or cannot be scheduled is evicted
+// like any other, since the new numbers may be its fix.
+func (p *Patcher) evictionGateFor(ctx context.Context, rule applyRule, m Member, pods []*corev1.Pod, t targets, s ApplySettings) evictionGate {
 	gate := evictionGate{ignoreSafeToEvict: s.IgnoreSafeToEvict}
 	if !s.EvictLastReady {
 		gate.ownPods = func(ctx context.Context) ([]*corev1.Pod, error) { return rule.podsOf(ctx, p.client, m) }
@@ -764,7 +831,7 @@ func (p *Patcher) evictionGateFor(ctx context.Context, rule applyRule, m Member,
 		since         time.Time
 	)
 	for _, pod := range pods {
-		if !countable(pod) || planFor(pod, recs, s.Tolerance).stale() {
+		if !countable(pod) || planFor(pod, t.of(pod), s.Tolerance).stale() {
 			continue
 		}
 		if hasCrashLoopBackOff(pod) {

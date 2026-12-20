@@ -1,13 +1,18 @@
 package capacity
 
 import (
+	"context"
+	"fmt"
 	"maps"
 	"math"
 	"slices"
 	"strconv"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
 // gibibyte is the unit a node size counts memory in.
@@ -25,6 +30,41 @@ func NodeSize(n *corev1.Node) (string, bool) {
 	// As kube-state-metrics reports a capacity, which is what the recording
 	// rule sizes a node from.
 	return SizeOf(float64(cpu.MilliValue())/1000, float64(memory.MilliValue())/1000), true
+}
+
+// ReadNodeSize reads the size of the node named name through r. It is false,
+// without an error, for a node r does not hold and for one that has no size.
+func ReadNodeSize(ctx context.Context, r client.Reader, name string) (string, bool, error) {
+	var node corev1.Node
+	switch err := r.Get(ctx, client.ObjectKey{Name: name}, &node); {
+	case apierrors.IsNotFound(err):
+		return "", false, nil
+	case err != nil:
+		return "", false, fmt.Errorf("reading node %s: %w", name, err)
+	}
+	size, ok := NodeSize(&node)
+	return size, ok, nil
+}
+
+// SizedOnly is n reduced to what NodeSize reads, its CPU and memory capacity,
+// under the name, UID and resourceVersion that identify the object, for an
+// informer that holds Nodes only to size them. n is left as it is.
+func SizedOnly(n *corev1.Node) *corev1.Node {
+	out := &corev1.Node{
+		TypeMeta:   n.TypeMeta,
+		ObjectMeta: metav1.ObjectMeta{Name: n.Name, UID: n.UID, ResourceVersion: n.ResourceVersion},
+	}
+	for _, name := range []corev1.ResourceName{corev1.ResourceCPU, corev1.ResourceMemory} {
+		q, ok := n.Status.Capacity[name]
+		if !ok {
+			continue
+		}
+		if out.Status.Capacity == nil {
+			out.Status.Capacity = corev1.ResourceList{}
+		}
+		out.Status.Capacity[name] = q.DeepCopy()
+	}
+	return out
 }
 
 // SizeOf is the size of a node with a capacity of cores CPUs and memoryBytes

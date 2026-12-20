@@ -2,12 +2,18 @@ package capacity_test
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
+	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	"github.com/noony/k8s-sustain/internal/capacity"
 )
@@ -138,5 +144,65 @@ func TestSizes_CapacityIsUnknownWithoutASchedulableNode(t *testing.T) {
 	}
 	if len((capacity.Sizes{}).Present()) != 0 || len((capacity.Sizes{}).Capacity("8c-32Gi")) != 0 {
 		t.Error("the zero Sizes knows a node, want none")
+	}
+}
+
+// One node's size is read by name, as NodeSize sizes it. A node that is not
+// there, or reports no capacity, has no size and that is no error; a read
+// that fails is one.
+func TestReadNodeSize_IsTheNamedNodesSizeOrNone(t *testing.T) {
+	c := clusterOf(t, machine("small", "8", "32561Mi", "7", "30Gi"), node("unsized", "4", "16Gi"))
+
+	if size, ok, err := capacity.ReadNodeSize(context.Background(), c, "small"); err != nil || !ok || size != "8c-32Gi" {
+		t.Errorf("size of small = %q (%v, %v), want 8c-32Gi", size, ok, err)
+	}
+	for _, name := range []string{"unsized", "gone"} {
+		if size, ok, err := capacity.ReadNodeSize(context.Background(), c, name); err != nil || ok {
+			t.Errorf("size of %s = %q (%v, %v), want none and no error", name, size, ok, err)
+		}
+	}
+
+	failing := errors.New("cache not synced")
+	broken := fake.NewClientBuilder().WithInterceptorFuncs(interceptor.Funcs{
+		Get: func(context.Context, client.WithWatch, client.ObjectKey, client.Object, ...client.GetOption) error {
+			return failing
+		},
+	}).Build()
+	if size, ok, err := capacity.ReadNodeSize(context.Background(), broken, "small"); !errors.Is(err, failing) || ok {
+		t.Errorf("size through a failing reader = %q (%v, %v), want the read's error", size, ok, err)
+	}
+}
+
+// A Node kept only to be sized has the size of the whole Node, and nothing of
+// it but what identifies it and the two capacities the size is read from. The
+// Node it was made from is left as it was.
+func TestSizedOnly_KeepsTheSizeAndNothingElse(t *testing.T) {
+	whole := machine("small", "8", "32561Mi", "7", "30Gi")
+	whole.UID, whole.ResourceVersion = "small-uid", "42"
+	whole.Labels = map[string]string{"pool": "general"}
+	whole.Status.Capacity[corev1.ResourcePods] = resource.MustParse("110")
+	whole.Status.Images = []corev1.ContainerImage{{Names: []string{"registry.example/app:1"}, SizeBytes: 1 << 30}}
+	before := whole.DeepCopy()
+
+	got := capacity.SizedOnly(whole)
+
+	want, _ := capacity.NodeSize(whole)
+	if size, ok := capacity.NodeSize(got); !ok || size != want {
+		t.Errorf("size once reduced = %q (%v), want the whole node's %q", size, ok, want)
+	}
+	kept := &corev1.Node{
+		ObjectMeta: metav1.ObjectMeta{Name: "small", UID: "small-uid", ResourceVersion: "42"},
+		Status:     corev1.NodeStatus{Capacity: resources("8", "32561Mi")},
+	}
+	if !equality.Semantic.DeepEqual(got, kept) {
+		t.Errorf("reduced node = %+v, want only what identifies it and its CPU and memory capacity", got)
+	}
+	if !equality.Semantic.DeepEqual(whole, before) {
+		t.Errorf("the node it was made from changed: %+v", whole)
+	}
+
+	unsized := capacity.SizedOnly(node("unsized", "4", "16Gi"))
+	if _, ok := capacity.NodeSize(unsized); ok || unsized.Status.Capacity != nil {
+		t.Errorf("reduced node without a capacity = %+v, want it without a size", unsized)
 	}
 }

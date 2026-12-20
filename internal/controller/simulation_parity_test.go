@@ -1,6 +1,7 @@
 package controller_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"maps"
@@ -13,17 +14,20 @@ import (
 	"time"
 
 	"github.com/go-logr/logr"
+	admissionv1 "k8s.io/api/admission/v1"
 	appsv1 "k8s.io/api/apps/v1"
 	autoscalingv2 "k8s.io/api/autoscaling/v2"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	clocktesting "k8s.io/utils/clock/testing"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/metrics"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	sustainv1alpha1 "github.com/noony/k8s-sustain/api/v1alpha1"
@@ -36,6 +40,7 @@ import (
 	promclient "github.com/noony/k8s-sustain/internal/prometheus"
 	"github.com/noony/k8s-sustain/internal/recommender"
 	"github.com/noony/k8s-sustain/internal/recommender/recommendertest"
+	"github.com/noony/k8s-sustain/internal/webhook"
 )
 
 var (
@@ -382,5 +387,225 @@ func TestSimulationRecommendsWhatTheControllerStores(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// The node sizes of the cluster DaemonSet agent runs on.
+const (
+	smallNodes = "8c-32Gi"
+	largeNodes = "64c-256Gi"
+)
+
+var agentKey = promclient.WorkloadIdentity{Namespace: "default", OwnerKind: "DaemonSet", OwnerName: "agent"}
+
+func parityNode(name, cpu, memory string) corev1.Node {
+	rl := corev1.ResourceList{corev1.ResourceCPU: resource.MustParse(cpu), corev1.ResourceMemory: resource.MustParse(memory)}
+	return corev1.Node{
+		ObjectMeta: metav1.ObjectMeta{Name: name},
+		Status: corev1.NodeStatus{
+			Capacity: rl, Allocatable: rl,
+			Conditions: []corev1.NodeCondition{{Type: corev1.NodeReady, Status: corev1.ConditionTrue}},
+		},
+	}
+}
+
+// agentPod is a pod of DaemonSet agent as its controller creates it for node:
+// opting into p, not bound yet and pinned to node by its required affinity.
+func agentPod(node string) *corev1.Pod {
+	return &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Namespace: "default", Name: "agent-" + node, UID: types.UID("agent-" + node + "-uid"),
+			Labels:      map[string]string{"app": "agent"},
+			Annotations: map[string]string{sustainv1alpha1.PolicyAnnotation: "p"},
+			OwnerReferences: []metav1.OwnerReference{{
+				APIVersion: "apps/v1", Kind: "DaemonSet", Name: "agent", UID: "agent-uid", Controller: ptr.To(true),
+			}},
+		},
+		Spec: corev1.PodSpec{
+			Containers: []corev1.Container{{Name: "main"}},
+			Affinity: &corev1.Affinity{NodeAffinity: &corev1.NodeAffinity{
+				RequiredDuringSchedulingIgnoredDuringExecution: &corev1.NodeSelector{NodeSelectorTerms: []corev1.NodeSelectorTerm{{
+					MatchFields: []corev1.NodeSelectorRequirement{{Key: metav1.ObjectNameField, Operator: corev1.NodeSelectorOpIn, Values: []string{node}}},
+				}}},
+			}},
+		},
+	}
+}
+
+// admitted is the resources the webhook's admission of pod sets on its one
+// container.
+func admitted(t *testing.T, h *webhook.Handler, pod *corev1.Pod) corev1.ResourceRequirements {
+	t.Helper()
+	raw, err := json.Marshal(pod)
+	if err != nil {
+		t.Fatalf("marshal pod: %v", err)
+	}
+	body, err := json.Marshal(admissionv1.AdmissionReview{Request: &admissionv1.AdmissionRequest{
+		UID: "uid", Namespace: pod.Namespace, Name: pod.Name, Operation: admissionv1.Create,
+		Kind:   metav1.GroupVersionKind{Version: "v1", Kind: "Pod"},
+		Object: runtime.RawExtension{Raw: raw},
+	}})
+	if err != nil {
+		t.Fatalf("marshal review: %v", err)
+	}
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/mutate", bytes.NewReader(body)))
+	var review admissionv1.AdmissionReview
+	if err := json.NewDecoder(rec.Body).Decode(&review); err != nil || review.Response == nil || !review.Response.Allowed {
+		t.Fatalf("admission of %s = %d %+v (%v), want it allowed", pod.Name, rec.Code, review.Response, err)
+	}
+	var patches []struct {
+		Path  string                      `json:"path"`
+		Value corev1.ResourceRequirements `json:"value"`
+	}
+	if err := json.Unmarshal(review.Response.Patch, &patches); err != nil || len(patches) != 1 || patches[0].Path != "/spec/containers/0/resources" {
+		t.Fatalf("admission of %s patched %s (%v), want its one container's resources", pod.Name, review.Response.Patch, err)
+	}
+	return patches[0].Value
+}
+
+func identityGauge(t *testing.T, metric string, key promclient.WorkloadIdentity) float64 {
+	t.Helper()
+	families, err := metrics.Registry.Gather()
+	if err != nil {
+		t.Fatalf("gather: %v", err)
+	}
+	want := map[string]string{"namespace": key.Namespace, "owner_kind": key.OwnerKind, "owner_name": key.OwnerName}
+	for _, family := range families {
+		if family.GetName() != metric {
+			continue
+		}
+		for _, m := range family.Metric {
+			matched := 0
+			for _, l := range m.Label {
+				if want[l.GetName()] == l.GetValue() {
+					matched++
+				}
+			}
+			if matched == len(want) {
+				return m.GetGauge().GetValue()
+			}
+		}
+	}
+	t.Fatalf("no %s series for %v", metric, key)
+	return 0
+}
+
+// A DaemonSet on nodes of two sizes is served, by both paths, what the
+// controller's pass stored for each size: the webhook injects a pod pinned to
+// a node the variant of that node's size, and the controller's next pass
+// counts the pods so admitted as running their Recommendation, while a pod
+// still on the value over all nodes on a small node counts stale. The
+// dashboard's Simulation of the DaemonSet is the stored Recommendation over
+// all nodes, from a fetch that asks for the node sizes the controller's asks
+// for.
+//
+// The webhook reads the wall clock, so this runs at it rather than at the
+// parity instant.
+func TestADaemonSetOnTwoNodeSizesIsServedWhatTheControllerStores(t *testing.T) {
+	ctx := context.Background()
+	now := time.Now().Truncate(time.Second)
+
+	onCreate := sustainv1alpha1.UpdateModeOnCreate
+	policy := &sustainv1alpha1.Policy{ObjectMeta: metav1.ObjectMeta{Name: "p"}}
+	policy.Spec.RightSizing.Update.Types.DaemonSet = &onCreate
+	policy.Spec.RightSizing.ResourcesConfigs.Memory.Limits.EqualsToRequest = true
+	agent := &appsv1.DaemonSet{ObjectMeta: metav1.ObjectMeta{
+		Namespace: "default", Name: "agent", UID: "agent-uid", CreationTimestamp: metav1.NewTime(now.Add(-24 * time.Hour)),
+	}}
+	agent.Spec.Selector = &metav1.LabelSelector{MatchLabels: map[string]string{"app": "agent"}}
+	agent.Spec.Template.Labels = map[string]string{"app": "agent"}
+	agent.Spec.Template.Annotations = map[string]string{sustainv1alpha1.PolicyAnnotation: "p"}
+	agent.Spec.Template.Spec.Containers = []corev1.Container{{Name: "main"}}
+	nodeList := []corev1.Node{parityNode("small-a", "8", "32Gi"), parityNode("small-b", "8", "32561Mi"), parityNode("large", "64", "256Gi")}
+	c := fake.NewClientBuilder().
+		WithScheme(config.Scheme()).
+		WithStatusSubresource(&sustainv1alpha1.Policy{}, &sustainv1alpha1.WorkloadRecommendation{}).
+		WithObjects(policy, agent, &nodeList[0], &nodeList[1], &nodeList[2]).
+		Build()
+
+	usage := func(cores, bytes float64) []recommender.InputsOption {
+		return []recommender.InputsOption{
+			recommender.WithCPUUsage(promclient.ContainerValues{"main": cores}),
+			recommender.WithMemoryUsage(promclient.ContainerValues{"main": bytes}),
+		}
+	}
+	inputs := recommendertest.NewStaticInputs().
+		Set(agentKey, usage(2, 800<<20)...).
+		SetForSize(agentKey, smallNodes, usage(0.2, 100<<20)...).
+		SetForSize(agentKey, largeNodes, usage(2, 800<<20)...)
+	nodes := recommendertest.StaticCapacity{Nodes: nodeList}
+	clock := clocktesting.NewFakeClock(now.Add(-recommender.VariantTrustAge))
+
+	r := controller.ReconcilerForTest(c, inputs)
+	r.Clock, r.Capacity = clock, nodes
+	runPass := func() {
+		t.Helper()
+		if _, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: "p"}}); err != nil {
+			t.Fatalf("reconcile: %v", err)
+		}
+	}
+	runPass()
+	clock.SetTime(now)
+	runPass()
+
+	var wlr sustainv1alpha1.WorkloadRecommendation
+	if err := c.Get(ctx, types.NamespacedName{Namespace: "default", Name: "daemonset-agent"}, &wlr); err != nil {
+		t.Fatalf("get WorkloadRecommendation: %v", err)
+	}
+	stored := wlr.Status
+	all, small, large := renderStored(stored.Containers)["main"], renderStored(stored.Variants[smallNodes].Containers)["main"], renderStored(stored.Variants[largeNodes].Containers)["main"]
+	if all.CPURequest != "2" || small.CPURequest != "200m" || small.MemoryRequest != "100Mi" || large.CPURequest != "2" {
+		t.Fatalf("stored %+v over all nodes, %+v on small nodes, %+v on large ones; want 2 cores, 200m and 100Mi, 2 cores", all, small, large)
+	}
+
+	h := &webhook.Handler{Client: c, Policies: governance.NewPolicyLister(nil)}
+	rendered := func(res corev1.ResourceRequirements) recommended {
+		return recommended{
+			CPURequest: quantityString(res.Requests.Cpu()), MemoryRequest: quantityString(res.Requests.Memory()),
+			MemoryLimit: quantityString(res.Limits.Memory()),
+		}
+	}
+	for node, want := range map[string]recommended{"small-a": small, "small-b": small, "large": large} {
+		pod := agentPod(node)
+		res := admitted(t, h, pod)
+		if got := rendered(res); got != want {
+			t.Errorf("pod pinned to %s admitted with %+v, want its node size's stored %+v", node, got, want)
+		}
+		pod.Spec.NodeName = node
+		pod.Spec.Containers[0].Resources = res
+		if node == "small-b" {
+			// Admitted before its size was trusted.
+			pod.Spec.Containers[0].Resources.Requests = corev1.ResourceList{
+				corev1.ResourceCPU: *stored.Containers["main"].CPURequest, corev1.ResourceMemory: *stored.Containers["main"].MemoryRequest,
+			}
+			pod.Spec.Containers[0].Resources.Limits = corev1.ResourceList{corev1.ResourceMemory: *stored.Containers["main"].MemoryLimit}
+		}
+		pod.Status = corev1.PodStatus{Phase: corev1.PodRunning, Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}}
+		if err := c.Create(ctx, pod); err != nil {
+			t.Fatalf("create pod %s: %v", pod.Name, err)
+		}
+	}
+	if joining := rendered(admitted(t, h, agentPod("joining"))); joining != all {
+		t.Errorf("pod pinned to a node the webhook does not hold admitted with %+v, want the stored %+v over all nodes", joining, all)
+	}
+
+	runPass()
+	if pods, stale := identityGauge(t, "k8s_sustain_workload_pods", agentKey), identityGauge(t, "k8s_sustain_workload_stale_pods", agentKey); pods != 3 || stale != 1 {
+		t.Errorf("the controller counts %v stale pods of %v, want only the one of 3 still on the value over all nodes on a small node", stale, pods)
+	}
+
+	srv := &dashboard.Server{Policies: governance.NewPolicyLister(nil), K8sClient: c, PromClient: noRunning{}, Inputs: inputs, Capacity: nodes, Bounds: recommendertest.StaticBounds{}, Clock: clock, Logger: logr.Discard()}
+	var sim simulation
+	serve(t, srv, httptest.NewRequest(http.MethodPost, "/api/simulate",
+		strings.NewReader(`{"namespace":"default","ownerKind":"DaemonSet","ownerName":"agent"}`)), &sim)
+	if sim.Outcome != stored.Outcome || !maps.Equal(sim.Containers, renderStored(stored.Containers)) {
+		t.Errorf("simulation = %s %+v, want the stored %s %+v over all nodes", sim.Outcome, sim.Containers, stored.Outcome, renderStored(stored.Containers))
+	}
+	calls := inputs.Calls()
+	simulated, passed := calls[len(calls)-1], calls[len(calls)-2]
+	if len(passed.Requests) != 1 || passed.Requests[0].NodeSizes != 2 || !equality.Semantic.DeepEqual(simulated.Requests, passed.Requests) || !simulated.At.Equal(passed.At) {
+		t.Errorf("the Simulation fetched %+v as of %v, the controller %+v as of %v; want both the two node sizes' inputs at one instant",
+			simulated.Requests, simulated.At, passed.Requests, passed.At)
 	}
 }
