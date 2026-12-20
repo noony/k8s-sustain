@@ -166,7 +166,9 @@ controller:
   # next stale pod. Must cover the slowest realistic recovery — Karpenter /
   # cluster-autoscaler node provisioning regularly takes several minutes on a
   # cold start. Setting it too low produces false-positive aborts during
-  # normal scale-up.
+  # normal scale-up. It is also how long a pod already running the
+  # recommendation may stay unschedulable before the controller reports the
+  # workload Blocked instead of only holding its evictions back.
   recycleReplacementTimeout: 5m
   # How long a WorkloadRecommendation outlives a workload whose object has
   # disappeared (ephemeral bare pods, argocd-hook Jobs, TTL-deleted Jobs), and

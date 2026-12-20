@@ -263,6 +263,24 @@ func checkObjects(p places) []string {
 	return problems
 }
 
+// checkDesiredPods: after an eviction the controller waits for the pods the
+// member wants. A kind whose pods are evicted without a reader of that count
+// is refused at every apply, since nothing would tell a replacement that
+// never arrives from a member that scaled down.
+func checkDesiredPods(p places) []string {
+	var problems []string
+	for _, kind := range p.kinds {
+		if workload.InPlaceOnly(kind) {
+			continue
+		}
+		if _, err := workload.DesiredPods(kind, workload.ObjectForKind(kind)); err != nil {
+			problems = append(problems, fmt.Sprintf("the pods of a %s are evicted, but workload.DesiredPods cannot read how many it wants (%v): "+
+				"build its rule in applyRules in internal/workload/apply.go with evicting, or make the kind inPlaceOnly", kind, err))
+		}
+	}
+	return problems
+}
+
 // checkOwnerChainReads: the webhook reads an owner-chain kind at most once
 // per pod CREATE, so an informer over every object of the kind would cost
 // more than it saves, and its LIST, charged to the admission's governance
@@ -595,6 +613,7 @@ var checks = map[string]func(places) []string{
 	"update modes":      checkUpdateModes,
 	"objects":           checkObjects,
 	"membership":        checkMembership,
+	"desired pods":      checkDesiredPods,
 	"owner-chain reads": checkOwnerChainReads,
 	"scheme":            checkScheme,
 	"RBAC":              checkRBAC,
@@ -673,6 +692,10 @@ func TestChecksReportEachBreach(t *testing.T) {
 			},
 			[]string{"the inventory makes a Job owned by a CronJob a member, but workload.ResolveControllerOwner resolves its pods to the CronJob: " +
 				"skip it in the membership filter of addWorkloads in internal/inventory/inventory.go"},
+		},
+		{
+			"an evicting kind without a desired pod count", "desired pods", addKind("ReplicaSet"),
+			[]string{"the pods of a ReplicaSet are evicted, but workload.DesiredPods cannot read how many it wants"},
 		},
 		{
 			"an owner-chain kind read through an informer", "owner-chain reads",

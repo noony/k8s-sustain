@@ -1,0 +1,476 @@
+package workload
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"testing"
+	"time"
+
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/utils/ptr"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+)
+
+// wanting is m wanting n pods.
+func wanting(m Member, n int32) Member {
+	switch o := m.Object.(type) {
+	case *appsv1.DaemonSet:
+		o.Status.DesiredNumberScheduled = n
+	case *appsv1.Deployment:
+		o.Spec.Replicas = &n
+	case *appsv1.StatefulSet:
+		o.Spec.Replicas = &n
+	}
+	return m
+}
+
+// webDeployment is a Deployment wanting replicas pods, the ReplicaSet its
+// pods belong to, and a builder of those pods.
+func webDeployment(replicas int32) (Member, *appsv1.ReplicaSet, func(name, cpu string) *corev1.Pod) {
+	m := wanting(deploymentMember("web", "dep-uid"), replicas)
+	rs := replicaSetOwnedBy("web-abc", "web", "dep-uid")
+	return m, rs, func(name, cpu string) *corev1.Pod {
+		return replicaSetOwnedPod(name, "web-abc", corev1.ResourceList{corev1.ResourceCPU: resource.MustParse(cpu)})
+	}
+}
+
+func crashLooping(pod *corev1.Pod) *corev1.Pod {
+	pod.Status.ContainerStatuses = []corev1.ContainerStatus{{
+		Name:  "app",
+		State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "CrashLoopBackOff"}},
+	}}
+	return pod
+}
+
+// unschedulable is pod Pending, the scheduler having found it no node for d.
+func unschedulable(pod *corev1.Pod, d time.Duration) *corev1.Pod {
+	pod.Status.Phase = corev1.PodPending
+	pod.Status.Conditions = []corev1.PodCondition{{
+		Type: corev1.PodScheduled, Status: corev1.ConditionFalse, Reason: corev1.PodReasonUnschedulable,
+		LastTransitionTime: metav1.NewTime(time.Now().Add(-d)),
+	}}
+	return pod
+}
+
+// hourOpts lets a replacement an hour to arrive, for passes that wait for
+// none: what they measure against it is how long a pod has been unschedulable.
+func hourOpts() []Option {
+	return []Option{WithReadyPollInterval(5 * time.Millisecond), WithReadyTimeout(time.Hour)}
+}
+
+func shortWaitOpts() []Option {
+	return []Option{WithReadyPollInterval(5 * time.Millisecond), WithReadyTimeout(50 * time.Millisecond)}
+}
+
+// The defect this pins: the apiserver rejects every replacement the webhook
+// gave the recommendation (a quota, a LimitRange, an admission policy), so the
+// evicted pod is gone and no pod is pending. Taking that for quiescence, one
+// pass evicted every pod of the workload. The member still wants three pods:
+// the pass stops at the first, and the next ones evict nothing while it is
+// short.
+func TestApply_ReplacementNeverCreatedCostsOnePod(t *testing.T) {
+	m, rs, pod := webDeployment(3)
+	var evicted []string
+	c := clusterOf(t, m).
+		WithObjects(rs, pod("a", "50m"), pod("b", "50m"), pod("c", "50m")).
+		WithInterceptorFuncs(evictionInterceptor(&evicted)).
+		Build()
+	p := New(c, false, shortWaitOpts()...)
+
+	out := p.Apply(context.Background(), m, applyRecs, ApplySettings{})
+	if out.Kind != ResultFailed || out.Step != StepPatch || !errors.Is(out.Err, errReplacementNotCreated) {
+		t.Fatalf("pass 1 = kind %v step %q err %v, want failed at %q on a replacement not created", out.Kind, out.Step, out.Err, StepPatch)
+	}
+	if want := []string{"a"}; !slices.Equal(evicted, want) || !slices.Equal(out.Evicted, want) {
+		t.Fatalf("pass 1 evicted %v (result %v), want exactly %v", evicted, out.Evicted, want)
+	}
+
+	out = p.Apply(context.Background(), m, applyRecs, ApplySettings{})
+	if out.Kind != ResultFailed || out.Step != StepPatch || !errors.Is(out.Err, errShortOfPods) {
+		t.Fatalf("pass 2 = kind %v step %q err %v, want failed at %q on a member short of pods", out.Kind, out.Step, out.Err, StepPatch)
+	}
+	if want := []string{"a"}; !slices.Equal(evicted, want) || out.Changed() != 0 {
+		t.Errorf("pass 2 evicted %v (changed %d), want nothing more than %v", evicted, out.Changed(), want)
+	}
+}
+
+// Each kind that evicts reads what its member wants from its own field, a
+// DaemonSet from status.desiredNumberScheduled: a kind read as wanting
+// nothing would take a replacement that never comes for a scale-down.
+func TestApply_EveryEvictingKindWaitsForItsReplacement(t *testing.T) {
+	for _, kind := range SupportedKinds {
+		if InPlaceOnly(kind) {
+			continue
+		}
+		t.Run(kind, func(t *testing.T) {
+			fx := kindFixtures()[kind]
+			var evicted []string
+			c := fake.NewClientBuilder().WithScheme(testScheme(t)).WithObjects(fx.objs...).
+				WithInterceptorFuncs(evictionInterceptor(&evicted)).Build()
+
+			out := New(c, false, shortWaitOpts()...).Apply(context.Background(), fx.member, applyRecs, ApplySettings{})
+			if out.Kind != ResultFailed || out.Step != StepPatch || !errors.Is(out.Err, errReplacementNotCreated) {
+				t.Fatalf("result = kind %v step %q err %v, want failed at %q on a replacement not created", out.Kind, out.Step, out.Err, StepPatch)
+			}
+			if want := []string{"owned"}; !slices.Equal(evicted, want) {
+				t.Errorf("evicted %v, want %v", evicted, want)
+			}
+		})
+	}
+}
+
+func TestApply_DaemonSetWantsItsDesiredNumberScheduled(t *testing.T) {
+	m := wanting(testMember(), 3)
+	var evicted []string
+	c := clusterOf(t, m).
+		WithObjects(cpuPod("a", "50m"), cpuPod("b", "50m"), cpuPod("c", "50m")).
+		WithInterceptorFuncs(evictionInterceptor(&evicted)).
+		Build()
+
+	out := New(c, false, shortWaitOpts()...).Apply(context.Background(), m, applyRecs, ApplySettings{})
+	if !errors.Is(out.Err, errReplacementNotCreated) {
+		t.Fatalf("err = %v, want a replacement not created", out.Err)
+	}
+	if want := []string{"a"}; !slices.Equal(evicted, want) {
+		t.Errorf("evicted %v, want %v", evicted, want)
+	}
+}
+
+// An autoscaler that scales the member down while a replacement is awaited
+// lowers what the member wants: the wait must not stall on a pod nothing will
+// create.
+func TestApply_ScaleDownDuringTheWaitDoesNotStallTheLoop(t *testing.T) {
+	m, rs, pod := webDeployment(2)
+	var evicted []string
+	replacing := replacingEvictions(&evicted, applyRecs)
+	c := clusterOf(t, m).
+		WithObjects(rs, pod("a", "50m"), pod("b", "50m")).
+		WithInterceptorFuncs(interceptor.Funcs{
+			SubResourceCreate: func(ctx context.Context, inner client.Client, sub string, obj, subObj client.Object, opts ...client.SubResourceCreateOption) error {
+				if sub != "eviction" || obj.GetName() != "a" {
+					return replacing.SubResourceCreate(ctx, inner, sub, obj, subObj, opts...)
+				}
+				evicted = append(evicted, obj.GetName())
+				var deploy appsv1.Deployment
+				if err := inner.Get(ctx, client.ObjectKeyFromObject(m.Object), &deploy); err != nil {
+					return err
+				}
+				wanting(Member{Object: &deploy}, 1)
+				if err := inner.Update(ctx, &deploy); err != nil {
+					return err
+				}
+				return inner.Delete(ctx, obj)
+			},
+		}).
+		Build()
+
+	out := New(c, false, testEvictionOpts()...).Apply(context.Background(), m, applyRecs, ApplySettings{})
+	if out.Kind != ResultDone {
+		t.Fatalf("result = kind %v err %v, want done", out.Kind, out.Err)
+	}
+	if want := []string{"a", "b"}; !slices.Equal(evicted, want) {
+		t.Errorf("evicted %v, want %v: the scale-down stalled the loop", evicted, want)
+	}
+}
+
+// A replacement that is created but never turns Ready halts the pass too, and
+// the error tells it from one that was never created.
+func TestApply_ReplacementNotReadyHaltsTheLoop(t *testing.T) {
+	m := wanting(testMember(), 2)
+	var evicted []string
+	c := clusterOf(t, m).
+		WithObjects(cpuPod("a", "50m"), cpuPod("b", "50m")).
+		WithInterceptorFuncs(interceptor.Funcs{
+			SubResourceCreate: func(ctx context.Context, inner client.Client, sub string, obj client.Object, _ client.Object, _ ...client.SubResourceCreateOption) error {
+				if sub != "eviction" {
+					return nil
+				}
+				evicted = append(evicted, obj.GetName())
+				if err := inner.Delete(ctx, obj); err != nil {
+					return err
+				}
+				replacement := cpuPod(obj.GetName()+"-new", "200m")
+				replacement.Status = corev1.PodStatus{Phase: corev1.PodPending}
+				return inner.Create(ctx, replacement)
+			},
+		}).
+		Build()
+
+	out := New(c, false, shortWaitOpts()...).Apply(context.Background(), m, applyRecs, ApplySettings{})
+	if out.Kind != ResultFailed || out.Step != StepPatch || !errors.Is(out.Err, errReplacementNotReady) {
+		t.Fatalf("result = kind %v step %q err %v, want failed at %q on a replacement not Ready", out.Kind, out.Step, out.Err, StepPatch)
+	}
+	if want := []string{"a"}; !slices.Equal(evicted, want) {
+		t.Errorf("evicted %v, want %v", evicted, want)
+	}
+}
+
+// An eviction the apiserver accepts while the pod stays (a finalizer, a
+// kubelet that does not drain) halts the pass as well.
+func TestApply_EvictedPodThatRemainsHaltsTheLoop(t *testing.T) {
+	m := wanting(testMember(), 2)
+	var evicted []string
+	c := clusterOf(t, m).
+		WithObjects(cpuPod("a", "50m"), cpuPod("b", "50m")).
+		WithInterceptorFuncs(interceptor.Funcs{
+			SubResourceCreate: func(_ context.Context, _ client.Client, sub string, obj client.Object, _ client.Object, _ ...client.SubResourceCreateOption) error {
+				if sub == "eviction" {
+					evicted = append(evicted, obj.GetName())
+				}
+				return nil
+			},
+		}).
+		Build()
+
+	out := New(c, false, shortWaitOpts()...).Apply(context.Background(), m, applyRecs, ApplySettings{})
+	if !errors.Is(out.Err, errEvictedPodRemains) {
+		t.Fatalf("err = %v, want an evicted pod that remains", out.Err)
+	}
+	if want := []string{"a"}; !slices.Equal(evicted, want) {
+		t.Errorf("evicted %v, want %v", evicted, want)
+	}
+}
+
+// A pod that enters CrashLoopBackOff while a replacement is awaited halts the
+// loop: otherwise a bad recommendation cascades through every pod of the
+// workload before the next reconcile can revise it.
+func TestApply_CrashLoopDuringTheWaitHaltsTheLoop(t *testing.T) {
+	m := wanting(testMember(), 2)
+	var evicted []string
+	c := clusterOf(t, m).
+		WithObjects(cpuPod("a", "50m"), cpuPod("b", "50m")).
+		WithInterceptorFuncs(interceptor.Funcs{
+			SubResourceCreate: func(ctx context.Context, inner client.Client, sub string, obj client.Object, _ client.Object, _ ...client.SubResourceCreateOption) error {
+				if sub != "eviction" {
+					return nil
+				}
+				evicted = append(evicted, obj.GetName())
+				if err := inner.Delete(ctx, obj); err != nil {
+					return err
+				}
+				return inner.Create(ctx, crashLooping(cpuPod(obj.GetName()+"-new", "200m")))
+			},
+		}).
+		Build()
+	p := New(c, false, testEvictionOpts()...)
+
+	out := p.Apply(context.Background(), m, applyRecs, ApplySettings{})
+	if out.Kind != ResultFailed || !errors.Is(out.Err, errCrashLoopBackOff) {
+		t.Fatalf("pass 1 = kind %v err %v, want the crash-loop halt", out.Kind, out.Err)
+	}
+	if want := []string{"a"}; !slices.Equal(evicted, want) {
+		t.Fatalf("pass 1 evicted %v, want %v", evicted, want)
+	}
+
+	// The wait only sees a crash loop that starts during the pass that
+	// evicted: without the gate, pass 2 would evict "b" before noticing the
+	// same replacement.
+	out = p.Apply(context.Background(), m, applyRecs, ApplySettings{})
+	if out.Kind != ResultFailed || !errors.Is(out.Err, errCrashLoopBackOff) {
+		t.Fatalf("pass 2 = kind %v err %v, want the crash-loop halt reported again", out.Kind, out.Err)
+	}
+	if want := []string{"a"}; !slices.Equal(evicted, want) || out.Changed() != 0 {
+		t.Errorf("pass 2 evicted %v (changed %d) while a-new crash-loops on the recommendation", evicted, out.Changed())
+	}
+}
+
+// What the gate judges before a pass's loop, on a member wanting two pods
+// with one stale pod, "a", left to evict.
+func TestApply_EvictsNothingWhileReplacementsAreUnhealthy(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		// peer is the member's other pod, or nil for a member short of one.
+		peer        *corev1.Pod
+		wantErr     error
+		wantEvicted []string
+		wantPods    PodCounts
+	}{
+		{
+			name: "a healthy pod on the recommendation", peer: cpuPod("b", "200m"),
+			wantEvicted: []string{"a"}, wantPods: PodCounts{Total: 2},
+		},
+		{
+			name: "a crash-looping pod on the recommendation", peer: crashLooping(cpuPod("b", "200m")),
+			wantErr: errCrashLoopBackOff,
+		},
+		{
+			// A node autoscaler may still be provisioning for it.
+			name: "a pod on the recommendation unschedulable for less than the timeout", peer: unschedulable(cpuPod("b", "200m"), time.Minute),
+			wantPods: PodCounts{Total: 2, Stale: 1},
+		},
+		{
+			name: "a pod on the recommendation unschedulable for longer than the timeout", peer: unschedulable(cpuPod("b", "200m"), 2*time.Hour),
+			wantErr: errUnschedulable,
+		},
+		{
+			name:    "a member short of a pod, none terminating",
+			wantErr: errShortOfPods,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := wanting(testMember(), 2)
+			var evicted []string
+			b := clusterOf(t, m).WithObjects(cpuPod("a", "50m")).WithInterceptorFuncs(replacingEvictions(&evicted, applyRecs))
+			if tc.peer != nil {
+				b = b.WithObjects(tc.peer)
+			}
+
+			out := New(b.Build(), false, hourOpts()...).Apply(context.Background(), m, applyRecs, ApplySettings{})
+
+			if !slices.Equal(evicted, tc.wantEvicted) {
+				t.Errorf("evicted %v, want %v", evicted, tc.wantEvicted)
+			}
+			if tc.wantErr != nil {
+				if out.Kind != ResultFailed || out.Step != StepPatch || !errors.Is(out.Err, tc.wantErr) {
+					t.Errorf("result = kind %v step %q err %v, want failed at %q on %q", out.Kind, out.Step, out.Err, StepPatch, tc.wantErr)
+				}
+				return
+			}
+			if out.Kind != ResultDone || !out.Counted || out.Pods != tc.wantPods {
+				t.Errorf("result = kind %v err %v pods %+v, want done with %+v", out.Kind, out.Err, out.Pods, tc.wantPods)
+			}
+		})
+	}
+}
+
+// terminating is pod on its way out: deleted, not yet gone.
+func terminating(pod *corev1.Pod) *corev1.Pod {
+	pod.DeletionTimestamp = ptr.To(metav1.Now())
+	pod.Finalizers = []string{"k8s-sustain.io/test"}
+	return pod
+}
+
+// A member short of a pod while one of its own is terminating is being
+// rolled, restarted or drained: its controller replaces that pod, so the pass
+// holds its evictions without failing. A terminating pod that merely shares
+// the member's labels says nothing about the member.
+func TestApply_ShortMemberWithATerminatingPod(t *testing.T) {
+	bystander := terminating(cpuPod("c", "50m"))
+	bystander.OwnerReferences = nil
+	for _, tc := range []struct {
+		name    string
+		leaving *corev1.Pod
+		wantErr error
+	}{
+		{name: "one of its own pods terminating", leaving: terminating(cpuPod("c", "50m"))},
+		{name: "a bystander terminating", leaving: bystander, wantErr: errShortOfPods},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := wanting(testMember(), 3)
+			var evicted []string
+			c := clusterOf(t, m).
+				WithObjects(cpuPod("a", "50m"), cpuPod("b", "50m"), tc.leaving).
+				WithInterceptorFuncs(replacingEvictions(&evicted, applyRecs)).
+				Build()
+
+			out := New(c, false, hourOpts()...).Apply(context.Background(), m, applyRecs, ApplySettings{})
+
+			if len(evicted) != 0 {
+				t.Errorf("evicted %v from a member short of a pod", evicted)
+			}
+			if tc.wantErr != nil {
+				if out.Kind != ResultFailed || out.Step != StepPatch || !errors.Is(out.Err, tc.wantErr) {
+					t.Errorf("result = kind %v step %q err %v, want failed at %q on %q", out.Kind, out.Step, out.Err, StepPatch, tc.wantErr)
+				}
+				return
+			}
+			if want := (PodCounts{Total: 2, Stale: 2}); out.Kind != ResultDone || !out.Counted || out.Pods != want {
+				t.Errorf("result = kind %v err %v pods %+v, want done with %+v", out.Kind, out.Err, out.Pods, want)
+			}
+		})
+	}
+}
+
+// Only a pod already carrying the recommendation is evidence against it. A
+// stale pod that crash-loops or cannot be scheduled is evicted like any
+// other: the new numbers may be its fix.
+func TestApply_StaleUnhealthyPodIsStillEvicted(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		pod  *corev1.Pod
+	}{
+		{"crash-looping", crashLooping(cpuPod("a", "50m"))},
+		{"unschedulable for longer than the timeout", unschedulable(cpuPod("a", "50m"), 2*time.Hour)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := wanting(testMember(), 2)
+			var evicted []string
+			c := clusterOf(t, m).
+				WithObjects(tc.pod, cpuPod("b", "50m")).
+				WithInterceptorFuncs(replacingEvictions(&evicted, applyRecs)).
+				Build()
+
+			out := New(c, false, hourOpts()...).Apply(context.Background(), m, applyRecs, ApplySettings{})
+			if out.Kind != ResultDone {
+				t.Fatalf("result = kind %v err %v, want done", out.Kind, out.Err)
+			}
+			if want := []string{"a", "b"}; !slices.Equal(evicted, want) {
+				t.Errorf("evicted %v, want %v", evicted, want)
+			}
+		})
+	}
+}
+
+// The gate holds back evictions and nothing else: a pass with no pod left to
+// evict is not failed for what it cannot make worse.
+func TestApply_UnhealthyReplacementsWithNothingToEvict(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		pods []*corev1.Pod
+	}{
+		{"a crash-looping pod on the recommendation", []*corev1.Pod{crashLooping(cpuPod("a", "200m")), cpuPod("b", "200m")}},
+		{"a pod on the recommendation long unschedulable", []*corev1.Pod{unschedulable(cpuPod("a", "200m"), 2*time.Hour), cpuPod("b", "200m")}},
+		{"a member short of a pod", []*corev1.Pod{cpuPod("a", "200m")}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := wanting(testMember(), 2)
+			var evicted []string
+			b := clusterOf(t, m).WithInterceptorFuncs(evictionInterceptor(&evicted))
+			for _, pod := range tc.pods {
+				b = b.WithObjects(pod)
+			}
+
+			out := New(b.Build(), false, hourOpts()...).Apply(context.Background(), m, applyRecs, ApplySettings{})
+			if out.Kind != ResultDone || len(evicted) != 0 || out.Pods != (PodCounts{Total: len(tc.pods)}) {
+				t.Errorf("result = kind %v err %v pods %+v, evicted %v; want done, nothing evicted, every pod counted fresh",
+					out.Kind, out.Err, out.Pods, evicted)
+			}
+		})
+	}
+}
+
+// In place, the gate holds back the eviction a rejected resize falls back to,
+// and only that: a resize creates no replacement, so the pods after the
+// refused eviction are still resized.
+func TestApply_InPlace_GateHoldsBackFallbackEvictionsNotResizes(t *testing.T) {
+	m := wanting(testMember(), 3)
+	var acts podActions
+	c := interceptor.NewClient(acts.client(t, m.Object,
+		crashLooping(cpuPod("a", "200m")), cpuPod("b", "50m"), cpuPod("c", "50m"),
+	).(client.WithWatch), interceptor.Funcs{
+		SubResourcePatch: func(ctx context.Context, inner client.Client, sub string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
+			if sub == "resize" && obj.GetName() == "b" {
+				return apierrors.NewInvalid(corev1.SchemeGroupVersion.WithKind("Pod").GroupKind(), obj.GetName(), nil)
+			}
+			return inner.SubResource(sub).Patch(ctx, obj, patch, opts...)
+		},
+	})
+
+	out := New(c, true, testEvictionOpts()...).Apply(context.Background(), m, applyRecs, ApplySettings{})
+	if out.Kind != ResultFailed || !errors.Is(out.Err, errCrashLoopBackOff) {
+		t.Fatalf("result = kind %v err %v, want the crash-loop halt", out.Kind, out.Err)
+	}
+	if len(acts.evicted) != 0 {
+		t.Errorf("evicted %v while a pod on the recommendation crash-loops", acts.evicted)
+	}
+	if want := []string{"c"}; !slices.Equal(acts.resized, want) || !slices.Equal(out.Resized, want) {
+		t.Errorf("resized %v (result %v), want %v", acts.resized, out.Resized, want)
+	}
+}
