@@ -2186,6 +2186,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#node-capacity" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Node capacity
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#the-policy-pass" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2957,6 +2968,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#node-capacity" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Node capacity
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#the-policy-pass" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -3339,7 +3361,11 @@ under, as Prometheus answers for one with no samples. <code>Calls()</code> repor
 fetch, the instant it was evaluated as of, the settings it ran under and its
 requests, <code>HistoryCalls()</code> every history fetch and its span, and
 <code>Requested(id)</code> whether an identity was part of any fetch, so a test can
-assert what was fetched and how. Prefer driving
+assert what was fetched and how. The assembly's capacity port has its fake
+there too: <code>recommendertest.StaticCapacity{Capacity: capacity.Largest{…}}</code>
+serves one capacity to every read, <code>StaticCapacity{Err: …}</code> fails every read,
+and the zero value knows no capacity, so nothing is fitted to a node. Prefer
+driving
 <code>PolicyReconciler.Reconcile</code> end to end with the fake client and
 <code>StaticInputs</code>. The Prometheus adapter, <code>recommender.PromInputs</code>, is the only
 code tested against a fake PromQL server: sharding, retry, the one-identity
@@ -3385,36 +3411,37 @@ runs. The full posture and the verification commands are documented in
 <a id="__codelineno-5-7" name="__codelineno-5-7" href="#__codelineno-5-7"></a>├── internal/
 <a id="__codelineno-5-8" name="__codelineno-5-8" href="#__codelineno-5-8"></a>│   ├── autoscaler/        # HPA / KEDA lookup of the members of an identity
 <a id="__codelineno-5-9" name="__codelineno-5-9" href="#__codelineno-5-9"></a>│   ├── cache/             # Shared in-process caches: a TTL LRU, and a read-through over it (one fetch per key, detached fetch deadline, panic → error)
-<a id="__codelineno-5-10" name="__codelineno-5-10" href="#__codelineno-5-10"></a>│   ├── config/            # Centralized Viper config (flags, env, file)
-<a id="__codelineno-5-11" name="__codelineno-5-11" href="#__codelineno-5-11"></a>│   ├── controller/        # Policy reconciler: the pass and the publisher of its metric series
-<a id="__codelineno-5-12" name="__codelineno-5-12" href="#__codelineno-5-12"></a>│   ├── dashboard/         # Dashboard HTTP server + embedded Vue SPA (ui/)
-<a id="__codelineno-5-13" name="__codelineno-5-13" href="#__codelineno-5-13"></a>│   ├── governance/        # One decision per pod or pod template: identity, opt-in, governing Policy or refusal
-<a id="__codelineno-5-14" name="__codelineno-5-14" href="#__codelineno-5-14"></a>│   ├── httpx/             # Shared HTTP stack: envelope, middleware, hardened NewServer, shutdown
-<a id="__codelineno-5-15" name="__codelineno-5-15" href="#__codelineno-5-15"></a>│   ├── inventory/         # Workload objects → identities (members, containers, age, Departed, governing Policy or Conflicted)
-<a id="__codelineno-5-16" name="__codelineno-5-16" href="#__codelineno-5-16"></a>│   ├── k8s/               # client.New helper used by webhook + dashboard
-<a id="__codelineno-5-17" name="__codelineno-5-17" href="#__codelineno-5-17"></a>│   ├── ledger/            # Member health: retry backoff, Blocked, Warnings, identity health over its members, the requeue
-<a id="__codelineno-5-18" name="__codelineno-5-18" href="#__codelineno-5-18"></a>│   ├── logging/           # Shared zap logger setup
-<a id="__codelineno-5-19" name="__codelineno-5-19" href="#__codelineno-5-19"></a>│   ├── oomwatch/          # Live OOMKilled detection, re-triggers reconciles
-<a id="__codelineno-5-20" name="__codelineno-5-20" href="#__codelineno-5-20"></a>│   ├── prometheus/        # Prometheus HTTP API client + metric name constants
-<a id="__codelineno-5-21" name="__codelineno-5-21" href="#__codelineno-5-21"></a>│   ├── recommender/       # The one Request assembly per identity, recommendation signals (one module each), Compute composing their stages, and the batch-inputs port with its Prometheus adapter
-<a id="__codelineno-5-22" name="__codelineno-5-22" href="#__codelineno-5-22"></a>│   │   └── recommendertest/  # In-memory inputs adapter for tests
-<a id="__codelineno-5-23" name="__codelineno-5-23" href="#__codelineno-5-23"></a>│   ├── version/           # Build version
-<a id="__codelineno-5-24" name="__codelineno-5-24" href="#__codelineno-5-24"></a>│   ├── webhook/           # Admission webhook HTTP handler
-<a id="__codelineno-5-25" name="__codelineno-5-25" href="#__codelineno-5-25"></a>│   ├── wlrcache/          # WorkloadRecommendation lifecycle: every write (Request, Ensure, Record), verdict (Read, Held, Expired) and delete (Sweep, Release, Reap)
-<a id="__codelineno-5-26" name="__codelineno-5-26" href="#__codelineno-5-26"></a>│   └── workload/          # Applying a Recommendation: the Policy's apply choices, the classified apply result, container injection (requests never above limits), the patcher (one rule per kind), template/owner-ref helpers
-<a id="__codelineno-5-27" name="__codelineno-5-27" href="#__codelineno-5-27"></a>├── charts/
-<a id="__codelineno-5-28" name="__codelineno-5-28" href="#__codelineno-5-28"></a>│   ├── k8s-sustain/          # Operator chart
-<a id="__codelineno-5-29" name="__codelineno-5-29" href="#__codelineno-5-29"></a>│   └── k8s-sustain-policies/ # Policy objects chart
-<a id="__codelineno-5-30" name="__codelineno-5-30" href="#__codelineno-5-30"></a>├── hack/
-<a id="__codelineno-5-31" name="__codelineno-5-31" href="#__codelineno-5-31"></a>│   ├── docscheck/         # Docs drift guards (run by go test)
-<a id="__codelineno-5-32" name="__codelineno-5-32" href="#__codelineno-5-32"></a>│   ├── kindcontract/      # Every place a workload kind is registered in, checked against workload.SupportedKinds (run by go test)
-<a id="__codelineno-5-33" name="__codelineno-5-33" href="#__codelineno-5-33"></a>│   ├── signalcontract/    # The chart checked against every recommendation signal's Prometheus contract (run by go test)
-<a id="__codelineno-5-34" name="__codelineno-5-34" href="#__codelineno-5-34"></a>│   └── scenarios/         # kind end-to-end scenarios
-<a id="__codelineno-5-35" name="__codelineno-5-35" href="#__codelineno-5-35"></a>├── docs/                  # This documentation
-<a id="__codelineno-5-36" name="__codelineno-5-36" href="#__codelineno-5-36"></a>├── Dockerfile
-<a id="__codelineno-5-37" name="__codelineno-5-37" href="#__codelineno-5-37"></a>├── Makefile
-<a id="__codelineno-5-38" name="__codelineno-5-38" href="#__codelineno-5-38"></a>├── Makefile.scenarios     # kind end-to-end harness
-<a id="__codelineno-5-39" name="__codelineno-5-39" href="#__codelineno-5-39"></a>└── main.go
+<a id="__codelineno-5-10" name="__codelineno-5-10" href="#__codelineno-5-10"></a>│   ├── capacity/          # What the largest node can hold, read from Nodes and DaemonSet pods once a minute
+<a id="__codelineno-5-11" name="__codelineno-5-11" href="#__codelineno-5-11"></a>│   ├── config/            # Centralized Viper config (flags, env, file)
+<a id="__codelineno-5-12" name="__codelineno-5-12" href="#__codelineno-5-12"></a>│   ├── controller/        # Policy reconciler: the pass and the publisher of its metric series
+<a id="__codelineno-5-13" name="__codelineno-5-13" href="#__codelineno-5-13"></a>│   ├── dashboard/         # Dashboard HTTP server + embedded Vue SPA (ui/)
+<a id="__codelineno-5-14" name="__codelineno-5-14" href="#__codelineno-5-14"></a>│   ├── governance/        # One decision per pod or pod template: identity, opt-in, governing Policy or refusal
+<a id="__codelineno-5-15" name="__codelineno-5-15" href="#__codelineno-5-15"></a>│   ├── httpx/             # Shared HTTP stack: envelope, middleware, hardened NewServer, shutdown
+<a id="__codelineno-5-16" name="__codelineno-5-16" href="#__codelineno-5-16"></a>│   ├── inventory/         # Workload objects → identities (members, containers, age, Departed, governing Policy or Conflicted)
+<a id="__codelineno-5-17" name="__codelineno-5-17" href="#__codelineno-5-17"></a>│   ├── k8s/               # client.New helper used by webhook + dashboard, and the cache options of the controller's manager
+<a id="__codelineno-5-18" name="__codelineno-5-18" href="#__codelineno-5-18"></a>│   ├── ledger/            # Member health: retry backoff, Blocked, Warnings, identity health over its members, the requeue
+<a id="__codelineno-5-19" name="__codelineno-5-19" href="#__codelineno-5-19"></a>│   ├── logging/           # Shared zap logger setup
+<a id="__codelineno-5-20" name="__codelineno-5-20" href="#__codelineno-5-20"></a>│   ├── oomwatch/          # Live OOMKilled detection, re-triggers reconciles
+<a id="__codelineno-5-21" name="__codelineno-5-21" href="#__codelineno-5-21"></a>│   ├── prometheus/        # Prometheus HTTP API client + metric name constants
+<a id="__codelineno-5-22" name="__codelineno-5-22" href="#__codelineno-5-22"></a>│   ├── recommender/       # The one Request assembly per identity, recommendation signals (one module each), Compute composing their stages, and the batch-inputs port with its Prometheus adapter
+<a id="__codelineno-5-23" name="__codelineno-5-23" href="#__codelineno-5-23"></a>│   │   └── recommendertest/  # In-memory inputs and capacity adapters for tests
+<a id="__codelineno-5-24" name="__codelineno-5-24" href="#__codelineno-5-24"></a>│   ├── version/           # Build version
+<a id="__codelineno-5-25" name="__codelineno-5-25" href="#__codelineno-5-25"></a>│   ├── webhook/           # Admission webhook HTTP handler
+<a id="__codelineno-5-26" name="__codelineno-5-26" href="#__codelineno-5-26"></a>│   ├── wlrcache/          # WorkloadRecommendation lifecycle: every write (Request, Ensure, Record), verdict (Read, Held, Expired) and delete (Sweep, Release, Reap)
+<a id="__codelineno-5-27" name="__codelineno-5-27" href="#__codelineno-5-27"></a>│   └── workload/          # Applying a Recommendation: the Policy's apply choices, the classified apply result, container injection (requests never above limits), the patcher (one rule per kind), template/owner-ref helpers
+<a id="__codelineno-5-28" name="__codelineno-5-28" href="#__codelineno-5-28"></a>├── charts/
+<a id="__codelineno-5-29" name="__codelineno-5-29" href="#__codelineno-5-29"></a>│   ├── k8s-sustain/          # Operator chart
+<a id="__codelineno-5-30" name="__codelineno-5-30" href="#__codelineno-5-30"></a>│   └── k8s-sustain-policies/ # Policy objects chart
+<a id="__codelineno-5-31" name="__codelineno-5-31" href="#__codelineno-5-31"></a>├── hack/
+<a id="__codelineno-5-32" name="__codelineno-5-32" href="#__codelineno-5-32"></a>│   ├── docscheck/         # Docs drift guards (run by go test)
+<a id="__codelineno-5-33" name="__codelineno-5-33" href="#__codelineno-5-33"></a>│   ├── kindcontract/      # Every place a workload kind is registered in, checked against workload.SupportedKinds (run by go test)
+<a id="__codelineno-5-34" name="__codelineno-5-34" href="#__codelineno-5-34"></a>│   ├── signalcontract/    # The chart checked against every recommendation signal's Prometheus contract (run by go test)
+<a id="__codelineno-5-35" name="__codelineno-5-35" href="#__codelineno-5-35"></a>│   └── scenarios/         # kind end-to-end scenarios
+<a id="__codelineno-5-36" name="__codelineno-5-36" href="#__codelineno-5-36"></a>├── docs/                  # This documentation
+<a id="__codelineno-5-37" name="__codelineno-5-37" href="#__codelineno-5-37"></a>├── Dockerfile
+<a id="__codelineno-5-38" name="__codelineno-5-38" href="#__codelineno-5-38"></a>├── Makefile
+<a id="__codelineno-5-39" name="__codelineno-5-39" href="#__codelineno-5-39"></a>├── Makefile.scenarios     # kind end-to-end harness
+<a id="__codelineno-5-40" name="__codelineno-5-40" href="#__codelineno-5-40"></a>└── main.go
 </code></pre></div>
 <h2 id="running-locally-against-a-cluster">Running locally against a cluster<a class="headerlink" href="#running-locally-against-a-cluster" title="Permanent link">&para;</a></h2>
 <h3 id="start-the-controller">Start the controller<a class="headerlink" href="#start-the-controller" title="Permanent link">&para;</a></h3>
@@ -3618,8 +3645,8 @@ no field to any shared type.</p>
 the caller gives (<code>FetchInputs</code>) or at every instant of a span
 (<code>FetchHistory</code>), and <code>Compute</code> runs
 one chain per resource in a fixed order: on the request side base signals,
-adjusters, headroom, clamp and coordination; on the limit side the Policy's
-limit strategy, limit adjusters and the guard (<code>limit.go</code>, whose
+adjusters, headroom, clamp, coordination and the node fit; on the limit side
+the Policy's limit strategy, limit adjusters and the guard (<code>limit.go</code>, whose
 <code>limitStrategies</code> is the one list of limit strategies, which <code>WithDefaults</code>
 reads too). Both sides run their signals alike (<code>contributionsTo</code>, then
 <code>stagesOf</code> for their trace stages), and every stage of a signal, its
@@ -3781,7 +3808,7 @@ controller's computation of one identity under what-if settings. It reads the
 identity from the inventory (one it does not hold is simulated from what
 Prometheus reports), starts from the settings of its governing Policy or of
 the Policy the request names (<code>simulationSettings</code>: <code>resourcesConfigs</code>,
-<code>autoscalerCoordination</code>, <code>excludeInitContainers</code>), merges the request's
+<code>autoscalerCoordination</code>, <code>excludeInitContainers</code>, <code>nodeFit</code>), merges the request's
 <code>override</code> onto them as a JSON merge patch, and hands the result to the same
 <a href="#the-request-assembly">assembly</a> the controller uses. Without an override it
 is the controller's Request, the live OOM kills aside: the dashboard's inputs
@@ -4042,8 +4069,7 @@ transport-related ones:</p>
   <code>charts/k8s-sustain/tests/prometheus-auth_test.yaml</code>.</li>
 </ul>
 <h3 id="shared-caches">Shared caches<a class="headerlink" href="#shared-caches" title="Permanent link">&para;</a></h3>
-<p><code>internal/cache</code> holds the two in-process caches the webhook and the dashboard
-share, so their expiry, concurrency and panic handling are decided in one
+<p><code>internal/cache</code> holds the two in-process caches every binary shares, so their expiry, concurrency and panic handling are decided in one
 place:</p>
 <ul>
 <li><code>cache.LRU[K, V]</code> is a size-bounded least-recently-used cache whose entries
@@ -4078,8 +4104,10 @@ with none, it serves the partial result, or a 503 for a request that gave up.
 A recovered panic is re-raised on the request goroutine for the recovery
 middleware. The webhook's <a href="#stub-writes-dedup-bounds-and-shutdown">stub dedup</a>
 is an <code>LRU</code> of claims: an admission claims its identity with <code>SetIfAbsent</code>,
-and a claim that never reached the apiserver is withdrawn with <code>DeleteIf</code>. A
-new cached read is a key, a fetch, a size and a TTL, not a new mechanism.</p>
+and a claim that never reached the apiserver is withdrawn with <code>DeleteIf</code>. The
+<a href="#node-capacity">node capacity</a> is one key served for a minute, by the
+controller and the dashboard alike. A new cached read is a key, a fetch, a
+size and a TTL, not a new mechanism.</p>
 <h3 id="governance">Governance<a class="headerlink" href="#governance" title="Permanent link">&para;</a></h3>
 <p><code>internal/governance</code> decides, for one pod template or pod, the identity it reports into, the Policy it opts into and at which level, and the governing Policy or why there is none. Its interface is one call, <code>governance.Decide(ctx, subject, reader)</code>. A subject is a workload member's pod template (<code>PodTemplate</code>), a pod (<code>Pod</code>: the webhook's, the OOM watcher's, the inventory's bare pods) or a Departed identity (<code>Departed</code>, governed by the Policy its <code>WorkloadRecommendation</code> names; it has no labels to match, so its namespace is checked and its Policy's selector must parse, as for a live member). The identity is a <code>promclient.WorkloadIdentity</code>, the key the inventory, the OOM cache, the WorkloadRecommendation and the recording rules all use, and a governing decision carries the mode the Policy manages the identity's kind in. The <code>Reader</code> port supplies what the subject does not carry: the Policies (a <code>governance.Policies</code>: every Policy with its label selector compiled, and the excluded namespaces), a pod's owner, a workload's own annotations and a Namespace's. Each caller adapts it to its own reads: the inventory serves the Policies it listed and memoised Namespaces, the webhook lists Policies from its informer cache and reads the owner chain through its TTL caches, the OOM watcher reads through the manager's client and leaves a kill unresolved when the owner lookup fails. All three list Policies through <code>governance.PolicyLister</code>, which compiles a Policy's selector once per version of it (UID and resourceVersion) and holds the excluded namespaces, given once at construction (<code>governance.NewPolicyLister(cfg.ExcludedNamespaces)</code> in each subcommand): no reader passes them on a call. Every caller keeps one lister for the process, so an unchanged Policy set is never recompiled: the webhook and the OOM watcher, which list on every admission and every kill, and the controller and the dashboard, which hand theirs to every snapshot they take (<code>inventory.Basis</code>). Only <code>NewPolicyLister</code> builds a lister that lists: a nil or zero-value one would silently exclude no namespace, so its <code>List</code> fails (<code>governance.ErrNoPolicyLister</code>), and so does a snapshot whose <code>inventory.Basis</code> holds none. The lister lists without deep copies (<code>client.UnsafeDisableDeepCopy</code>), so a Policy it returns shares its fields with the informer cache's object and with concurrent decisions: governance and every caller of <code>Decide</code> treat it as read-only.</p>
 <p>Behind it: the opt-in walk (pod template, then workload, then Namespace; an opt-out or a non-empty policy decides, an empty value falls through), each level read only when every more specific one is silent and a pod's owner only when the walk needs it; the pre-gate, which before the first read checks that some Policy accepts the subject's namespace and labels by the same rule as the full decision (a Policy whose selector does not parse counts as accepting, so opting into it is refused <code>selector-invalid</code> at every level rather than <code>no-policy-selects</code> at some); the Policy's consent (it exists, the namespace is neither excluded nor unselected, the label selector is valid and matches the pod template's labels, the kind is managed); and the owner-name override, applied there and nowhere else.</p>
@@ -4094,14 +4122,19 @@ new cached read is a key, a fetch, a size and a TTL, not a new mechanism.</p>
 <h4 id="per-identity-computation-under-owner-name-grouping">Per-identity computation under owner-name grouping<a class="headerlink" href="#per-identity-computation-under-owner-name-grouping" title="Permanent link">&para;</a></h4>
 <p>The computation unit is the identity, not the workload object: a group of workloads sharing an owner-name produces exactly one computation and one write, against the union of the members' containers. Computing per member would give the single shared <code>WorkloadRecommendation</code> several competing answers, with the survivor decided by whichever member's goroutine finished last. Retry backoff is also per member: an identity is withheld from the fetch only when every member is backed off, so one failing member cannot deny its healthy siblings their inputs.</p>
 <h4 id="the-request-assembly">The Request assembly<a class="headerlink" href="#the-request-assembly" title="Permanent link">&para;</a></h4>
-<p><code>recommender.Assemble(ctx, inputs, autoscalers, now, spec, identities)</code> is the one place an identity becomes what <code>recommender.Compute</code> takes, for the controller's pass, a <a href="#dashboard-simulations">Simulation</a> and a batch simulation alike. In: a Policy's right-sizing spec, <code>inventory.Identity</code> values, the inputs port, an <code>Autoscalers</code> port (<code>autoscaler.NamespacedSnapshot</code>, which lists each namespace's HPAs and ScaledObjects once) and a clock. Out, per identity: its <code>Request</code>, the <code>autoscaler.Group</code> of its members, or the error that made its inputs unreadable. Behind it:</p>
+<p><code>recommender.Assemble(ctx, inputs, autoscalers, nodes, now, spec, identities)</code> is the one place an identity becomes what <code>recommender.Compute</code> takes, for the controller's pass, a <a href="#dashboard-simulations">Simulation</a> and a batch simulation alike. In: a Policy's right-sizing spec, <code>inventory.Identity</code> values, the inputs port, an <code>Autoscalers</code> port (<code>autoscaler.NamespacedSnapshot</code>, which lists each namespace's HPAs and ScaledObjects once), a <code>Capacity</code> port (<code>capacity.Reader</code>, the <a href="#node-capacity">node capacity</a>) and a clock. Out, per identity: its <code>Request</code>, the <code>autoscaler.Group</code> of its members, or the error that made its inputs unreadable. Behind it:</p>
 <ul>
 <li>the containers recommended (<code>ContainersOf</code>, where the controller and Simulations apply <code>excludeInitContainers</code>): the identity's, its init containers too unless the spec excludes them, which also sizes the fetch; an identity with no containers at all (one the inventory has not seen) is recommended for every container its inputs report;</li>
 <li>the autoscaler: each member the identity's containers come from (<code>Identity.Contributors</code>) is looked up under its own name, and the first in name order that has one shapes the Recommendation (<code>ForIdentity</code>); a departed identity has none. The reads run while the inputs are fetched, each namespace's in order in a goroutine of its own, a few namespaces at once (<code>autoscalerReadConcurrency</code>), and the assembly waits for them before it returns. <code>NamespacedSnapshot</code> caches no failed read, so the assembly stops reading a namespace once a read of it failed: every identity of that namespace is recommended uncoordinated, at the cost of one failed read and one log line per namespace;</li>
+<li>the node fit: what the largest node can hold, read from the <code>Capacity</code> port once per assembly, while the inputs are fetched, and only when the spec fits an identity of the batch (<code>nodeFit</code> is not <code>Disabled</code> and one is not a DaemonSet's). Each fitted identity's Request then carries the capacity with how its containers share a pod: which are classic init containers, fitted alone, and which sidecars the spec excludes, counted with the requests they declare. A failed read is logged once and leaves every identity of the batch unfitted;</li>
 <li>the spec's resources with every default explicit (<code>WithDefaults</code>: the window, the percentile and headroom unless the request is kept, <code>keepLimit</code> when no strategy is set), which the fetch and the computation both use and a Simulation returns as its effective settings;</li>
 <li>one instant per batch, read from <code>now</code> once, before the fetch, and handed to it: every query is evaluated as of it, and the live decorator merges only the kills at or before it, so the age gate, the inputs and the live OOM window are judged as of one instant. The caller owns the clock: the controller passes <code>PolicyReconciler.Clock</code>, the dashboard <code>Server.Clock</code>. Both readers must hold one, and a test fixes the instant with a fake one.</li>
 </ul>
 <p><code>Request</code> has no exported field: only the assembly builds one outside the package, so every Request carries its instant (a zero one would make every dated identity Too young) and the identity it fetches for, which <code>ComputeRange</code> reads the identity's history with. The dashboard never reads a signal's values itself.</p>
+<h4 id="node-capacity">Node capacity<a class="headerlink" href="#node-capacity" title="Permanent link">&para;</a></h4>
+<p><code>internal/capacity</code> answers one question: per resource, the most a pod can request on any node now (<code>capacity.Largest</code>). <code>capacity.Reader</code> lists the Nodes and the Pods, keeps the nodes that are <code>Ready</code> and not cordoned, subtracts from each one's <code>allocatable</code> what its live DaemonSet-owned pods request (as the scheduler counts a pod: its long-running containers together, or its hungriest init container beside the sidecars started before it, plus overhead), and keeps the highest CPU and the highest memory independently. A node with nothing left is no capacity rather than a capacity of zero, so a cluster with no schedulable node fits nothing.</p>
+<p>The controller and the dashboard each hold one <code>Reader</code> for the life of the process (<code>PolicyReconciler.Capacity</code>, <code>Server.Capacity</code>, both required: <code>Reconcile</code> and the dashboard's <code>NewHTTPServer</code> return an error without one), served through <code>cache.ReadThrough</code> for one minute: every pass and every Simulation within the minute share one read, concurrent ones one fetch, and a failed read is not kept. The controller reads through its manager's informers, whose Node informer drops <code>status.images</code> (<code>k8s.ManagerCache</code>); the dashboard's client is uncached, so its read is two Lists a minute at most, and only while Simulations run.</p>
+<p>The stage that uses it, <code>fitNodes</code> in <code>internal/recommender/nodefit.go</code>, is not a signal: it reads nothing from Prometheus and judges the pod, not a container. <code>Compute</code> therefore sizes in three passes (<code>sizeContainers</code>): <code>requestSide</code> for every container and resource, <code>fitNodes</code> per resource over all of them, then <code>limitSide</code>, which closes each request trace and runs the limit chain on the fitted request. A stage that must see several containers at once goes between the first and the last pass; one that judges a container alone stays in <code>requestSide</code> or the limit chain. A history (<code>ComputeRange</code>) runs the same three passes at each instant, with the capacity the Request was assembled with.</p>
 <h4 id="the-policy-pass">The Policy pass<a class="headerlink" href="#the-policy-pass" title="Permanent link">&para;</a></h4>
 <p><code>Reconcile</code> reads the Policy, handles deletion and the finalizer, takes the <code>inventory.TakeForPolicy</code> snapshot, and runs one pass over it (<code>runPass</code> in <code>internal/controller/pass.go</code>). Everything after the pass consumes the <strong>report</strong> it returns, one entry per identity on the work-list (its key, whether it is departed, whether it was fetched and, if so, its outcome, whether its fetch resolved, whether a departed identity failed, one <code>applyResult</code> per live member, the Recommendation a live identity holds for the Policy after the pass, and what computing it found: its autoscaler, whether its members disagree on it, and the containers the OOM floor determined): the <a href="#apply-results-and-the-ledger">ledger</a> settles the member results (<code>Ledger.Settle</code>) and answers each live identity's health, its failed members and the Warnings to emit, which <code>warn</code> emits, the <a href="#metric-series">series publisher</a> publishes what the report and that answer describe, the <a href="#sweep-grace">sweep</a> runs against the snapshot, as of its <code>TakenAt</code>, <code>passCondition</code> derives the <code>Ready</code> condition from the identities that failed (<code>passReport.failed</code>) and those Blocked, and the ledger schedules the requeue. The pass keeps no state between passes, and no step reads another's struct fields: each takes what it needs from the earlier steps' return values, in the order the pass calls them.</p>
 <ul>

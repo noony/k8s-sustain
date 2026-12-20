@@ -2268,7 +2268,7 @@
 <p>The chart creates two ServiceAccounts, each bound to a ClusterRole (<code>charts/k8s-sustain/templates/rbac.yaml</code>):</p>
 <ul>
 <li><strong><code>&lt;fullname&gt;</code></strong>, shared by the controller and the webhook.</li>
-<li><strong><code>&lt;fullname&gt;-dashboard</code></strong>, for the dashboard (only when <code>dashboard.enabled</code>), with a strictly narrower role: <code>get</code>/<code>list</code>/<code>watch</code> only, no pod patch, resize or eviction, and no writes to any k8s-sustain resource.</li>
+<li><strong><code>&lt;fullname&gt;-dashboard</code></strong>, for the dashboard (only when <code>dashboard.enabled</code>), with a strictly narrower role: <code>get</code>/<code>list</code>/<code>watch</code> only, no pod patch, resize or eviction, and no writes to any k8s-sustain resource. It reads <code>nodes</code> as the controller does, so a Simulation is fitted to the largest node as a Recommendation is.</li>
 </ul>
 <p>The controller/webhook ClusterRole grants:</p>
 <table>
@@ -2324,6 +2324,11 @@
 <td>HPAs, KEDA <code>ScaledObject</code>s</td>
 <td>get, list, watch</td>
 <td><a href="../concepts/autoscaler-coordination/">autoscaler coordination</a></td>
+</tr>
+<tr>
+<td><code>nodes</code></td>
+<td>get, list, watch</td>
+<td>the capacity of the largest node, which requests are <a href="../concepts/recommendation-pipeline/#node-fit">fitted</a> to — nodes are never written</td>
 </tr>
 <tr>
 <td><code>leases</code></td>
