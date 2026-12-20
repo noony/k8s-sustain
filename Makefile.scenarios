@@ -8,7 +8,7 @@ RESIZE_DEFERRED_TIMEOUT ?= 1m
 WAIT               ?= 0
 TEST_IMG           ?= k8s-sustain:dev
 SCENARIO_DIR       := hack/scenarios
-SCENARIOS          := steady overprovisioned underprovisioned stepped hpa hpa-coordinated hpa-replica-anchor init-containers oom-kill oom-kill-keep-limit qos-change quota-reject resize-deferred cronjob cronjob-long-running cronjob-overprovisioned job statefulset custom-name bare-pod recommend-only coldstart recurring namespace-optin
+SCENARIOS          := steady overprovisioned underprovisioned stepped hpa hpa-coordinated hpa-replica-anchor init-containers oom-kill oom-kill-keep-limit qos-change quota-reject single-replica resize-deferred cronjob cronjob-long-running cronjob-overprovisioned job statefulset custom-name bare-pod recommend-only coldstart recurring namespace-optin
 # Scenarios that fill the node, which defers every other scenario's request
 # increases: applied by name only, never by test-scenario-all.
 SOLO_SCENARIOS     := resize-deferred

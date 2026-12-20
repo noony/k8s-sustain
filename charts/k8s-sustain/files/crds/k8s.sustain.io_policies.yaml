@@ -369,6 +369,16 @@ spec:
                               pods even when they carry cluster-autoscaler.kubernetes.io/safe-to-evict:
                               "false".'
                             type: boolean
+                          lastReadyPod:
+                            default: Keep
+                            description: 'LastReadyPod is what happens to an eviction
+                              that would leave the workload with no Ready pod: Keep
+                              (the default, also when unset) withholds it, Evict goes
+                              ahead. A pod that is not Ready is evicted either way.'
+                            enum:
+                            - Keep
+                            - Evict
+                            type: string
                         type: object
                       types:
                         description: Types lists the workload types and their update

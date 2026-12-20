@@ -237,3 +237,59 @@ func TestReconcile_FailedApplyBlocksOnItsStep(t *testing.T) {
 		t.Errorf("retry_state = %v, want Blocked on %s", state, workload.StepResize)
 	}
 }
+
+// The eviction of a workload's last Ready pod is withheld, which is drift and
+// not a failure: the identity is not Blocked, the Policy stays Ready, and
+// nothing is emitted that would repeat every pass (docs/adr/0013). A Policy
+// that lets the last Ready pod go asks for its eviction.
+func TestReconcile_LastReadyPod(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		lastReadyPod  sustainv1alpha1.LastReadyPodPolicy
+		wantEvictions int
+	}{
+		{name: "kept when the Policy says nothing"},
+		{name: "kept", lastReadyPod: sustainv1alpha1.LastReadyPodKeep},
+		{name: "evicted", lastReadyPod: sustainv1alpha1.LastReadyPodEvict, wantEvictions: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const ns = "last-ready"
+			policy := ongoingDeployments("p")
+			policy.Spec.RightSizing.Update.Eviction.LastReadyPod = tc.lastReadyPod
+			pod := runningPod(ns, "web-pod", "web")
+			pod.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}}
+			evictions := 0
+			scheme := testFullScheme(t)
+			c := fakeClientBuilder(scheme, policy, establishedDeployment(ns, "web", "p"), pod).
+				WithInterceptorFuncs(interceptor.Funcs{
+					SubResourceCreate: func(_ context.Context, _ client.Client, sub string, _, _ client.Object, _ ...client.SubResourceCreateOption) error {
+						if sub == "eviction" {
+							evictions++
+						}
+						return apierrors.NewTooManyRequests("a PodDisruptionBudget blocks the eviction", 0)
+					},
+				}).
+				Build()
+			r := reconcilerOn(c, scheme, usageFor(ns, "Deployment", "web"), false)
+
+			reconcileOnce(t, r, "p")
+
+			if evictions != tc.wantEvictions {
+				t.Errorf("evictions asked = %d, want %d", evictions, tc.wantEvictions)
+			}
+			if got := gaugeOf(t, "k8s_sustain_workload_stale_pods", ns, "Deployment", "web"); got != 1 {
+				t.Errorf("stale pods = %v, want 1: the pod still runs its old resources", got)
+			}
+			if step := blockedOn(t, ns, "Deployment", "web"); step != "" {
+				t.Errorf("identity Blocked on %q, want it not Blocked", step)
+			}
+			if ready := readyCondition(t, r, "p"); ready.Status != metav1.ConditionTrue {
+				t.Errorf("Ready = %s %q, want True", ready.Status, ready.Message)
+			}
+			evs := drainEvents(r.recorder.(*events.FakeRecorder))
+			if len(evs) != 1 || eventsWith(evs, "ReconciliationSucceeded") != 1 {
+				t.Errorf("events = %v, want the pass's ReconciliationSucceeded alone", evs)
+			}
+		})
+	}
+}

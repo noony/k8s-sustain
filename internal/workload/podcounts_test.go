@@ -119,7 +119,7 @@ func TestApply_PodCounts_ExcludeNotOwnedPods(t *testing.T) {
 		var evicted []string
 		c := countsClientWith(t, replacingEvictions(&evicted, recs), owned.DeepCopy(), other.DeepCopy(), bare.DeepCopy())
 		p := New(c, false, testEvictionOpts()...)
-		out := p.Apply(context.Background(), statefulSetMember(), recs, ApplySettings{})
+		out := p.Apply(context.Background(), statefulSetMember(), recs, ApplySettings{EvictLastReady: true})
 		if out.Err != nil {
 			t.Fatal(out.Err)
 		}
@@ -219,7 +219,7 @@ func TestApply_EvictionErrorReportsNoCounts(t *testing.T) {
 	}, cpuPod("stale", "50m"))
 	p := New(c, false, testEvictionOpts()...)
 	recs := map[string]ContainerRecommendation{"app": {CPURequest: qtyp("200m")}}
-	out := p.Apply(context.Background(), testMember(), recs, ApplySettings{})
+	out := p.Apply(context.Background(), testMember(), recs, ApplySettings{EvictLastReady: true})
 	if out.Err == nil {
 		t.Fatal("expected the eviction error to surface")
 	}

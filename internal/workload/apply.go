@@ -64,6 +64,9 @@ type ApplySettings struct {
 	Tolerance Tolerance
 	// IgnoreSafeToEvict evicts pods annotated safe-to-evict=false.
 	IgnoreSafeToEvict bool
+	// EvictLastReady evicts a pod even when that leaves the member with no
+	// Ready pod. Unset, such an eviction is withheld (docs/adr/0013).
+	EvictLastReady bool
 }
 
 // ApplySettingsFor maps policy to its choices for a member of kind.
@@ -86,6 +89,7 @@ func ApplySettingsFor(policy *sustainv1alpha1.Policy, kind string, recommendOnly
 		DryRun:            mode == nil || *mode != sustainv1alpha1.UpdateModeOngoing,
 		Tolerance:         toleranceOf(rs.ResourcesConfigs),
 		IgnoreSafeToEvict: rs.Update.Eviction.IgnoreAutoscalerSafeToEvictAnnotations,
+		EvictLastReady:    rs.Update.Eviction.LastReadyPod == sustainv1alpha1.LastReadyPodEvict,
 	}
 }
 
@@ -137,6 +141,9 @@ type Result struct {
 	Counted bool
 	// Resized and Evicted name the pods resized in place and evicted.
 	Resized, Evicted []string
+	// KeptLastReady names the pods still stale because evicting them would
+	// have left the member with no Ready pod. It is not a failure.
+	KeptLastReady []string
 	// Containers names, sorted, the containers whose resources changed on a
 	// pod resized or evicted.
 	Containers []string
@@ -176,8 +183,9 @@ func (r *Result) countSuppressed(resource corev1.ResourceName, direction Directi
 // narrowed to the containers the member declares. Pods are resized in place
 // where the cluster supports it and otherwise evicted one at a time, so the
 // webhook injects recs into the replacement, and only while the member has the
-// pods it wants and those already carrying recs are healthy. Pods of
-// in-place-only kinds are never evicted.
+// pods it wants and those already carrying recs are healthy. Unless s says
+// otherwise, the member's last Ready pod is not evicted. Pods of in-place-only
+// kinds are never evicted.
 func (p *Patcher) Apply(ctx context.Context, m Member, recs map[string]ContainerRecommendation, s ApplySettings) Result {
 	logger := log.FromContext(ctx)
 	recs = Inject(m.Containers, m.InitContainers, false, recs).Recs

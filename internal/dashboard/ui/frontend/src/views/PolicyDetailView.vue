@@ -304,6 +304,12 @@ function renderYaml(p: typeof policy.value): string {
           }}</span>
         </div>
         <div class="rec-row">
+          <span class="label">Last Ready pod</span>
+          <span class="value">{{
+            eviction().lastReadyPod === 'Evict' ? 'evicted' : 'never evicted'
+          }}</span>
+        </div>
+        <div class="rec-row">
           <span class="label">Exclude init containers</span>
           <span class="value">{{ excludeInit() ? 'yes' : 'no' }}</span>
         </div>

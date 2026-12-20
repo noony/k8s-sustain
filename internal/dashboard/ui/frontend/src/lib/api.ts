@@ -93,6 +93,7 @@ export interface PolicySelector {
 
 export interface EvictionPolicy {
   ignoreAutoscalerSafeToEvictAnnotations?: boolean
+  lastReadyPod?: 'Keep' | 'Evict'
 }
 
 export interface AutoscalerCoordination {

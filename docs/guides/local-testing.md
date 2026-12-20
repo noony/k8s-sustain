@@ -174,7 +174,9 @@ Single Deployment whose pod template includes:
 
 **Expected:** `app` and `log-shipper` receive recommendations
 (`kubectl get wlrec -n scenario-init-containers -o yaml`). Drift in either
-triggers a pod recycle (in-place on k8s ≥ 1.33, eviction otherwise).
+triggers a pod recycle: in place on k8s ≥ 1.33. On an older cluster the
+pod, the Deployment's only Ready one, is kept unless the policy sets
+`eviction.lastReadyPod: Evict` (see [`single-replica`](#single-replica)).
 
 `migrate` receives **no** recommendation: a ~5-second lifetime leaves no
 usage series in Prometheus for the recommender to read. Even if it had one,
@@ -553,6 +555,43 @@ Raise the quota and the workload converges, one pod at a time:
 ```bash
 kubectl patch resourcequota -n scenario-quota-reject cpu-requests \
   --type merge -p '{"spec":{"hard":{"requests.cpu":"2"}}}'
+```
+
+### `single-replica`
+
+1-replica Deployment, **no PodDisruptionBudget**, requesting `100m` CPU for
+~`300m` of load. As in [`quota-reject`](#quota-reject), the pod is Burstable
+and the policy sets every limit equal to its request, so the recommendation
+cannot be resized in place on any Kubernetes version and the controller falls
+back to eviction. That eviction would take the Deployment's last Ready pod,
+and the policy leaves `update.eviction.lastReadyPod` at its default, `Keep`.
+
+**Expected:**
+
+- **No pod is evicted.** The pod keeps serving on its original `100m` request:
+  same name, same start time.
+- The workload is **Drifted** (1 stale pod of 1) and not Blocked: no Warning
+  event, no `k8s_sustain_workload_retry_state` series.
+- The controller logs the pod it kept at `info`, on every reconcile.
+
+```bash
+# the pod is never replaced and stays at 100m
+kubectl get pods -n scenario-single-replica -l app=stress \
+  -o custom-columns=NAME:.metadata.name,CPU:.spec.containers[0].resources.requests.cpu,STARTED:.status.startTime
+# the rejected resize and the withheld eviction
+kubectl logs -n k8s-sustain deploy/k8s-sustain --since=15m \
+  | grep -E 'rejected as invalid|no Ready pod'
+```
+
+A rollout replaces the pod with no downtime and the webhook gives the
+replacement the recommendation; or let the controller evict the pod, and
+accept the downtime:
+
+```bash
+kubectl rollout restart -n scenario-single-replica deployment/stress
+# or
+kubectl patch policy scenario-single-replica --type merge \
+  -p '{"spec":{"rightSizing":{"update":{"eviction":{"lastReadyPod":"Evict"}}}}}'
 ```
 
 ### `resize-deferred`
