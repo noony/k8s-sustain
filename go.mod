@@ -1,6 +1,6 @@
 module github.com/noony/k8s-sustain
 
-go 1.27.1
+go 1.27.4
 
 require (
 	github.com/argoproj/argo-rollouts v1.10.1
