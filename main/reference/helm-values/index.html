@@ -2338,7 +2338,7 @@ chart's <a href="#extra-manifests"><code>extraManifests</code></a>.</p>
 </div>
 <hr />
 <h2 id="controller">Controller<a class="headerlink" href="#controller" title="Permanent link">&para;</a></h2>
-<p>The duration values (<code>reconcileInterval</code>, <code>recycleReplacementTimeout</code>, <code>recommendationRetention</code>) take any Go duration the binary's flags parse: a sequence of decimal numbers, each with an optional fraction and a unit (<code>ns</code>, <code>us</code>, <code>ms</code>, <code>s</code>, <code>m</code>, <code>h</code>), such as <code>90s</code>, <code>1.5h</code> or <code>1h30m</code>. There is no day unit: write a week as <code>168h</code>.</p>
+<p>The duration values (<code>reconcileInterval</code>, <code>recycleReplacementTimeout</code>, <code>resizeDeferredTimeout</code>, <code>recommendationRetention</code>) take any Go duration the binary's flags parse: a sequence of decimal numbers, each with an optional fraction and a unit (<code>ns</code>, <code>us</code>, <code>ms</code>, <code>s</code>, <code>m</code>, <code>h</code>), such as <code>90s</code>, <code>1.5h</code> or <code>1h30m</code>. There is no day unit: write a week as <code>168h</code>.</p>
 <table>
 <thead>
 <tr>
@@ -2392,6 +2392,11 @@ chart's <a href="#extra-manifests"><code>extraManifests</code></a>.</p>
 <td><code>controller.recycleReplacementTimeout</code></td>
 <td><code>5m</code></td>
 <td>How long a replacement pod may take to arrive in the eviction path: how long to wait after an eviction for the workload to have its pods back and Ready before aborting the loop, and how long a pod already running the recommendation may stay unschedulable before the workload is Blocked. Increase on clusters where Karpenter / cluster-autoscaler node provisioning regularly takes longer.</td>
+</tr>
+<tr>
+<td><code>controller.resizeDeferredTimeout</code></td>
+<td><code>5m</code></td>
+<td>How long the kubelet may defer an in-place resize that raises a request before the pod is evicted, so the scheduler can place its replacement on a node with room (<code>--resize-deferred-timeout</code>). Pods of the kinds that are never evicted keep waiting. Must be greater than zero. See <a href="../../concepts/in-place-updates/#deferred-resizes">Deferred resizes</a>.</td>
 </tr>
 <tr>
 <td><code>controller.recommendationRetention</code></td>

@@ -1712,6 +1712,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#resize-deferred" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        resize-deferred
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#recommend-only" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2429,6 +2440,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#resize-deferred" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        resize-deferred
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#recommend-only" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2636,7 +2658,11 @@ workload scenarios that exercise <code>Ongoing</code>-mode pod recycling end-to-
 </tr>
 <tr>
 <td><code>test-scenario-all</code></td>
-<td>Apply every scenario back-to-back (<code>WAIT</code> pauses between them)</td>
+<td>Apply every scenario back-to-back (<code>WAIT</code> pauses between them), except those that fill the node (<a href="#resize-deferred"><code>resize-deferred</code></a>)</td>
+</tr>
+<tr>
+<td><code>test-scenario-clean</code></td>
+<td>Delete every <code>scenario-*</code> namespace, its Policy, and the scenarios' PriorityClasses</td>
 </tr>
 <tr>
 <td><code>test-scenario-status</code></td>
@@ -2649,10 +2675,6 @@ workload scenarios that exercise <code>Ongoing</code>-mode pod recycling end-to-
 <tr>
 <td><code>test-scenario-logs</code></td>
 <td>Tail controller, webhook and dashboard logs</td>
-</tr>
-<tr>
-<td><code>test-scenario-clean</code></td>
-<td>Delete every <code>scenario-*</code> namespace and its Policy</td>
 </tr>
 </tbody>
 </table>
@@ -2684,6 +2706,11 @@ you're doing):</p>
 <td><code>RECONCILE</code></td>
 <td><code>30s</code></td>
 <td>Controller <code>--reconcile-interval</code>, set via helm <code>--set</code>.</td>
+</tr>
+<tr>
+<td><code>RESIZE_DEFERRED_TIMEOUT</code></td>
+<td><code>1m</code></td>
+<td>Controller <code>--resize-deferred-timeout</code>, set via helm <code>--set</code>. Short, so <a href="#resize-deferred"><code>resize-deferred</code></a> shows its eviction quickly.</td>
 </tr>
 <tr>
 <td><code>TEST_IMG</code></td>
@@ -3106,6 +3133,56 @@ Kubernetes version.</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-20-1" name="__codelineno-20-1" href="#__codelineno-20-1"></a>kubectl<span class="w"> </span>patch<span class="w"> </span>resourcequota<span class="w"> </span>-n<span class="w"> </span>scenario-quota-reject<span class="w"> </span>cpu-requests<span class="w"> </span><span class="se">\</span>
 <a id="__codelineno-20-2" name="__codelineno-20-2" href="#__codelineno-20-2"></a><span class="w">  </span>--type<span class="w"> </span>merge<span class="w"> </span>-p<span class="w"> </span><span class="s1">'{"spec":{"hard":{"requests.cpu":"2"}}}'</span>
 </code></pre></div>
+<h3 id="resize-deferred"><code>resize-deferred</code><a class="headerlink" href="#resize-deferred" title="Permanent link">&para;</a></h3>
+<p>Requires k8s ≥ 1.33. 2-replica Deployment requesting <code>100m</code> CPU per pod for
+~<code>700m</code> of load, on a node a pool of idle filler pods keeps full: the fillers
+request <code>500m</code> each and more of them are asked for than the node fits, so the
+node has less than <code>500m</code> free and the fillers left Pending take any CPU that
+frees up. The fillers run at a negative priority. This scenario defers every
+other scenario's request increases while it runs, so <code>make test-scenario-all</code>
+leaves it out: apply it by name, on its own.</p>
+<p><strong>Expected:</strong></p>
+<ul>
+<li>The controller resizes both pods in place to ~<code>770m</code>. The node has no room
+  for the increase, so the kubelet reports each resize <code>Deferred</code>: the pods'
+  specs show ~<code>770m</code> while they still run <code>100m</code>.</li>
+<li>Meanwhile the pods count stale and the workload is <strong>Drifted</strong>, although
+  their specs match the recommendation.</li>
+<li>Once the resizes have been deferred for longer than
+  <code>--resize-deferred-timeout</code> (<code>RESIZE_DEFERRED_TIMEOUT</code>, <code>1m</code> in the
+  harness), the controller evicts one pod, the first by name. The scheduler
+  preempts fillers for its replacement, which the webhook gives ~<code>770m</code>: more
+  of them than that request alone needs, since it counts both stress pods at
+  the ~<code>770m</code> their specs carry, not at the <code>100m</code> they run.</li>
+<li>The room the preempted fillers leave serves the second pod too: within
+  seconds the kubelet enacts the resize it had deferred, and that pod runs
+  ~<code>770m</code> without a restart. The controller waits for the replacement to be
+  Ready, reads the second pod again, finds it running the recommendation and
+  leaves it alone. Only a second pod whose resize is still <code>Deferred</code> after
+  the wait is evicted in turn.</li>
+<li>So expect one eviction, not two. <code>kubectl get pods</code> shows one stress pod
+  seconds old and one as old as the scenario, neither restarted; in the
+  custom-columns command below both show <code>RUNS</code> equal to <code>SPEC</code> and no
+  <code>VERDICT</code>. The controller logs one <code>evicting pod</code> line with
+  <code>deferred for</code>, the fillers carry <code>Preempted</code> events, and the Deployment's
+  <code>ResourcesUpdated</code> events report pods resized in place first, then a single
+  <code>1 evicted</code>.</li>
+<li>Both pods end on ~<code>770m</code> and the workload is Safe.</li>
+</ul>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-21-1" name="__codelineno-21-1" href="#__codelineno-21-1"></a><span class="c1"># the node is full: cpu requests close to 100%</span>
+<a id="__codelineno-21-2" name="__codelineno-21-2" href="#__codelineno-21-2"></a>kubectl<span class="w"> </span>describe<span class="w"> </span>node<span class="w"> </span><span class="p">|</span><span class="w"> </span>grep<span class="w"> </span>-A8<span class="w"> </span><span class="s1">'Allocated resources'</span>
+<a id="__codelineno-21-3" name="__codelineno-21-3" href="#__codelineno-21-3"></a><span class="c1"># what each pod's spec asks, what it runs, the kubelet's verdict and since when</span>
+<a id="__codelineno-21-4" name="__codelineno-21-4" href="#__codelineno-21-4"></a>kubectl<span class="w"> </span>get<span class="w"> </span>pods<span class="w"> </span>-n<span class="w"> </span>scenario-resize-deferred<span class="w"> </span>-l<span class="w"> </span><span class="nv">app</span><span class="o">=</span>stress<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-21-5" name="__codelineno-21-5" href="#__codelineno-21-5"></a><span class="w">  </span>-o<span class="w"> </span>custom-columns<span class="o">=</span><span class="s1">'NAME:.metadata.name,SPEC:.spec.containers[0].resources.requests.cpu,RUNS:.status.containerStatuses[0].resources.requests.cpu,VERDICT:.status.conditions[?(@.type=="PodResizePending")].reason,SINCE:.status.conditions[?(@.type=="PodResizePending")].lastTransitionTime'</span>
+<a id="__codelineno-21-6" name="__codelineno-21-6" href="#__codelineno-21-6"></a><span class="c1"># the eviction past the deadline, and the fillers preempted for the replacement</span>
+<a id="__codelineno-21-7" name="__codelineno-21-7" href="#__codelineno-21-7"></a>kubectl<span class="w"> </span>logs<span class="w"> </span>-n<span class="w"> </span>k8s-sustain<span class="w"> </span>deploy/k8s-sustain<span class="w"> </span>--since<span class="o">=</span>15m<span class="w"> </span><span class="p">|</span><span class="w"> </span>grep<span class="w"> </span><span class="s1">'deferred for'</span>
+<a id="__codelineno-21-8" name="__codelineno-21-8" href="#__codelineno-21-8"></a>kubectl<span class="w"> </span>get<span class="w"> </span>events<span class="w"> </span>-n<span class="w"> </span>scenario-resize-deferred<span class="w"> </span>--field-selector<span class="w"> </span><span class="nv">reason</span><span class="o">=</span>Preempted
+<a id="__codelineno-21-9" name="__codelineno-21-9" href="#__codelineno-21-9"></a><span class="c1"># the outcome: one new stress pod, one that kept its age, then what was applied</span>
+<a id="__codelineno-21-10" name="__codelineno-21-10" href="#__codelineno-21-10"></a>kubectl<span class="w"> </span>get<span class="w"> </span>pods<span class="w"> </span>-n<span class="w"> </span>scenario-resize-deferred<span class="w"> </span>-l<span class="w"> </span><span class="nv">app</span><span class="o">=</span>stress
+<a id="__codelineno-21-11" name="__codelineno-21-11" href="#__codelineno-21-11"></a>kubectl<span class="w"> </span>get<span class="w"> </span>events<span class="w"> </span>-n<span class="w"> </span>scenario-resize-deferred<span class="w"> </span>--field-selector<span class="w"> </span><span class="nv">reason</span><span class="o">=</span>ResourcesUpdated
+</code></pre></div>
+<p>On a node with more than 32 CPUs, raise the filler Deployment's <code>replicas</code>
+until some fillers stay Pending.</p>
 <h3 id="recommend-only"><code>recommend-only</code><a class="headerlink" href="#recommend-only" title="Permanent link">&para;</a></h3>
 <p>Clone of <code>steady</code> — same <code>500m / 256Mi</code> requests, same ~<code>200m / ~100Mi</code>
 load — but the Policy sets <code>spec.rightSizing.recommendOnly: true</code> (see the
@@ -3119,15 +3196,15 @@ coexist.</p>
 <li>A <code>WorkloadRecommendation</code> is computed and cached with the same
   convergence target as <code>steady</code> (~<code>220m</code> / ~<code>110Mi</code>):</li>
 </ul>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-21-1" name="__codelineno-21-1" href="#__codelineno-21-1"></a>kubectl<span class="w"> </span>get<span class="w"> </span>wlrec<span class="w"> </span>-n<span class="w"> </span>scenario-recommend-only<span class="w"> </span>deployment-stress<span class="w"> </span>-o<span class="w"> </span>yaml
+<div class="highlight"><pre><span></span><code><a id="__codelineno-22-1" name="__codelineno-22-1" href="#__codelineno-22-1"></a>kubectl<span class="w"> </span>get<span class="w"> </span>wlrec<span class="w"> </span>-n<span class="w"> </span>scenario-recommend-only<span class="w"> </span>deployment-stress<span class="w"> </span>-o<span class="w"> </span>yaml
 </code></pre></div>
 <ul>
 <li><strong>The pod is never recycled</strong>: same UID over time, requests stay
   <code>500m/256Mi</code> indefinitely — in <code>make test-scenario-status</code> the
   recommendation never converges with current and <code>RECYCLED</code> stays <code>no</code>:</li>
 </ul>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-22-1" name="__codelineno-22-1" href="#__codelineno-22-1"></a>kubectl<span class="w"> </span>get<span class="w"> </span>pod<span class="w"> </span>-n<span class="w"> </span>scenario-recommend-only<span class="w"> </span>-l<span class="w"> </span><span class="nv">app</span><span class="o">=</span>stress<span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-22-2" name="__codelineno-22-2" href="#__codelineno-22-2"></a><span class="w">  </span>-o<span class="w"> </span><span class="nv">jsonpath</span><span class="o">=</span><span class="s1">'{.items[0].metadata.uid}{" "}{.items[0].spec.containers[0].resources.requests}{"\n"}'</span>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-23-1" name="__codelineno-23-1" href="#__codelineno-23-1"></a>kubectl<span class="w"> </span>get<span class="w"> </span>pod<span class="w"> </span>-n<span class="w"> </span>scenario-recommend-only<span class="w"> </span>-l<span class="w"> </span><span class="nv">app</span><span class="o">=</span>stress<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-23-2" name="__codelineno-23-2" href="#__codelineno-23-2"></a><span class="w">  </span>-o<span class="w"> </span><span class="nv">jsonpath</span><span class="o">=</span><span class="s1">'{.items[0].metadata.uid}{" "}{.items[0].spec.containers[0].resources.requests}{"\n"}'</span>
 </code></pre></div>
 <ul>
 <li><strong>The webhook does not inject either</strong>: delete the pod (only after the
@@ -3135,8 +3212,8 @@ coexist.</p>
   gate would also leave the replacement unmutated and the check proves
   nothing) and the replacement comes back with the template's <code>500m/256Mi</code>:</li>
 </ul>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-23-1" name="__codelineno-23-1" href="#__codelineno-23-1"></a>kubectl<span class="w"> </span>delete<span class="w"> </span>pod<span class="w"> </span>-n<span class="w"> </span>scenario-recommend-only<span class="w"> </span>-l<span class="w"> </span><span class="nv">app</span><span class="o">=</span>stress
-<a id="__codelineno-23-2" name="__codelineno-23-2" href="#__codelineno-23-2"></a><span class="c1"># wait for the replacement, then re-run the jsonpath above: still 500m/256Mi</span>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-24-1" name="__codelineno-24-1" href="#__codelineno-24-1"></a>kubectl<span class="w"> </span>delete<span class="w"> </span>pod<span class="w"> </span>-n<span class="w"> </span>scenario-recommend-only<span class="w"> </span>-l<span class="w"> </span><span class="nv">app</span><span class="o">=</span>stress
+<a id="__codelineno-24-2" name="__codelineno-24-2" href="#__codelineno-24-2"></a><span class="c1"># wait for the replacement, then re-run the jsonpath above: still 500m/256Mi</span>
 </code></pre></div>
 <ul>
 <li>The operator says why nothing happens — the controller logs
@@ -3144,8 +3221,8 @@ coexist.</p>
   <code>recommend-only: would inject resources</code> on pod creation, both with
   <code>source=policy</code>:</li>
 </ul>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-24-1" name="__codelineno-24-1" href="#__codelineno-24-1"></a>kubectl<span class="w"> </span>logs<span class="w"> </span>-n<span class="w"> </span>k8s-sustain<span class="w"> </span>-l<span class="w"> </span>app.kubernetes.io/name<span class="o">=</span>k8s-sustain<span class="w"> </span>--tail<span class="o">=</span><span class="m">500</span><span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-24-2" name="__codelineno-24-2" href="#__codelineno-24-2"></a><span class="w">  </span><span class="p">|</span><span class="w"> </span>grep<span class="w"> </span><span class="s1">'recommend-only'</span>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-25-1" name="__codelineno-25-1" href="#__codelineno-25-1"></a>kubectl<span class="w"> </span>logs<span class="w"> </span>-n<span class="w"> </span>k8s-sustain<span class="w"> </span>-l<span class="w"> </span>app.kubernetes.io/name<span class="o">=</span>k8s-sustain<span class="w"> </span>--tail<span class="o">=</span><span class="m">500</span><span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-25-2" name="__codelineno-25-2" href="#__codelineno-25-2"></a><span class="w">  </span><span class="p">|</span><span class="w"> </span>grep<span class="w"> </span><span class="s1">'recommend-only'</span>
 </code></pre></div>
 <h3 id="recurring"><code>recurring</code><a class="headerlink" href="#recurring" title="Permanent link">&para;</a></h3>
 <p>A namespace-scoped CronJob (<code>launcher</code>, every 2 minutes) plays an external
@@ -3171,12 +3248,12 @@ alone. <code>recurring.yaml</code>'s header holds the measured chronologies.</p>
   <code>LastTerminationState</code>); use a window that spans several runs. See
   <a href="../standalone-pods-and-grouping/">Standalone Pods &amp; Identity Grouping</a>.</li>
 </ul>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-25-1" name="__codelineno-25-1" href="#__codelineno-25-1"></a>kubectl<span class="w"> </span>get<span class="w"> </span>pods<span class="w"> </span>-n<span class="w"> </span>scenario-recurring<span class="w"> </span>-l<span class="w"> </span><span class="nv">app</span><span class="o">=</span>etl-recurring
-<a id="__codelineno-25-2" name="__codelineno-25-2" href="#__codelineno-25-2"></a>kubectl<span class="w"> </span>get<span class="w"> </span>wlrec<span class="w"> </span>-n<span class="w"> </span>scenario-recurring<span class="w"> </span>pod-etl-recurring<span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-25-3" name="__codelineno-25-3" href="#__codelineno-25-3"></a><span class="w">  </span>-o<span class="w"> </span><span class="nv">jsonpath</span><span class="o">=</span><span class="s1">'{.status.observedAt}{"\n"}'</span>
-<a id="__codelineno-25-4" name="__codelineno-25-4" href="#__codelineno-25-4"></a>kubectl<span class="w"> </span>get<span class="w"> </span>pod<span class="w"> </span>-n<span class="w"> </span>scenario-recurring<span class="w"> </span>-l<span class="w"> </span><span class="nv">app</span><span class="o">=</span>etl-recurring<span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-25-5" name="__codelineno-25-5" href="#__codelineno-25-5"></a><span class="w">  </span>--sort-by<span class="o">=</span>.metadata.creationTimestamp<span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-25-6" name="__codelineno-25-6" href="#__codelineno-25-6"></a><span class="w">  </span>-o<span class="w"> </span><span class="nv">jsonpath</span><span class="o">=</span><span class="s1">'{.items[-1].spec.containers[0].resources}{"\n"}'</span>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-26-1" name="__codelineno-26-1" href="#__codelineno-26-1"></a>kubectl<span class="w"> </span>get<span class="w"> </span>pods<span class="w"> </span>-n<span class="w"> </span>scenario-recurring<span class="w"> </span>-l<span class="w"> </span><span class="nv">app</span><span class="o">=</span>etl-recurring
+<a id="__codelineno-26-2" name="__codelineno-26-2" href="#__codelineno-26-2"></a>kubectl<span class="w"> </span>get<span class="w"> </span>wlrec<span class="w"> </span>-n<span class="w"> </span>scenario-recurring<span class="w"> </span>pod-etl-recurring<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-26-3" name="__codelineno-26-3" href="#__codelineno-26-3"></a><span class="w">  </span>-o<span class="w"> </span><span class="nv">jsonpath</span><span class="o">=</span><span class="s1">'{.status.observedAt}{"\n"}'</span>
+<a id="__codelineno-26-4" name="__codelineno-26-4" href="#__codelineno-26-4"></a>kubectl<span class="w"> </span>get<span class="w"> </span>pod<span class="w"> </span>-n<span class="w"> </span>scenario-recurring<span class="w"> </span>-l<span class="w"> </span><span class="nv">app</span><span class="o">=</span>etl-recurring<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-26-5" name="__codelineno-26-5" href="#__codelineno-26-5"></a><span class="w">  </span>--sort-by<span class="o">=</span>.metadata.creationTimestamp<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-26-6" name="__codelineno-26-6" href="#__codelineno-26-6"></a><span class="w">  </span>-o<span class="w"> </span><span class="nv">jsonpath</span><span class="o">=</span><span class="s1">'{.items[-1].spec.containers[0].resources}{"\n"}'</span>
 </code></pre></div>
 <h3 id="namespace-optin"><code>namespace-optin</code><a class="headerlink" href="#namespace-optin" title="Permanent link">&para;</a></h3>
 <p>Two Deployments in one namespace, same shape as <code>steady</code>, but neither
@@ -3194,18 +3271,18 @@ reference</a>).</p>
 <li><code>opted-out</code>: requests stay pinned at <code>500m / 256Mi</code> forever; it is never
   reconciled.</li>
 </ul>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-26-1" name="__codelineno-26-1" href="#__codelineno-26-1"></a>kubectl<span class="w"> </span>get<span class="w"> </span>deploy<span class="w"> </span>-n<span class="w"> </span>scenario-namespace-optin<span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-26-2" name="__codelineno-26-2" href="#__codelineno-26-2"></a><span class="w">  </span>-o<span class="w"> </span><span class="nv">jsonpath</span><span class="o">=</span><span class="s1">'{range .items[*]}{.metadata.name}{"\t"}{.spec.template.spec.containers[0].resources.requests}{"\n"}{end}'</span>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-27-1" name="__codelineno-27-1" href="#__codelineno-27-1"></a>kubectl<span class="w"> </span>get<span class="w"> </span>deploy<span class="w"> </span>-n<span class="w"> </span>scenario-namespace-optin<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-27-2" name="__codelineno-27-2" href="#__codelineno-27-2"></a><span class="w">  </span>-o<span class="w"> </span><span class="nv">jsonpath</span><span class="o">=</span><span class="s1">'{range .items[*]}{.metadata.name}{"\t"}{.spec.template.spec.containers[0].resources.requests}{"\n"}{end}'</span>
 </code></pre></div>
 <h2 id="observability">Observability<a class="headerlink" href="#observability" title="Permanent link">&para;</a></h2>
 <p><code>make test-scenario-status</code> prints a table:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-27-1" name="__codelineno-27-1" href="#__codelineno-27-1"></a>NAMESPACE                    POD                    CPUreq    CPUrec    MEMreq    MEMrec    RECYCLED
-<a id="__codelineno-27-2" name="__codelineno-27-2" href="#__codelineno-27-2"></a>scenario-overprovisioned     stress-xxxxx           1000m     62m       512Mi     48Mi      yes
-<a id="__codelineno-27-3" name="__codelineno-27-3" href="#__codelineno-27-3"></a>scenario-steady              stress-yyyyy           500m      230m      256Mi     115Mi     yes
+<div class="highlight"><pre><span></span><code><a id="__codelineno-28-1" name="__codelineno-28-1" href="#__codelineno-28-1"></a>NAMESPACE                    POD                    CPUreq    CPUrec    MEMreq    MEMrec    RECYCLED
+<a id="__codelineno-28-2" name="__codelineno-28-2" href="#__codelineno-28-2"></a>scenario-overprovisioned     stress-xxxxx           1000m     62m       512Mi     48Mi      yes
+<a id="__codelineno-28-3" name="__codelineno-28-3" href="#__codelineno-28-3"></a>scenario-steady              stress-yyyyy           500m      230m      256Mi     115Mi     yes
 </code></pre></div>
 <p>The dashboard remains the richer source of truth — start a port-forward
 and open <code>http://localhost:8090</code>:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-28-1" name="__codelineno-28-1" href="#__codelineno-28-1"></a>kubectl<span class="w"> </span>port-forward<span class="w"> </span>-n<span class="w"> </span>k8s-sustain<span class="w"> </span>svc/k8s-sustain-dashboard<span class="w"> </span><span class="m">8090</span>:8090
+<div class="highlight"><pre><span></span><code><a id="__codelineno-29-1" name="__codelineno-29-1" href="#__codelineno-29-1"></a>kubectl<span class="w"> </span>port-forward<span class="w"> </span>-n<span class="w"> </span>k8s-sustain<span class="w"> </span>svc/k8s-sustain-dashboard<span class="w"> </span><span class="m">8090</span>:8090
 </code></pre></div>
 <p>Every scenario appears in the table, including CronJob/Job runs (newest pod),
 bare pods, and the <code>custom-name</code> override identity.</p>
