@@ -50,8 +50,9 @@ func evictionInterceptor(evictedNames *[]string) interceptor.Funcs {
 
 // replaceEvicted deletes an evicted pod and creates its replacement under
 // name and uid, Ready and carrying recs: what the member's controller and the
-// webhook do between them for a healthy member.
-func replaceEvicted(ctx context.Context, c client.Client, evicted client.Object, name string, uid types.UID, recs map[string]ContainerRecommendation) error {
+// webhook do between them for a healthy member. shape, when given, makes the
+// replacement anything else before it is created.
+func replaceEvicted(ctx context.Context, c client.Client, evicted client.Object, name string, uid types.UID, recs map[string]ContainerRecommendation, shape ...func(*corev1.Pod)) error {
 	var live corev1.Pod
 	if err := c.Get(ctx, client.ObjectKeyFromObject(evicted), &live); err != nil {
 		return err
@@ -66,6 +67,9 @@ func replaceEvicted(ctx context.Context, c client.Client, evicted client.Object,
 	replacement.Status = corev1.PodStatus{
 		Phase:      corev1.PodRunning,
 		Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}},
+	}
+	for _, f := range shape {
+		f(replacement)
 	}
 	return c.Create(ctx, replacement)
 }
