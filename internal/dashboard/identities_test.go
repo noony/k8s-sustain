@@ -77,7 +77,7 @@ func deploymentPolicy(name string) *sustainv1alpha1.Policy {
 func identityServer(t *testing.T, health memHealthSignals, objs ...client.Object) *Server {
 	t.Helper()
 	c := fake.NewClientBuilder().WithScheme(config.Scheme()).WithObjects(objs...).Build()
-	return &Server{Policies: governance.NewPolicyLister(nil), Clock: clock.RealClock{}, K8sClient: c, Logger: testLogger(t), PromClient: &fakePromClient{}, Health: health, Inputs: recommendertest.NewStaticInputs()}
+	return &Server{Policies: governance.NewPolicyLister(nil), Clock: clock.RealClock{}, K8sClient: c, Logger: testLogger(t), PromClient: &fakePromClient{}, Health: health, Inputs: recommendertest.NewStaticInputs(), Capacity: recommendertest.StaticCapacity{}}
 }
 
 type listedRow struct {
@@ -304,6 +304,7 @@ func TestCoordinationFactorsComeFromTheStoredTrace(t *testing.T) {
 			Kind: autoscaler.KindHPA, MinReplicas: 1, MaxReplicas: 10, CurrentReplicas: 1,
 			ConfiguredTargets: map[string]int32{autoscaler.ResourceCPU: 80, autoscaler.ResourceMemory: 55},
 		}),
+		recommendertest.StaticCapacity{},
 		time.Now,
 		sustainv1alpha1.RightSizingSpec{AutoscalerCoordination: sustainv1alpha1.AutoscalerCoordination{Enabled: true, ReplicaBudgetAnchor: &anchor}},
 		[]*inventory.Identity{{

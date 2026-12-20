@@ -27,6 +27,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	sustainv1alpha1 "github.com/noony/k8s-sustain/api/v1alpha1"
+	"github.com/noony/k8s-sustain/internal/capacity"
 	"github.com/noony/k8s-sustain/internal/config"
 	"github.com/noony/k8s-sustain/internal/controller"
 	"github.com/noony/k8s-sustain/internal/dashboard"
@@ -222,8 +223,9 @@ func simulate(t *testing.T, srv *dashboard.Server, name string) simulation {
 // simulate recommend what the controller's pass stores in the identity's
 // WorkloadRecommendation, from the same objects and inputs at the same
 // instant: with init containers excluded or not, for an owner-name group
-// coordinated against the HPA of one of its members, and for an identity Too
-// young at that instant. Every fetch either side makes is as of that instant,
+// coordinated against the HPA of one of its members and fitted to a largest
+// node smaller than its memory request, and for an identity Too young at that
+// instant. Every fetch either side makes is as of that instant,
 // under the settings and for the containers the controller's is, and the last
 // instant of a Simulation's history computes the stored Recommendation.
 func TestSimulationRecommendsWhatTheControllerStores(t *testing.T) {
@@ -246,8 +248,12 @@ func TestSimulationRecommendsWhatTheControllerStores(t *testing.T) {
 					recommender.WithCPUUsage(promclient.ContainerValues{"main": 1}),
 					recommender.WithMemoryUsage(promclient.ContainerValues{"main": 64 << 20}))
 
+			nodes := recommendertest.StaticCapacity{Capacity: capacity.Largest{
+				corev1.ResourceCPU: resource.MustParse("64"), corev1.ResourceMemory: resource.MustParse("70Mi"),
+			}}
+
 			r := controller.ReconcilerForTest(c, inputs)
-			r.Clock = clock
+			r.Clock, r.Capacity = clock, nodes
 			if _, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: "p"}}); err != nil {
 				t.Fatalf("reconcile: %v", err)
 			}
@@ -262,7 +268,7 @@ func TestSimulationRecommendsWhatTheControllerStores(t *testing.T) {
 			stored, storedFresh := statuses["web"], statuses["fresh"]
 			want := renderStored(stored.Containers)
 
-			srv := &dashboard.Server{Policies: governance.NewPolicyLister(nil), K8sClient: c, PromClient: noRunning{}, Inputs: inputs, Clock: clock, Logger: logr.Discard()}
+			srv := &dashboard.Server{Policies: governance.NewPolicyLister(nil), K8sClient: c, PromClient: noRunning{}, Inputs: inputs, Capacity: nodes, Clock: clock, Logger: logr.Discard()}
 			sim, simFresh := simulate(t, srv, "web"), simulate(t, srv, "fresh")
 			var batch struct {
 				Workloads []struct {
@@ -282,6 +288,9 @@ func TestSimulationRecommendsWhatTheControllerStores(t *testing.T) {
 			if names := slices.Sorted(maps.Keys(want)); slices.Contains(names, "migrate") == excludeInit || want["main"].CPURequest != "2200m" {
 				t.Errorf("stored containers %v, main %+v; want migrate only when init containers are recommended and main at 2200m: web-green's HPA",
 					names, want["main"])
+			}
+			if want["main"].MemoryRequest != "70Mi" || want["main"].MemoryLimit != "105Mi" {
+				t.Errorf("stored main %+v; want its 77Mi fitted to the 70Mi the largest node holds, and its limit 1.5 times that", want["main"])
 			}
 			if sim.Outcome != stored.Outcome || !maps.Equal(sim.Containers, want) || !equality.Semantic.DeepEqual(sim.Trace, stored.Trace) {
 				t.Errorf("simulation = %s %+v, want the stored %s %+v with its trace", sim.Outcome, sim.Containers, stored.Outcome, want)

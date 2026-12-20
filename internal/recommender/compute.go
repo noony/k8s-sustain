@@ -116,6 +116,9 @@ type Request struct {
 	// fetch asks for the identity's inputs, sized by containers: what
 	// ComputeRange reads the identity's history with.
 	fetch InputsRequest
+	// fit is what the node fit judges the containers against as one pod; nil
+	// when the stage does not run.
+	fit *podFit
 }
 
 func (r Request) Now() time.Time { return r.now }
@@ -145,13 +148,13 @@ func Compute(req Request) Result {
 		Recs:   make(map[string]workload.ContainerRecommendation, len(req.containers)),
 		Traces: make(map[string]sustainv1alpha1.ContainerTrace, len(req.containers)),
 	}
-	for _, c := range req.containers {
-		rec, tr, ok := computeContainer(c, req)
+	for _, cs := range sizeContainers(req) {
+		rec, tr, ok := cs.recommendation()
 		if !ok {
 			continue
 		}
-		res.Recs[c.Name] = rec
-		res.Traces[c.Name] = tr
+		res.Recs[cs.container.Name] = rec
+		res.Traces[cs.container.Name] = tr
 	}
 
 	switch {
@@ -165,24 +168,62 @@ func Compute(req Request) Result {
 	return res
 }
 
-// computeContainer sizes one container's CPU and memory. False when no
-// signal justified a request for either resource: the container is skipped
-// rather than recommended at the hard floor.
-func computeContainer(c corev1.Container, req Request) (workload.ContainerRecommendation, sustainv1alpha1.ContainerTrace, bool) {
-	cpu, cpuOK := size(cpuResource, c, req)
-	mem, memOK := size(memoryResource, c, req)
-	if !cpuOK && !memOK {
+// containerSizing is one container's sizing of each resource, with none for
+// a resource no signal justified a request for or whose request the Policy
+// keeps.
+type containerSizing struct {
+	container corev1.Container
+	resources map[resourceKind]*sizing
+	// justified says a signal justified a request for one resource at least.
+	justified bool
+}
+
+// sizeContainers runs req's containers through their chain, in three steps
+// over the whole pod: the request side of every container (requestSide), the
+// node fit, which judges the requests together, then the limit side of every
+// container (limitChain), so each limit derives from the fitted request.
+func sizeContainers(req Request) []containerSizing {
+	out := make([]containerSizing, len(req.containers))
+	for i, c := range req.containers {
+		out[i] = containerSizing{container: c, resources: make(map[resourceKind]*sizing, len(resourceKinds))}
+		for _, res := range resourceKinds {
+			s, justified := requestSide(res, c, req)
+			out[i].justified = out[i].justified || justified
+			if s != nil {
+				out[i].resources[res] = s
+			}
+		}
+	}
+	for _, res := range resourceKinds {
+		fitNodes(res, req.fit, out)
+	}
+	for i := range out {
+		for _, res := range resourceKinds {
+			if s := out[i].resources[res]; s != nil {
+				s.limitSide(res)
+			}
+		}
+	}
+	return out
+}
+
+// recommendation is the container's CPU and memory as a Recommendation
+// carries them. False when no signal justified a request for either
+// resource: the container is skipped rather than recommended at the hard
+// floor.
+func (cs containerSizing) recommendation() (workload.ContainerRecommendation, sustainv1alpha1.ContainerTrace, bool) {
+	if !cs.justified {
 		return workload.ContainerRecommendation{}, sustainv1alpha1.ContainerTrace{}, false
 	}
 
 	var rec workload.ContainerRecommendation
 	var tr sustainv1alpha1.ContainerTrace
-	if cpu != nil {
+	if cpu := cs.resources[cpuResource]; cpu != nil {
 		rec.CPURequest = &cpu.request
 		rec.CPULimit, rec.RemoveCPULimit = cpu.limit.recommendation()
 		tr.CPU = &cpu.trace
 	}
-	if mem != nil {
+	if mem := cs.resources[memoryResource]; mem != nil {
 		rec.MemoryRequest = &mem.request
 		rec.MemoryLimit, rec.RemoveMemoryLimit = mem.limit.recommendation()
 		tr.Memory = &mem.trace
@@ -190,10 +231,24 @@ func computeContainer(c corev1.Container, req Request) (workload.ContainerRecomm
 	return rec, tr, true
 }
 
+// sizing is one resource of one container on its way through the chain: its
+// request, final once the node fit ran, then its limit and trace.
 type sizing struct {
 	request resource.Quantity
 	limit   limit
 	trace   sustainv1alpha1.ResourceTrace
+
+	sc            stageContext
+	contributions []contributed
+	// winner is the contribution that set the request, -1 once an operator
+	// bound or the node fit replaced it.
+	winner int
+	// stages are the request side's stages after the signals', in order.
+	stages []sustainv1alpha1.TraceStage
+	// floor is what the node fit never lowers the request below: what the
+	// signals contributed, before headroom, or minAllowed if higher, and
+	// never more than the request itself (docs/adr/0014).
+	floor resource.Quantity
 }
 
 type contributed struct {
@@ -231,12 +286,12 @@ const (
 	stageClamp    = "clamp"
 )
 
-// size runs one container's resource through its chain: the request's stages
-// in their fixed order — the base signals, the adjusters, headroom and the
-// min/max clamp, then autoscaler coordination — then the limit's (limitChain).
+// requestSide runs one container's resource through the request's stages
+// that judge the container alone, in their fixed order: the base signals, the
+// adjusters, headroom and the min/max clamp, then autoscaler coordination.
 // justified is false when no signal justified a request; the sizing is nil
 // then, and when the Policy keeps the request.
-func size(res resourceKind, c corev1.Container, req Request) (_ *sizing, justified bool) {
+func requestSide(res resourceKind, c corev1.Container, req Request) (_ *sizing, justified bool) {
 	cfg := res.config(req.resources)
 	sc := stageContext{inputs: req.inputs, config: cfg, container: c, now: req.now}
 	contributions := contributionsTo(sc, res, base, adjuster)
@@ -255,16 +310,22 @@ func size(res resourceKind, c corev1.Container, req Request) (_ *sizing, justifi
 		winner = -1
 	}
 
-	out := &sizing{request: clamped}
-	out.trace.Request = append(stagesOf(contributions, sc, winner),
-		quantityStage(stageHeadroom, headroom), quantityStage(stageClamp, clamped))
+	out := &sizing{request: clamped, sc: sc, contributions: contributions, winner: winner}
+	out.stages = []sustainv1alpha1.TraceStage{quantityStage(stageHeadroom, headroom), quantityStage(stageClamp, clamped)}
 	if co != nil {
 		out.request = co.value
-		out.trace.Request = append(out.trace.Request, co.stage())
+		out.stages = append(out.stages, co.stage())
 	}
-	sc.request = &out.request
-	out.limit, out.trace.Limit = limitChain(res, sc)
+	out.floor = clamp(res.withHeadroom(value, nil), cfg.Requests.MinAllowed, &out.request)
 	return out, true
+}
+
+// limitSide closes the request side's trace on the final request, then runs
+// the limit's stages on it.
+func (s *sizing) limitSide(res resourceKind) {
+	s.trace.Request = append(stagesOf(s.contributions, s.sc, s.winner), s.stages...)
+	s.sc.request = &s.request
+	s.limit, s.trace.Limit = limitChain(res, s.sc)
 }
 
 // requestOf combines the request side's contributions, every base one before

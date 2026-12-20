@@ -90,6 +90,22 @@ func NewCached(runCtx, startCtx context.Context, scheme *runtime.Scheme) (_ clie
 	return cached, nil
 }
 
+// ManagerCache is how the controller's manager caches what it reads. Nodes are
+// kept without status.images, the list of every image a node has pulled: it
+// is most of a Node's size and nothing reads it.
+func ManagerCache() cache.Options {
+	return cache.Options{ByObject: map[client.Object]cache.ByObject{
+		&corev1.Node{}: {Transform: withoutImages},
+	}}
+}
+
+func withoutImages(obj any) (any, error) {
+	if node, ok := obj.(*corev1.Node); ok {
+		node.Status.Images = nil
+	}
+	return obj, nil
+}
+
 // OwnerChainDisableFor lists the owner-chain kinds NewCached reads straight
 // from the apiserver: each is read at most once per pod CREATE, so an
 // informer over every object of the kind would cost more than it saves.

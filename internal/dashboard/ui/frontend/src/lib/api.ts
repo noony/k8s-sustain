@@ -117,6 +117,7 @@ export interface PolicySpec {
       }
       autoscalerCoordination?: AutoscalerCoordination
       excludeInitContainers?: boolean
+      nodeFit?: NodeFit
     }
   }
   // top-level update map is also exposed by the backend (flat snapshot of spec.rightSizing.update.types)
@@ -313,11 +314,15 @@ export interface StoredRecommendation {
   trace?: Record<string, ContainerTrace>
 }
 
+/** Which node a pod's requests are fitted to. */
+export type NodeFit = 'Largest' | 'Disabled'
+
 /** The settings of a Policy's right-sizing spec that shape a Recommendation. */
 export interface SimulationSettings {
   resourcesConfigs: { cpu?: ResourceConfig; memory?: ResourceConfig }
   autoscalerCoordination: AutoscalerCoordination
   excludeInitContainers?: boolean
+  nodeFit?: NodeFit
 }
 
 export type Resource = keyof SimulationSettings['resourcesConfigs']

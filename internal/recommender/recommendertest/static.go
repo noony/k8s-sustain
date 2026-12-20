@@ -1,5 +1,6 @@
-// Package recommendertest provides an in-memory recommender.InputsFetcher for
-// tests of the packages that fetch recommendation inputs.
+// Package recommendertest provides an in-memory recommender.InputsFetcher and
+// recommender.Capacity for tests of the packages that assemble
+// recommendations.
 package recommendertest
 
 import (
@@ -9,6 +10,7 @@ import (
 	"time"
 
 	sustainv1alpha1 "github.com/noony/k8s-sustain/api/v1alpha1"
+	"github.com/noony/k8s-sustain/internal/capacity"
 	promclient "github.com/noony/k8s-sustain/internal/prometheus"
 	"github.com/noony/k8s-sustain/internal/recommender"
 )
@@ -191,4 +193,17 @@ func (s *StaticInputs) Requested(id promclient.WorkloadIdentity) bool {
 		}
 	}
 	return false
+}
+
+// StaticCapacity serves Capacity to every read, or fails every read with Err.
+// The zero value knows no capacity, so no identity is fitted to a node.
+type StaticCapacity struct {
+	Capacity capacity.Largest
+	Err      error
+}
+
+var _ recommender.Capacity = StaticCapacity{}
+
+func (c StaticCapacity) Largest(context.Context) (capacity.Largest, error) {
+	return c.Capacity, c.Err
 }

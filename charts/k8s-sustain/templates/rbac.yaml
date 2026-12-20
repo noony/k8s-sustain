@@ -70,6 +70,11 @@ rules:
   - apiGroups: [""]
     resources: [pods/eviction]
     verbs: [create]
+  # Nodes (read-only): a Recommendation is fitted to what the largest Ready,
+  # schedulable node can hold. Nodes are never created, cordoned or drained.
+  - apiGroups: [""]
+    resources: [nodes]
+    verbs: [get, list, watch]
   # HPA detection (read-only; listed per namespace for autoscaler coordination)
   - apiGroups: [autoscaling]
     resources: [horizontalpodautoscalers]
@@ -133,6 +138,11 @@ rules:
     verbs: [get, list, watch]
   - apiGroups: [""]
     resources: [namespaces, pods]
+    verbs: [get, list, watch]
+  # A Simulation is fitted to the largest node as the controller fits a
+  # Recommendation.
+  - apiGroups: [""]
+    resources: [nodes]
     verbs: [get, list, watch]
   - apiGroups: [""]
     resources: [events]

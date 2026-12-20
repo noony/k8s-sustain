@@ -25,6 +25,7 @@ const stageLabels: Record<string, string> = {
   headroom: 'With headroom',
   clamp: 'Min/max clamp',
   coordination: 'Autoscaler coordination',
+  nodeFit: 'Fit to the largest node',
   ...Object.fromEntries(limitModeOrder.map((m) => [m, limitModes[m].stageLabel])),
   guard: 'Limit raised to the request',
 }

@@ -24,6 +24,7 @@ spec:
   rightSizing:
     recommendOnly: false        # set true to dry-run just this policy
     excludeInitContainers: false
+    nodeFit: Largest            # Disabled leaves requests as computed
     update:
       types:
         deployment: Ongoing
@@ -166,6 +167,15 @@ formulas and detection rules.
 |-------|------|---------|-------------|
 | `enabled` | bool | `false` | Enables the overhead formula `(100 / hpa_target_pct) × 1.10` for CPU/memory resources targeted on `averageUtilization`. |
 | `replicaBudgetAnchor` | float (0.0–1.0) | unset | Optional. Enables CPU replica-budget correction. The fraction into `[minReplicas, maxReplicas]` at which the workload should sit at steady state (typical: `0.10`). When unset, replica correction is disabled. |
+
+### `spec.rightSizing.nodeFit`
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `nodeFit` | `Largest` \| `Disabled` | `Largest` | `Largest` keeps the requests of a pod within what the largest `Ready`, schedulable node can hold once its DaemonSet pods are served, never lowering a request below what its signals read nor below `minAllowed`. `Disabled` leaves requests as computed. DaemonSets are never fitted. |
+
+See [Node fit](../concepts/recommendation-pipeline.md#node-fit) for how the
+capacity is read and what the fit leaves alone.
 
 ### `spec.rightSizing.excludeInitContainers`
 

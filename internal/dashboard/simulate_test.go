@@ -14,6 +14,7 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	autoscalingv2 "k8s.io/api/autoscaling/v2"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/clock"
 	clocktesting "k8s.io/utils/clock/testing"
@@ -22,6 +23,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	sustainv1alpha1 "github.com/noony/k8s-sustain/api/v1alpha1"
+	"github.com/noony/k8s-sustain/internal/capacity"
 	"github.com/noony/k8s-sustain/internal/config"
 	"github.com/noony/k8s-sustain/internal/governance"
 	promclient "github.com/noony/k8s-sustain/internal/prometheus"
@@ -70,7 +72,7 @@ func newCoordinatedSimulateServer(t *testing.T) *Server {
 	inputs := recommendertest.NewStaticInputs().Set(
 		promclient.WorkloadIdentity{Namespace: "default", OwnerKind: "Deployment", OwnerName: "web"},
 		recommender.WithCPUUsage(promclient.ContainerValues{"main": 1}))
-	return &Server{Policies: governance.NewPolicyLister(nil), Clock: clock.RealClock{}, K8sClient: c, PromClient: &fakePromClient{}, Inputs: inputs, Logger: testLogger(t)}
+	return &Server{Policies: governance.NewPolicyLister(nil), Clock: clock.RealClock{}, K8sClient: c, PromClient: &fakePromClient{}, Inputs: inputs, Capacity: recommendertest.StaticCapacity{}, Logger: testLogger(t)}
 }
 
 // The override merges onto the governing Policy: what it leaves alone is the
@@ -114,6 +116,32 @@ func TestRunSimulation_StartsFromTheChosenPolicy(t *testing.T) {
 	}
 	if got := res.Containers["main"].CPURequest; res.Policy != "flat" || got != "1" {
 		t.Errorf("policy %q, cpu %q; want flat's uncoordinated 1 core", res.Policy, got)
+	}
+}
+
+// A Simulation is fitted to the largest node as the controller's
+// Recommendation is, and shows what the Policy would recommend with the fit
+// disabled.
+func TestRunSimulation_FitsTheLargestNodeUnlessTheOverrideDisablesIt(t *testing.T) {
+	srv := newCoordinatedSimulateServer(t)
+	srv.Capacity = recommendertest.StaticCapacity{Capacity: capacity.Largest{corev1.ResourceCPU: resource.MustParse("2")}}
+	web := simulateRequest{Namespace: "default", OwnerKind: "Deployment", OwnerName: "web"}
+
+	fitted, err := srv.runSimulation(context.Background(), web)
+	if err != nil {
+		t.Fatalf("runSimulation: %v", err)
+	}
+	if got := fitted.Containers["main"].CPURequest; got != "2" || fitted.Effective.NodeFit != sustainv1alpha1.NodeFitLargest {
+		t.Errorf("cpu = %q under nodeFit %q, want the coordinated 2200m fitted to the node's 2 cores under Largest", got, fitted.Effective.NodeFit)
+	}
+
+	web.Override = json.RawMessage(`{"nodeFit":"Disabled"}`)
+	unfitted, err := srv.runSimulation(context.Background(), web)
+	if err != nil {
+		t.Fatalf("runSimulation with the fit disabled: %v", err)
+	}
+	if got := unfitted.Containers["main"].CPURequest; got != "2200m" || unfitted.Effective.NodeFit != sustainv1alpha1.NodeFitDisabled {
+		t.Errorf("cpu = %q under nodeFit %q, want the coordinated 2200m under Disabled", got, unfitted.Effective.NodeFit)
 	}
 }
 

@@ -35,6 +35,17 @@ them would add a large, cloud-coupled surface that duplicates mature tooling.
 k8s-sustain deliberately stops at the pod boundary and hands the node layer to
 the tools below.
 
+## What k8s-sustain reads of the nodes
+
+k8s-sustain reads Nodes for one thing: the capacity of the largest `Ready`,
+schedulable node, so that a recommendation never asks for more than any node
+can hold (see [Node fit](recommendation-pipeline.md#node-fit)). It needs only
+`get`/`list`/`watch` on `nodes` for that. It still does not manage nodes: it
+never creates, resizes, cordons, drains or deletes one, and it does not choose
+instance types or node pools. A cluster whose large nodes are provisioned on
+demand is not sized down to the small nodes present at a given moment either:
+the fit never lowers a request below the usage it observed.
+
 ## Recommended node autoscalers
 
 === "AWS (EKS)"

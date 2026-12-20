@@ -54,6 +54,10 @@ type PolicyReconciler struct {
 	// Inputs fetches the recommendation inputs of a Policy's identities,
 	// live OOM kills included when it is decorated by recommender.WithLiveOOMs.
 	Inputs recommender.InputsFetcher
+	// Capacity reads what the largest node can hold, which a Policy's
+	// Recommendations are fitted to. Required: one capacity.Reader for the
+	// process, so every pass within its lifetime shares one read.
+	Capacity recommender.Capacity
 	// Clock dates a pass: its snapshot, the instant its recommendations are
 	// computed and its inputs fetched as of, and its records. The patcher's
 	// waits and ages run on it too. Required.
@@ -161,6 +165,9 @@ func (r *PolicyReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 
 	if r.Inputs == nil {
 		return ctrl.Result{}, fmt.Errorf("recommendation inputs fetcher not configured")
+	}
+	if r.Capacity == nil {
+		return ctrl.Result{}, fmt.Errorf("node capacity reader not configured")
 	}
 	if r.Clock == nil {
 		return ctrl.Result{}, fmt.Errorf("clock not configured")
