@@ -199,36 +199,64 @@ func TestNodeFit_ScalesContainersTogetherByOneFactor(t *testing.T) {
 }
 
 // The fit trims headroom only: a request is never lowered below what its
-// signals read, so usage above the largest node present stays the request.
+// signals read, here the OOM floor, and a request the fit set was set by no
+// signal.
 func TestNodeFit_NeverBelowWhatTheSignalsRead(t *testing.T) {
 	id := &inventory.Identity{Key: fitKey, Containers: named("app")}
 
-	res := computeOn(t, largest("4", "8Gi"), headroom(20), id,
-		recommender.WithCPUUsage(promclient.ContainerValues{"app": 6}),
+	res := computeOn(t, largest("4", "7Gi"), headroom(20), id,
+		recommender.WithCPUUsage(promclient.ContainerValues{"app": 3}),
 		recommender.WithMemoryUsage(promclient.ContainerValues{"app": 4096 * mi}),
-		recommender.WithOOMKills(map[string]recommender.OOM{"app": {Kills: 1, LimitBytes: 10240 * mi}}))
+		recommender.WithOOMKills(map[string]recommender.OOM{"app": {Kills: 1, LimitBytes: 5120 * mi}}))
 
 	rec, tr := res.Recs["app"], res.Traces["app"]
-	wantQuantity(t, "cpu request", rec.CPURequest, "6")
-	fit := tr.CPU.Request[len(tr.CPU.Request)-1]
-	if want := map[string]string{"capacity": "4", "podRequest": "7200m", "floor": "6", "candidates": "1"}; fit.Stage != "nodeFit" || !maps.Equal(fit.Facts, want) {
-		t.Errorf("cpu last stage = %+v, want the node fit held at its floor: %v", fit, want)
+	wantQuantity(t, "cpu request", rec.CPURequest, "3600m")
+	wantQuantity(t, "memory request", rec.MemoryRequest, "7Gi")
+	fit := tr.Memory.Request[len(tr.Memory.Request)-1]
+	if want := map[string]string{"capacity": "7Gi", "podRequest": "7373Mi", "candidates": "1"}; fit.Stage != "nodeFit" || !maps.Equal(fit.Facts, want) {
+		t.Errorf("memory last stage = %+v, want the node fit with %v", fit, want)
 	}
-	wantQuantity(t, "memory request", rec.MemoryRequest, "12Gi")
 	if oom, ok := recommender.TracedOOMFloor(tr); !ok || oom.Determined {
 		t.Errorf("OOM floor = %+v (%v), want it traced and not determining: the node fit set the request", oom, ok)
 	}
 }
 
-// A container its floor holds leaves the others to give up more, and floors
-// that alone exceed the capacity keep every request at its floor.
+// A pod is fitted only to a node that holds its floors, of both resources:
+// trimmed to any other it still would not fit, so it keeps what it wants when
+// there is none, and a node that holds less of what it wants wins over one
+// its floors do not fit.
+func TestNodeFit_OnlyANodeThatHoldsTheFloorsCounts(t *testing.T) {
+	id := &inventory.Identity{Key: fitKey, Containers: named("app")}
+	spec := headroom(10)
+	spec.ResourcesConfigs.Memory.Requests.Headroom = ptr.To[int32](100)
+	usage := []recommender.InputsOption{
+		recommender.WithCPUUsage(promclient.ContainerValues{"app": 9}),
+		recommender.WithMemoryUsage(promclient.ContainerValues{"app": 5120 * mi}),
+	}
+
+	res := computeOn(t, offering(offer("9500m", "7Gi"), offer("8", "10Gi")), spec, id, usage...)
+
+	wantQuantity(t, "cpu request", res.Recs["app"].CPURequest, "9500m")
+	wantQuantity(t, "memory request", res.Recs["app"].MemoryRequest, "7Gi")
+	stages := res.Traces["app"].CPU.Request
+	if want := map[string]string{"capacity": "9500m", "podRequest": "9900m", "candidates": "2"}; !maps.Equal(stages[len(stages)-1].Facts, want) {
+		t.Errorf("cpu node fit facts = %v, want %v", stages[len(stages)-1].Facts, want)
+	}
+
+	res = computeOn(t, offering(offer("8", "10Gi"), offer("16", "4Gi")), spec, id, usage...)
+
+	wantQuantity(t, "cpu request no node holds", res.Recs["app"].CPURequest, "9900m")
+	wantQuantity(t, "memory request no node holds", res.Recs["app"].MemoryRequest, "10Gi")
+	wantNoFit(t, res)
+}
+
+// A container its floor holds leaves the others to give up more.
 func TestNodeFit_FloorsHoldAndTheOthersGiveUpMore(t *testing.T) {
 	id := &inventory.Identity{Key: fitKey, Containers: named("busy", "idle")}
 	spec := headroom(100)
 	spec.ResourcesConfigs.CPU.Requests.MinAllowed = ptr.To(resource.MustParse("2"))
-	usage := recommender.WithCPUUsage(promclient.ContainerValues{"busy": 4, "idle": 0.5})
 
-	res := computeOn(t, largest("7", "64Gi"), spec, id, usage)
+	res := computeOn(t, largest("7", "64Gi"), spec, id, recommender.WithCPUUsage(promclient.ContainerValues{"busy": 4, "idle": 0.5}))
 
 	wantQuantity(t, "busy", res.Recs["busy"].CPURequest, "5")
 	wantQuantity(t, "idle", res.Recs["idle"].CPURequest, "2")
@@ -239,17 +267,18 @@ func TestNodeFit_FloorsHoldAndTheOthersGiveUpMore(t *testing.T) {
 		t.Errorf("idle stages = %v, want no node fit: its floor is its request", stageNames(st))
 	}
 
-	res = computeOn(t, largest("3", "64Gi"), spec, id, usage)
+	res = computeOn(t, largest("7", "64Gi"), spec, id, recommender.WithCPUUsage(promclient.ContainerValues{"busy": 4, "idle": 1.5}))
 
-	wantQuantity(t, "busy on a small cluster", res.Recs["busy"].CPURequest, "4")
-	wantQuantity(t, "idle on a small cluster", res.Recs["idle"].CPURequest, "2")
-	if got := res.Traces["busy"].CPU.Request[3].Facts["floor"]; got != "4" {
-		t.Errorf("busy floor fact = %q, want 4", got)
+	wantQuantity(t, "busy beside a held container", res.Recs["busy"].CPURequest, "5")
+	wantQuantity(t, "idle, held at minAllowed", res.Recs["idle"].CPURequest, "2")
+	if fit := res.Traces["idle"].CPU.Request[3]; fit.Facts["podRequest"] != "11" || fit.Facts["floor"] != "2" {
+		t.Errorf("idle node fit = %+v, want a pod asking for 11 cores held at its floor of 2", fit)
 	}
 }
 
 // minAllowed is a floor too, and a container the Policy sizes nothing of
-// counts with the request it declares.
+// counts with the request it runs with: the one it declares, or its limit
+// when it declares no request, as the apiserver completes it.
 func TestNodeFit_MinAllowedHoldsAndDeclaredRequestsCount(t *testing.T) {
 	declared := corev1.Container{Name: "agent", Resources: corev1.ResourceRequirements{
 		Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1")},
@@ -265,8 +294,18 @@ func TestNodeFit_MinAllowedHoldsAndDeclaredRequestsCount(t *testing.T) {
 		t.Errorf("podRequest = %q, want 5: app's 4 and agent's declared 1", got)
 	}
 
+	limited := corev1.Container{Name: "agent", Resources: corev1.ResourceRequirements{
+		Limits: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("2")},
+	}}
+	res = computeOn(t, largest("5", "64Gi"), spec, &inventory.Identity{Key: fitKey, Containers: []corev1.Container{{Name: "app"}, limited}}, usage)
+
+	wantQuantity(t, "app beside a container declaring a limit of 2 and no request", res.Recs["app"].CPURequest, "3")
+	if stages := res.Traces["app"].CPU.Request; len(stages) != 4 || stages[3].Facts["podRequest"] != "6" {
+		t.Errorf("cpu request stages = %+v, want a node fit of a pod asking for 6: app's 4 and the 2 agent's limit gives it", stages)
+	}
+
 	spec.ResourcesConfigs.CPU.Requests.MinAllowed = ptr.To(resource.MustParse("3500m"))
-	res = computeOn(t, largest("4", "64Gi"), spec, id, usage)
+	res = computeOn(t, largest("4500m", "64Gi"), spec, id, usage)
 
 	wantQuantity(t, "app under minAllowed", res.Recs["app"].CPURequest, "3500m")
 }
@@ -296,6 +335,22 @@ func TestNodeFit_SidecarsRunAlongsideAndInitContainersAlone(t *testing.T) {
 	}
 	wantQuantity(t, "app", res.Recs["app"].CPURequest, "3809m")
 	wantQuantity(t, "proxy", res.Recs["proxy"].CPURequest, "190m")
+}
+
+// An excluded sidecar declaring a limit and no request runs with its limit as
+// its request, and counts for it.
+func TestNodeFit_AnExcludedSidecarDeclaringOnlyALimitCountsForIt(t *testing.T) {
+	sidecar := corev1.Container{
+		Name: "proxy", RestartPolicy: ptr.To(corev1.ContainerRestartPolicyAlways),
+		Resources: corev1.ResourceRequirements{Limits: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("2")}},
+	}
+	id := &inventory.Identity{Key: fitKey, Containers: named("app"), InitContainers: []corev1.Container{sidecar}}
+	spec := headroom(100)
+	spec.ExcludeInitContainers = true
+
+	res := computeOn(t, largest("5", "64Gi"), spec, id, recommender.WithCPUUsage(promclient.ContainerValues{"app": 2}))
+
+	wantQuantity(t, "app beside the sidecar's 2 cores", res.Recs["app"].CPURequest, "3")
 }
 
 // The stage does not run for a Policy that disables it, for a DaemonSet,
@@ -390,13 +445,13 @@ func TestNodeFit_ANodeThatHoldsThePodWins(t *testing.T) {
 // An identity's pod must fit each of its members: each member's pod is fitted
 // to the node it keeps the most on among those its own pod template is
 // admitted on, and the capacity is the tightest of those. A member with no
-// node to land on bounds nothing, and an identity without a member asks
-// nothing of a node.
+// node to land on, or none that holds the pod's floors, bounds nothing, and
+// an identity without a member asks nothing of a node.
 func TestNodeFit_SeveralMembersFitTheTightestOfTheirNodes(t *testing.T) {
 	nodes := recommendertest.StaticCapacity{Nodes: []corev1.Node{
 		pool("small", "2", "64Gi"), pool("medium", "4", "64Gi"), pool("large", "16", "64Gi"),
 	}}
-	usage := recommender.WithCPUUsage(promclient.ContainerValues{"app": 6})
+	usage := recommender.WithCPUUsage(promclient.ContainerValues{"app": 3})
 	cases := []struct {
 		name    string
 		members []inventory.Member
@@ -410,8 +465,13 @@ func TestNodeFit_SeveralMembersFitTheTightestOfTheirNodes(t *testing.T) {
 		},
 		{
 			"members on different pools",
+			[]inventory.Member{pinned("api", "large"), pinned("api-canary", "medium")},
+			map[string]string{"capacity": "3960m", "candidates": "1"},
+		},
+		{
+			"a member whose pool does not hold what the pod uses beside one on the large pool",
 			[]inventory.Member{pinned("api", "large"), pinned("api-canary", "small")},
-			map[string]string{"capacity": "1980m", "candidates": "1"},
+			nil,
 		},
 		{
 			"members on overlapping pools",
@@ -433,14 +493,14 @@ func TestNodeFit_SeveralMembersFitTheTightestOfTheirNodes(t *testing.T) {
 			res := computeOn(t, nodes, headroom(50), id, usage)
 
 			if tc.want == nil {
-				wantQuantity(t, "cpu request", res.Recs["app"].CPURequest, "9")
+				wantQuantity(t, "cpu request", res.Recs["app"].CPURequest, "4500m")
 				wantNoFit(t, res)
 				return
 			}
-			wantQuantity(t, "cpu request", res.Recs["app"].CPURequest, "6")
+			wantQuantity(t, "cpu request", res.Recs["app"].CPURequest, "3960m")
 			stages := res.Traces["app"].CPU.Request
 			last := stages[len(stages)-1]
-			tc.want["podRequest"], tc.want["floor"] = "9", "6"
+			tc.want["podRequest"] = "4500m"
 			if last.Stage != "nodeFit" || !maps.Equal(last.Facts, tc.want) {
 				t.Errorf("cpu last stage = %+v, want the node fit with %v", last, tc.want)
 			}

@@ -86,7 +86,7 @@ Nothing is retained for:
 
 A retained resource has no time bound of its own: it lasts as long as the object's Recommendation is served. While another resource of the identity is still computed, each pass keeps `observedAt` and `servableUntil` moving, so the retained value stays until data returns. Once nothing is computed the outcome is `NoData` and the stamp stops moving. A DaemonSet's [variants](#schema) follow the same rule, each against its own stored values, as long as the variant has data for another resource. A variant with no data at all is not retained while the cluster has nodes of its size: it [loses its values](recommendation-pipeline.md#variants) and its pods get the Recommendation over all nodes.
 
-Two things follow. A [Simulation](../guides/dashboard.md#policy-simulator) retains nothing: it shows what the settings compute now, so it has no value for a resource the stored Recommendation retains. And the stages that judge the pod as a whole, the [node fit](recommendation-pipeline.md#node-fit) and the rounding to [integer CPU](recommendation-pipeline.md#integer-cpu), count a retained resource at what its container declares, not at the retained value.
+Two things follow. A [Simulation](../guides/dashboard.md#policy-simulator) retains nothing: it shows what the settings compute now, so it has no value for a resource the stored Recommendation retains. And the stages that judge the pod as a whole, the [node fit](recommendation-pipeline.md#node-fit) and the rounding to [integer CPU](recommendation-pipeline.md#integer-cpu), count a retained resource at the request its container declares, or at its limit when it declares no request, not at the retained value.
 
 ### A Recommendation is served only to its Policy
 

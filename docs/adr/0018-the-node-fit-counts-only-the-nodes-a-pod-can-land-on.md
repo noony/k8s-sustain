@@ -15,7 +15,7 @@ The node fit of 0014 bounded a pod by the cluster: per resource, the most any Re
 
 ## Decision
 
-**A pod is fitted to one node it can land on: among the nodes its pod template is admitted on, the one on which it keeps the most.**
+**A pod is fitted to one node it can land on: among the nodes its pod template is admitted on that hold what it uses, the one on which it keeps the most.**
 
 ### Which nodes count
 
@@ -25,14 +25,22 @@ The node fit of 0014 bounded a pod by the cluster: per resource, the most any Re
 
    The matching is done by the helpers Kubernetes publishes for it (`k8s.io/component-helpers`), not by code of ours.
 2. **A bare pod** is matched with its own spec.
-3. **An identity with several members must fit each of them.** Each member has its own candidates and its own node, and the pod is fitted to the tightest of the members' bounds, per resource. A member without a candidate bounds nothing. An identity without a member, Departed, asks nothing of a node: every node Ready long enough is a candidate.
+3. **An identity with several members must fit each of them.** Each member has its own candidates and its own node, and the pod is fitted to the tightest of the members' bounds, per resource. A member without a candidate, or with none that holds the pod's floors, bounds nothing. An identity without a member, Departed, asks nothing of a node: every node Ready long enough is a candidate.
 4. **No candidate means no capacity known.** Nothing is fitted, as when the cluster has no schedulable node. A pool scaled to zero is not a capacity of zero.
+5. **Only a candidate that holds the pod's floors counts.** The floors are those of 0014: what each container's signals read, before headroom, and `minAllowed`, both resources at once, with the containers the Policy does not size at the request they run with. The fit lowers no request below its floor, so a pod trimmed to a node that does not hold its floors fits neither that node nor any other; when no candidate holds them the pod is left as computed. This replaces 0014's requests held at their floors above the capacity, which now happens only to a DaemonSet's variant.
+6. **A container the Policy does not size counts for the request the apiserver gives it:** the one it declares, else the limit it declares.
 
 ### What a node offers
 
-1. **One node bounds both resources.** A candidate offers a pair: its free CPU and its free memory. The pod is fitted to the candidate with the highest `min(1, free CPU / wanted CPU, free memory / wanted memory)`, where wanted is what the pod asks before the fit; ties go to the higher sum of the two ratios, then to the larger CPU. A node that holds the pod as it is therefore always wins, and nothing is trimmed. The stage is handed the candidates' distinct pairs, without those another pair equals or exceeds on both resources, never node objects.
+1. **One node bounds both resources.** A candidate offers a pair: its free CPU and its free memory. The pod is fitted to the candidate, among those that hold its floors, with the highest `min(1, free CPU / wanted CPU, free memory / wanted memory)`, where wanted is what the pod asks before the fit; ties go to the same ratio taken with the CPU the pod asks once its integer CPU is rounded up (below), then to the higher sum of the two ratios, then to the larger CPU. A node that holds the pod as it is therefore always wins, and nothing is trimmed. The stage is handed the candidates' distinct pairs, without those another pair equals or exceeds on both resources, never node objects.
 2. **Mirror pods are subtracted** with the DaemonSet pods.
 3. **A margin of 1%** of what is left is kept back, per resource. It is a constant.
+
+### The node and integer CPU
+
+1. **The node is picked knowing what the rounding to integer CPU would ask of it.** Under a Policy that keeps integer CPU, each qualifying container whose own bounds (`maxAllowed`, a LimitRange's `max`) admit the next integer CPU counts for it in a second ratio, which breaks the ties of the first. When a candidate holds the pod with every such container rounded up, the pod is fitted to one that does and each is rounded up; otherwise, of the candidates that hold the pod as it is, the one with the most CPU wins. The order of the stages is unchanged, node fit, LimitRange, integer CPU, and the rounding stays within the node the fit picked, so the pod as recommended fits that node and the `nodeFit` and `integerCPU` stages of a trace speak of the same node.
+2. **Keeping what the pod wants comes before the integer.** The second ratio only breaks ties: a node on which the pod would give up more CPU or memory is never picked for the rounding.
+3. **The rounding never goes below the floor.** A request that cannot be rounded up is rounded down only to an integer CPU at or above the container's floor, and otherwise stays as it was, unrounded, with the bound that stopped it recorded (`bounded`). A pod that is not fitted is rounded without regard to any node.
 
 ### When a node starts counting
 
@@ -50,6 +58,8 @@ A DaemonSet's variants (0016) keep their own rule, the tightest node of their si
 - The scheduling rules that are not modelled still let a fitted pod stay unschedulable: pod affinity and anti-affinity, topology spread, the node affinity of a volume, host ports, extended resources and a runtime class's overhead. The apply step contains a pod that stays Pending, after the fact.
 - A new node takes 10 minutes to raise a Recommendation, and a node that flaps to NotReady starts its 10 minutes again.
 - Nodes an autoscaler could add are still not counted. The floor of 0014 remains what keeps a workload from being sized below its usage on the evidence of absent nodes, and a pool at zero leaves its pods unfitted rather than fitted to nothing.
+- A pod that uses more than any of its candidates holds keeps its headroom: it is unschedulable with or without it, and the first pass that sees a node holding its usage fits it again.
+- Under a Policy that keeps integer CPU, a container can end with a fractional request, at its usage, where no node or bound admits the integer above it. It then runs in the shared pool; an integer below its usage would have kept the exclusive cores and starved it.
 - The bound is a node the pod can run on, so a fitted pod fits a real node. In exchange a pod no candidate holds whole is trimmed on one resource to keep more of the other, where two independent bounds would have trimmed neither as much.
 - The margin lowers every bound by 1%, including a DaemonSet variant's.
 - The inventory carries, per member, what its pod template asks of a node. No new read and no new permission: Nodes and Pods were read already.
