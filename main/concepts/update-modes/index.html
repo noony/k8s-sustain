@@ -2168,7 +2168,7 @@
 <a id="__codelineno-2-6" name="__codelineno-2-6" href="#__codelineno-2-6"></a>kubectl<span class="w"> </span>get<span class="w"> </span>pods<span class="w"> </span>-n<span class="w"> </span>&lt;namespace&gt;<span class="w"> </span>-l<span class="w"> </span>&lt;workload-selector&gt;<span class="w"> </span><span class="se">\</span>
 <a id="__codelineno-2-7" name="__codelineno-2-7" href="#__codelineno-2-7"></a><span class="w">  </span>-o<span class="w"> </span><span class="nv">jsonpath</span><span class="o">=</span><span class="s1">'{range .items[*]}{.metadata.name}{"\t"}{.spec.containers[*].resources}{"\n"}{end}'</span>
 </code></pre></div>
-<p>The workload also gets a <code>ResourcesUpdated</code> event whenever the controller resizes or evicts at least one of its pods (<code>kubectl describe</code>).</p>
+<p>The workload also gets a <code>ResourcesUpdated</code> event whenever the controller resizes or evicts at least one of its pods (<code>kubectl describe</code>): one saying its pods were resized in place, another saying pods were evicted, each naming the containers whose resources changed.</p>
 <hr />
 <h2 id="recommend-only-mode">Recommend-only mode<a class="headerlink" href="#recommend-only-mode" title="Permanent link">&para;</a></h2>
 <p>Recommend-only is a dry-run that works independently of <code>OnCreate</code> or <code>Ongoing</code>, at two scopes:</p>

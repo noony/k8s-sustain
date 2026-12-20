@@ -3156,9 +3156,11 @@ subresource refuses a QoS class change, so the controller evicts on every
 Kubernetes version.</p>
 <p><strong>Expected:</strong></p>
 <ul>
-<li>The controller evicts <strong>one</strong> pod. The ReplicaSet's replacement, with the
-  recommendation injected by the webhook, is rejected by the API server for
-  exceeding the quota (<code>FailedCreate</code>), so no pod appears.</li>
+<li>The controller evicts <strong>one</strong> pod, which a <code>ResourcesUpdated</code> event on the
+  Deployment reports (<code>Evicted pods …</code>) although the reconcile then fails.
+  The ReplicaSet's replacement, with the recommendation injected by the
+  webhook, is rejected by the API server for exceeding the quota
+  (<code>FailedCreate</code>), so no pod appears.</li>
 <li>After <code>--recycle-replacement-timeout</code> the controller stops and the
   workload is Blocked (<code>patch</code>), with a Warning event saying the replacement
   was not created. The following reconciles find the Deployment short of a
@@ -3168,12 +3170,14 @@ Kubernetes version.</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-19-1" name="__codelineno-19-1" href="#__codelineno-19-1"></a><span class="c1"># two pods left, still at 100m</span>
 <a id="__codelineno-19-2" name="__codelineno-19-2" href="#__codelineno-19-2"></a>kubectl<span class="w"> </span>get<span class="w"> </span>pods<span class="w"> </span>-n<span class="w"> </span>scenario-quota-reject<span class="w"> </span>-l<span class="w"> </span><span class="nv">app</span><span class="o">=</span>stress<span class="w"> </span><span class="se">\</span>
 <a id="__codelineno-19-3" name="__codelineno-19-3" href="#__codelineno-19-3"></a><span class="w">  </span>-o<span class="w"> </span>custom-columns<span class="o">=</span>NAME:.metadata.name,CPU:.spec.containers<span class="o">[</span><span class="m">0</span><span class="o">]</span>.resources.requests.cpu,PHASE:.status.phase
-<a id="__codelineno-19-4" name="__codelineno-19-4" href="#__codelineno-19-4"></a><span class="c1"># why no replacement appears</span>
-<a id="__codelineno-19-5" name="__codelineno-19-5" href="#__codelineno-19-5"></a>kubectl<span class="w"> </span>get<span class="w"> </span>events<span class="w"> </span>-n<span class="w"> </span>scenario-quota-reject<span class="w"> </span>--field-selector<span class="w"> </span><span class="nv">reason</span><span class="o">=</span>FailedCreate
-<a id="__codelineno-19-6" name="__codelineno-19-6" href="#__codelineno-19-6"></a><span class="c1"># the controller stopping, and why</span>
-<a id="__codelineno-19-7" name="__codelineno-19-7" href="#__codelineno-19-7"></a>kubectl<span class="w"> </span>get<span class="w"> </span>events<span class="w"> </span>-n<span class="w"> </span>scenario-quota-reject<span class="w"> </span>--field-selector<span class="w"> </span><span class="nv">reason</span><span class="o">=</span>ReconciliationRetryScheduled
-<a id="__codelineno-19-8" name="__codelineno-19-8" href="#__codelineno-19-8"></a>kubectl<span class="w"> </span>logs<span class="w"> </span>-n<span class="w"> </span>k8s-sustain<span class="w"> </span>deploy/k8s-sustain<span class="w"> </span>--since<span class="o">=</span>15m<span class="w"> </span><span class="se">\</span>
-<a id="__codelineno-19-9" name="__codelineno-19-9" href="#__codelineno-19-9"></a><span class="w">  </span><span class="p">|</span><span class="w"> </span>grep<span class="w"> </span>-E<span class="w"> </span><span class="s1">'replacement not created|fewer live pods'</span>
+<a id="__codelineno-19-4" name="__codelineno-19-4" href="#__codelineno-19-4"></a><span class="c1"># the eviction</span>
+<a id="__codelineno-19-5" name="__codelineno-19-5" href="#__codelineno-19-5"></a>kubectl<span class="w"> </span>get<span class="w"> </span>events<span class="w"> </span>-n<span class="w"> </span>scenario-quota-reject<span class="w"> </span>--field-selector<span class="w"> </span><span class="nv">reason</span><span class="o">=</span>ResourcesUpdated
+<a id="__codelineno-19-6" name="__codelineno-19-6" href="#__codelineno-19-6"></a><span class="c1"># why no replacement appears</span>
+<a id="__codelineno-19-7" name="__codelineno-19-7" href="#__codelineno-19-7"></a>kubectl<span class="w"> </span>get<span class="w"> </span>events<span class="w"> </span>-n<span class="w"> </span>scenario-quota-reject<span class="w"> </span>--field-selector<span class="w"> </span><span class="nv">reason</span><span class="o">=</span>FailedCreate
+<a id="__codelineno-19-8" name="__codelineno-19-8" href="#__codelineno-19-8"></a><span class="c1"># the controller stopping, and why</span>
+<a id="__codelineno-19-9" name="__codelineno-19-9" href="#__codelineno-19-9"></a>kubectl<span class="w"> </span>get<span class="w"> </span>events<span class="w"> </span>-n<span class="w"> </span>scenario-quota-reject<span class="w"> </span>--field-selector<span class="w"> </span><span class="nv">reason</span><span class="o">=</span>ReconciliationRetryScheduled
+<a id="__codelineno-19-10" name="__codelineno-19-10" href="#__codelineno-19-10"></a>kubectl<span class="w"> </span>logs<span class="w"> </span>-n<span class="w"> </span>k8s-sustain<span class="w"> </span>deploy/k8s-sustain<span class="w"> </span>--since<span class="o">=</span>15m<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-19-11" name="__codelineno-19-11" href="#__codelineno-19-11"></a><span class="w">  </span><span class="p">|</span><span class="w"> </span>grep<span class="w"> </span>-E<span class="w"> </span><span class="s1">'replacement not created|fewer live pods'</span>
 </code></pre></div>
 <p>Raise the quota and the workload converges, one pod at a time:</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-20-1" name="__codelineno-20-1" href="#__codelineno-20-1"></a>kubectl<span class="w"> </span>patch<span class="w"> </span>resourcequota<span class="w"> </span>-n<span class="w"> </span>scenario-quota-reject<span class="w"> </span>cpu-requests<span class="w"> </span><span class="se">\</span>
@@ -3241,8 +3245,9 @@ leaves it out: apply it by name, on its own.</p>
   custom-columns command below both show <code>RUNS</code> equal to <code>SPEC</code> and no
   <code>VERDICT</code>. The controller logs one <code>evicting pod</code> line with
   <code>deferred for</code>, the fillers carry <code>Preempted</code> events, and the Deployment's
-  <code>ResourcesUpdated</code> events report pods resized in place first, then a single
-  <code>1 evicted</code>.</li>
+  <code>ResourcesUpdated</code> events tell the same: <code>Resized pods in place …</code> first,
+  then one <code>Evicted pods …</code>. A later <code>Resized pods in place …</code> is the
+  recommendation moving with the short window.</li>
 <li>Both pods end on ~<code>770m</code> and the workload is Safe.</li>
 </ul>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-23-1" name="__codelineno-23-1" href="#__codelineno-23-1"></a><span class="c1"># the node is full: cpu requests close to 100%</span>

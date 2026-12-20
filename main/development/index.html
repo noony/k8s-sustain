@@ -2252,6 +2252,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#events" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Events
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#apply-results-and-the-ledger" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -3060,6 +3071,17 @@
     <span class="md-ellipsis">
       
         Applying to a member
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#events" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Events
       
     </span>
   </a>
@@ -4287,15 +4309,22 @@ size and a TTL, not a new mechanism.</p>
 <p>The Patcher reads time from one clock (<code>workload.WithClock</code>, the reconciler's <code>Clock</code> in production): the wait for a replacement and its polls, how long a pod has been unschedulable, and how long a resize has been deferred. Tests give it a fake clock and never sleep for a deadline.</p>
 <p>A pass that evicts waits for each replacement, for up to <code>--recycle-replacement-timeout</code>, and the pods it listed before the wait are no longer what the cluster holds after it: the eviction frees room on the node, so the kubelet enacts resizes it had deferred, and pods end or are replaced meanwhile. No pod is judged or counted on a read older than the last wait. <code>waitForReplacement</code> returns the member's pods as its last poll read them, the read the live count already came from, and <code>recycle</code> carries on with those (<code>changes.asOf</code>), for the pods it has yet to judge and for the ones the stale count reads. A pod gone meanwhile is left out of both; an evicted one stays in the count, where it stands for its replacement. <code>resizeInPlaceOnly</code> never waits, so it judges every pod as listed.</p>
 <p>The controller keeps what Apply does not decide: shutdown, the fetch failure (<code>prometheus</code>) and the unstored Recommendation (<code>store</code>), on which it fails the member without calling Apply, the <code>AutoscalerDetected</code> and <code>ResourcesUpdated</code> events, and the member's result for the ledger.</p>
+<h4 id="events">Events<a class="headerlink" href="#events" title="Permanent link">&para;</a></h4>
+<p>The recorder (<code>k8s.io/client-go/tools/events</code>) does not store an event it takes for a repeat: its key (<code>getKey</code>) is the type, the reason, the action, the reporting controller and the references to the regarding and related objects, the regarding object's <code>resourceVersion</code> included, and never the note. A second event with the key of one it still holds (an entry lasts 6 to 12 minutes after its last occurrence) only raises that Event's <code>series.count</code>, under the note of the first. Two rules follow, for every <code>Eventf</code> call:</p>
+<ul>
+<li>What must not be folded together differs by its action. <code>ResourcesUpdated</code> is emitted per way the pass changed pods (<code>reportChanges</code>): action <code>Resize</code> for the pods resized in place, <code>Evict</code> for the pods evicted, one of each when a pass does both, and whatever the member's result, since a pass that fails after an eviction has evicted. The ledger's Warnings carry the step that failed as their action (<code>Fetch</code>, <code>Recycle</code>, <code>Resize</code>, <code>Store</code>).</li>
+<li>A note holds nothing that differs from one occurrence to the next: no pod count, no attempt, no retry time, no replica range. Those go to the log line beside the event (<code>ledger.Event</code> carries <code>Attempt</code> and <code>RetryAt</code> for it). An error text is the exception the Warnings keep: a counted Warning shows the error of its first occurrence.</li>
+</ul>
+<p>The controller's tests read events from a verbose <code>FakeRecorder</code>, as <code>&lt;type&gt; &lt;reason&gt; &lt;action&gt; &lt;note&gt;</code>.</p>
 <h4 id="apply-results-and-the-ledger">Apply results and the ledger<a class="headerlink" href="#apply-results-and-the-ledger" title="Permanent link">&para;</a></h4>
 <p>The apply step keeps no retry or health state. It returns exactly one <code>applyResult</code> per live member (<code>workload_reconcile.go</code>), which holds the <code>ledger.Result</code> the ledger settles and the changes the Policy's thresholds withheld, mapped from Apply's <code>Result</code> where it called Apply: applied (done or counted-only, with its pod counts), nothing to apply (idle), uncounted (a counted-only result without counts, which is not a failure: backing it off would leave the identity unfetched and freeze the Recommendation the webhook reads), skipped (retry backoff, or shutdown), or failed on a step (<code>workload.Step</code>: <code>prometheus</code>, <code>patch</code>, <code>resize</code>, or <code>store</code> for a member withheld because its Recommendation could not be stored).</p>
 <p><code>Reconcile</code> hands the member results of every live identity in the pass's report to the ledger (<code>Ledger.Settle</code> in <code>internal/ledger</code>), the one place a verdict is taken. It holds, per member, keyed by kind, namespace and name (<code>ledger.MemberKey</code>), whether it is Blocked and on which step, its last measured pod counts and when its retry is due, and, per Policy, the members its last pass reported. It answers whether a member may run this pass (<code>MayRun</code>), each identity's <a href="#identity-health">health</a>, the Warning each result calls for, and when the next pass is due (<code>RequeueAfter</code>):</p>
 <ul>
 <li>A failure is shutdown, and records nothing, only when the reconcile's own context has ended. The pass decides it once, after the apply step, for live members and departed identities alike: a pass cut short by shutdown turns every failed member into a skipped one before the ledger sees it, and fails no departed identity. An error that merely wraps <code>context.DeadlineExceeded</code>, as a Prometheus call that ran out of its own timeout does, is a transient failure.</li>
 <li><code>permanentError</code> classifies the rest: an <code>Apply</code> refusal (<code>workload.ErrRefused</code>), or an API rejection other than 404, 409 and 429 anywhere in the error tree (one forbidden pod among several pod errors is enough), is permanent; everything else is transient. A 409 Conflict is an optimistic-concurrency loss the next attempt re-reads past, and a 404 an object deleted since it was read: a <code>WorkloadRecommendation</code> deleted between its claim and its record is re-created by the next claim.</li>
-<li>A transient failure backs off (30s, doubling with each consecutive transient failure, to 5m) and emits <code>ReconciliationRetryScheduled</code> on every attempt, naming the attempt and when the retry is due. A permanent one never backs off and does not grow the backoff: a transient failure after it waits 30s again, so a fixed cause is picked up at the next pass, and emits <code>ReconciliationFailed</code> only when the member enters it.</li>
+<li>A transient failure backs off (30s, doubling with each consecutive transient failure, to 5m) and emits <code>ReconciliationRetryScheduled</code> on every attempt, with the same note each time (see <a href="#events">Events</a>); the attempt and when the retry is due are in the pass's log line. A permanent one never backs off and does not grow the backoff: a transient failure after it waits 30s again, so a fixed cause is picked up at the next pass, and emits <code>ReconciliationFailed</code> only when the member enters it.</li>
 <li>Every failure counts toward the pass's failures and leaves the member Blocked until a later result other than skipped clears it.</li>
-<li><code>Reconcile</code> requeues at the reconcile interval or at the earliest due retry of the live members the pass reported, whichever comes first, so the time a retry event names is a time a pass runs. A pass that failed to list its workloads (<code>ListFailed</code>) has no report: the ledger reads the live members of the Policy's last pass, and requeues no sooner than the base retry delay (30s) (<code>RequeueAfterListFailure</code>), since a retry already due cannot run until a pass lists again. Its <code>Ready</code> condition is False while an identity failed this pass or any of its identities is Blocked, so a pass that skipped a backed-off member never reports every workload processed. Its counts are of identities: one with any member failed counts once. The <code>For(&amp;Policy{})</code> watch passes only generation changes, so the controller's own status write does not start a pass.</li>
+<li><code>Reconcile</code> requeues at the reconcile interval or at the earliest due retry of the live members the pass reported, whichever comes first, so a retry runs when it is due. A pass that failed to list its workloads (<code>ListFailed</code>) has no report: the ledger reads the live members of the Policy's last pass, and requeues no sooner than the base retry delay (30s) (<code>RequeueAfterListFailure</code>), since a retry already due cannot run until a pass lists again. Its <code>Ready</code> condition is False while an identity failed this pass or any of its identities is Blocked, so a pass that skipped a backed-off member never reports every workload processed. Its counts are of identities: one with any member failed counts once. The <code>For(&amp;Policy{})</code> watch passes only generation changes, so the controller's own status write does not start a pass.</li>
 </ul>
 <p>The ledger takes an injected clock (<code>k8s.io/utils/clock</code>), so tests drive backoff with a fake clock instead of sleeping. It does not import the controller: it takes its own results, <code>ledger.Result</code> (a member key, what the pass did as a <code>ledger.ResultKind</code>, the pod counts, the failed <code>workload.Step</code> and its error) and labels its Warnings and the Blocked reason with the step. Departed identities have no members and never reach it: the pass decides once whether a departed identity failed (its fetch or its record did, and the pass was not cut short by shutdown), and both the count of failed identities (<code>passReport.failed</code>) and its <code>wlr_refresh_total</code> outcome read that one field of its report entry, so <code>error</code> is exactly a departed identity counted as failed.</p>
 <h4 id="container-injection">Container injection<a class="headerlink" href="#container-injection" title="Permanent link">&para;</a></h4>
