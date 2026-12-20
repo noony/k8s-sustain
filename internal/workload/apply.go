@@ -59,7 +59,8 @@ type ApplySettings struct {
 	// count the pods still waiting for a rollout to pick up the
 	// Recommendation.
 	DryRun bool
-	// Tolerance withholds decreases below the Policy's downsize threshold.
+	// Tolerance withholds decreases below the Policy's downsize threshold, and
+	// evictions for request increases below its upsize threshold.
 	Tolerance Tolerance
 	// IgnoreSafeToEvict evicts pods annotated safe-to-evict=false.
 	IgnoreSafeToEvict bool
@@ -139,19 +140,36 @@ type Result struct {
 	// Containers names, sorted, the containers whose resources changed on a
 	// pod resized or evicted.
 	Containers []string
-	// Suppressed counts, per resource ("cpu", "memory"), the pods whose
-	// decrease the Tolerance withheld.
-	Suppressed map[string]int
+	// Suppressed counts the pods on which the Tolerance withheld a change, by
+	// resource and direction.
+	Suppressed map[Suppression]int
 }
+
+// Suppression is a change the Tolerance withheld from a pod: a decrease below
+// the downsize threshold, or a request increase below the upsize threshold
+// that the pass left unapplied, the pod being neither resized nor evicted for
+// it.
+type Suppression struct {
+	Resource  corev1.ResourceName
+	Direction Direction
+}
+
+// Direction is which way a suppressed change goes.
+type Direction string
+
+const (
+	Decrease Direction = "decrease"
+	Increase Direction = "increase"
+)
 
 // Changed counts the pods resized in place or evicted.
 func (r Result) Changed() int { return len(r.Resized) + len(r.Evicted) }
 
-func (r *Result) countSuppressed(resource string) {
+func (r *Result) countSuppressed(resource corev1.ResourceName, direction Direction) {
 	if r.Suppressed == nil {
-		r.Suppressed = map[string]int{}
+		r.Suppressed = map[Suppression]int{}
 	}
-	r.Suppressed[resource]++
+	r.Suppressed[Suppression{Resource: resource, Direction: direction}]++
 }
 
 // Apply drives a member's pods toward recs, the identity's Recommendation,

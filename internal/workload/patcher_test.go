@@ -88,8 +88,9 @@ func qtyp(s string) *resource.Quantity { q := resource.MustParse(s); return &q }
 
 // A pod counts stale when a request differs from the Recommendation by more
 // than the Policy tolerates, in a regular or a sidecar container. A classic init
-// container has already exited, and a change to limits alone waits for the
-// pod's replacement: neither is drift.
+// container has already exited, and a change to limits alone or a request
+// increase below the upsize threshold waits for the pod's replacement: none of
+// them is drift.
 func TestApply_StaleCount(t *testing.T) {
 	cpu := func(request, limit string) corev1.ResourceRequirements {
 		r := corev1.ResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse(request)}}
@@ -121,6 +122,8 @@ func TestApply_StaleCount(t *testing.T) {
 		{name: "a changed limit alone", app: cpu("100m", "200m"), recs: map[string]ContainerRecommendation{"app": {CPURequest: qtyp("100m"), CPULimit: qtyp("400m")}}},
 		{name: "a removed limit alone", app: cpu("100m", "500m"), recs: map[string]ContainerRecommendation{"app": {CPURequest: qtyp("100m"), RemoveCPULimit: true}}},
 		{name: "a request the tolerance withholds", app: cpu("200m", ""), recs: map[string]ContainerRecommendation{"app": {CPURequest: qtyp("195m")}}},
+		{name: "a request rising by less than the upsize threshold", app: cpu("200m", ""), recs: map[string]ContainerRecommendation{"app": {CPURequest: qtyp("209m")}}},
+		{name: "a request rising by the upsize threshold", app: cpu("200m", ""), recs: map[string]ContainerRecommendation{"app": {CPURequest: qtyp("210m")}}, wantStale: 1},
 		{
 			name: "a limit raised with its rising request", app: cpu("100m", "200m"),
 			recs: map[string]ContainerRecommendation{"app": {CPURequest: qtyp("300m"), CPULimit: qtyp("300m")}}, wantStale: 1,
@@ -1301,24 +1304,8 @@ func TestApply_SuppressesSmallDecrease(t *testing.T) {
 		t.Fatalf("sub-threshold decrease must not evict, got %v", evicted)
 	}
 	// The controller's suppression metric is fed from this count.
-	if want := map[string]int{"cpu": 1}; !maps.Equal(out.Suppressed, want) {
+	if want := (map[Suppression]int{{corev1.ResourceCPU, Decrease}: 1}); !maps.Equal(out.Suppressed, want) {
 		t.Fatalf("suppressed = %v, want %v", out.Suppressed, want)
-	}
-}
-
-func TestApply_AppliesIncrease(t *testing.T) {
-	pod := runningPod("p", corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("1000m")})
-	var evicted []string
-	c := clusterOf(t, testMember()).WithObjects(pod).
-		WithInterceptorFuncs(evictionInterceptor(&evicted)).Build()
-	p := New(c, false, testEvictionOpts()...)
-	recs := map[string]ContainerRecommendation{"app": {CPURequest: qtyp("1010m")}}
-
-	if err := p.Apply(context.Background(), testMember(), recs, ApplySettings{Tolerance: tol5}).Err; err != nil {
-		t.Fatalf("Apply: %v", err)
-	}
-	if len(evicted) != 1 {
-		t.Fatalf("increase must recycle, got %v", evicted)
 	}
 }
 
@@ -1350,7 +1337,7 @@ func TestApply_InPlaceOnly_SuppressesSmallDecrease(t *testing.T) {
 	if out.Changed() != 0 {
 		t.Errorf("resized count = %d, want 0", out.Changed())
 	}
-	if want := map[string]int{"cpu": 1}; !maps.Equal(out.Suppressed, want) {
+	if want := (map[Suppression]int{{corev1.ResourceCPU, Decrease}: 1}); !maps.Equal(out.Suppressed, want) {
 		t.Fatalf("suppressed = %v, want %v", out.Suppressed, want)
 	}
 }
@@ -1396,7 +1383,7 @@ func TestApply_InPlaceOnly_MixedRecAppliesCrossingDimensionOnly(t *testing.T) {
 	if got.Memory().Cmp(resource.MustParse("1Gi")) != 0 {
 		t.Errorf("memory request = %s, want 1Gi unchanged (sub-threshold decrease suppressed)", got.Memory().String())
 	}
-	if want := map[string]int{"memory": 1}; !maps.Equal(out.Suppressed, want) {
+	if want := (map[Suppression]int{{corev1.ResourceMemory, Decrease}: 1}); !maps.Equal(out.Suppressed, want) {
 		t.Fatalf("suppressed = %v, want %v (memory only)", out.Suppressed, want)
 	}
 }

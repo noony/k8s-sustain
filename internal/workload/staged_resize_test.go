@@ -3,6 +3,7 @@ package workload
 import (
 	"context"
 	"errors"
+	"maps"
 	"slices"
 	"testing"
 	"time"
@@ -302,6 +303,95 @@ func TestApply_ChangedRecommendationOnAStagedResize(t *testing.T) {
 			}
 			if want := (PodCounts{Total: 1, Stale: tc.wantStale}); out.Pods != want {
 				t.Errorf("counts = %+v, want %+v", out.Pods, want)
+			}
+		})
+	}
+}
+
+// A staged resize that raises a request by less than the upsize threshold,
+// measured from what the kubelet enacted, is no more a reason to evict a pod
+// than the same increase was before it was submitted (docs/adr/0012):
+// whatever the kubelet's verdict and however long it has stood, the pod is
+// neither evicted nor stale, and the increase is counted as suppressed. At the
+// threshold the verdict counts as for any request.
+//
+// The spec carries 200m: under tol5 a raise from 195m is below the threshold
+// of 10m, and one from 190m is at it.
+func TestApply_StagedSmallIncreaseNeverEvicts(t *testing.T) {
+	small, atThreshold := cpuResources("195m", "400m"), cpuResources("190m", "400m")
+	held := map[Suppression]int{{corev1.ResourceCPU, Increase}: 1}
+	const overdue = 3 * time.Hour
+	for _, tc := range []struct {
+		name string
+		// kind defaults to Deployment.
+		kind    string
+		verdict string
+		running *corev1.ResourceRequirements
+		// request is the Recommendation's, the staged 200m when empty.
+		request string
+		// tol defaults to tol5.
+		tol            *Tolerance
+		wantEvicted    bool
+		wantResized    bool
+		wantStale      int
+		wantSuppressed map[Suppression]int
+	}{
+		{name: "infeasible", verdict: corev1.PodReasonInfeasible, running: small, wantSuppressed: held},
+		{name: "errored", verdict: corev1.PodReasonError, running: small, wantSuppressed: held},
+		{name: "deferred for hours", verdict: corev1.PodReasonDeferred, running: small, wantSuppressed: held},
+		{name: "infeasible on a Job", kind: "Job", verdict: corev1.PodReasonInfeasible, running: small, wantSuppressed: held},
+		{name: "infeasible, at the threshold", verdict: corev1.PodReasonInfeasible, running: atThreshold, wantEvicted: true},
+		{name: "deferred for hours, at the threshold", verdict: corev1.PodReasonDeferred, running: atThreshold, wantEvicted: true},
+		{name: "infeasible on a Job, at the threshold", kind: "Job", verdict: corev1.PodReasonInfeasible, running: atThreshold, wantStale: 1},
+		{name: "infeasible, the upsize threshold at zero", verdict: corev1.PodReasonInfeasible, running: small, tol: &Tolerance{Downsize: bands5}, wantEvicted: true},
+		// What the pod runs is not reported: nothing shows the raise is small.
+		{name: "infeasible, nothing reported", verdict: corev1.PodReasonInfeasible, wantEvicted: true},
+		{name: "infeasible, the Recommendation 3m higher", verdict: corev1.PodReasonInfeasible, running: small, request: "203m", wantResized: true},
+		{name: "infeasible, the Recommendation past the threshold", verdict: corev1.PodReasonInfeasible, running: small, request: "250m", wantResized: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			kind := tc.kind
+			if kind == "" {
+				kind = "Deployment"
+			}
+			m, pod, objs := stagedFixture(t, kind)
+			if tc.verdict == corev1.PodReasonError {
+				errored(pod)
+			} else {
+				pendingSince(pod, tc.verdict, stagedNow.Add(-overdue))
+			}
+			pod.Status.ContainerStatuses = []corev1.ContainerStatus{{Name: "app", Resources: tc.running}}
+			recs := stagedRecs
+			if tc.request != "" {
+				recs = map[string]ContainerRecommendation{"app": {CPURequest: qtyp(tc.request), CPULimit: qtyp("400m")}}
+			}
+			tol := tol5
+			if tc.tol != nil {
+				tol = *tc.tol
+			}
+			var acts podActions
+			p := New(acts.client(t, objs...), true, WithClock(clocktesting.NewFakeClock(stagedNow)), WithResizeDeferredTimeout(deferredTimeout))
+
+			out := p.Apply(context.Background(), m, recs, ApplySettings{Tolerance: tol})
+
+			if out.Kind != ResultDone {
+				t.Fatalf("result = kind %v err %v, want done", out.Kind, out.Err)
+			}
+			var wantEvicted, wantResized []string
+			if tc.wantEvicted {
+				wantEvicted = []string{"p"}
+			}
+			if tc.wantResized {
+				wantResized = []string{"p"}
+			}
+			if !slices.Equal(acts.evicted, wantEvicted) || !slices.Equal(acts.resized, wantResized) {
+				t.Errorf("evicted %v resized %v, want evicted %v resized %v", acts.evicted, acts.resized, wantEvicted, wantResized)
+			}
+			if want := (PodCounts{Total: 1, Stale: tc.wantStale}); out.Pods != want {
+				t.Errorf("counts = %+v, want %+v", out.Pods, want)
+			}
+			if !maps.Equal(out.Suppressed, tc.wantSuppressed) {
+				t.Errorf("suppressed = %v, want %v", out.Suppressed, tc.wantSuppressed)
 			}
 		})
 	}

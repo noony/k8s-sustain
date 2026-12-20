@@ -77,8 +77,9 @@ and [Bare pods](../concepts/in-place-updates.md#bare-pods).
 
 An in-place **memory** resize can restart the container, which for an Airflow
 task means losing in-flight work. The
-[downsize threshold](../concepts/update-modes.md#downsize-threshold) bounds how
-often it fires. If your tasks cannot tolerate a restart, use `pod: OnCreate`.
+[downsize threshold](../concepts/update-modes.md#downsize-and-upsize-thresholds)
+bounds how often a decrease triggers one; an increase is resized whatever its
+size. If your tasks cannot tolerate a restart, use `pod: OnCreate`.
 
 **Group membership.** A pod is a member of the identity when it has no
 controller `ownerReference` and a valid `owner-name`. It is governed by the

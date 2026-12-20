@@ -220,6 +220,23 @@ func (c *changes) asOf(pods, latest []*corev1.Pod) []*corev1.Pod {
 	return out
 }
 
+// suppressedDecreases counts, once per resource, the decreases of recs the
+// downsize threshold withheld on the pod of plan.
+func (c *changes) suppressedDecreases(recs map[string]ContainerRecommendation, plan podPlan) {
+	for _, name := range suppressedDecreases(recs, plan.recs) {
+		c.res.countSuppressed(name, Decrease)
+	}
+}
+
+// heldIncreases counts, once per resource, the small request increases left
+// unapplied on the pod of plan, which the pass did not evict and of which it
+// resized the containers written.
+func (c *changes) heldIncreases(plan podPlan, written []string) {
+	for _, name := range plan.heldIncreases(written) {
+		c.res.countSuppressed(name, Increase)
+	}
+}
+
 // result is the pass's Result, counted against pods unless it failed.
 func (c *changes) result(pods []*corev1.Pod, recs map[string]ContainerRecommendation, tol Tolerance, err error) (Result, error) {
 	c.res.Containers = slices.Sorted(maps.Keys(c.containers))
@@ -252,7 +269,7 @@ func (p *Patcher) resizeInPlaceOnly(ctx context.Context, pods []*corev1.Pod, rec
 			continue
 		}
 		plan := planFor(pod, recs, s.Tolerance)
-		observeSuppressed(recs, plan.recs, c.res.countSuppressed)
+		c.suppressedDecreases(recs, plan)
 		processed++
 		if why := p.givenUp(plan); why != "" {
 			logger.Info("staged in-place resize of a request given up on, the pod keeps its resources until it ends", "pod", pod.Name, "reason", why)
@@ -262,6 +279,7 @@ func (p *Patcher) resizeInPlaceOnly(ctx context.Context, pods []*corev1.Pod, rec
 		if err != nil {
 			errs = append(errs, fmt.Errorf("pod %s: %w", pod.Name, err))
 		}
+		c.heldIncreases(plan, written)
 		if len(written) > 0 {
 			c.resized(pod, written, plan)
 		}
@@ -284,7 +302,7 @@ type unapplyStrategy struct {
 }
 
 // resizePodInPlaceNoEvict mirrors patchPodInPlace but never evicts, for
-// in-place-only kinds and for a change to limits alone: a pod it cannot
+// in-place-only kinds and for a change that never evicts: a pod it cannot
 // resize keeps its resources until it is replaced.
 func (p *Patcher) resizePodInPlaceNoEvict(ctx context.Context, pod *corev1.Pod, plan podPlan) ([]string, error) {
 	written, _, err := p.resizePodInPlaceWith(ctx, pod, plan, unapplyStrategy{
@@ -310,7 +328,7 @@ func (p *Patcher) resizePodInPlaceWith(ctx context.Context, pod *corev1.Pod, pla
 		case staged.unenacted():
 			logger.Info("staged in-place resize of a request not enacted, left to the kubelet", "verdict", staged.verdict)
 		case staged.verdict != "":
-			logger.Info("the staged resize changes limits alone, left to the kubelet or the pod's replacement", "verdict", staged.verdict)
+			logger.Info("the staged resize is one a pod is never evicted for, left to the kubelet or the pod's replacement", "verdict", staged.verdict)
 		default:
 			logger.V(1).Info("pod already at target resources, no in-place patch needed")
 		}
@@ -382,7 +400,7 @@ func (p *Patcher) recycle(ctx context.Context, rule applyRule, m Member, pods []
 		}
 		// Plan per pod: siblings may carry different current allocations.
 		plan := planFor(pod, recs, s.Tolerance)
-		observeSuppressed(recs, plan.recs, c.res.countSuppressed)
+		c.suppressedDecreases(recs, plan)
 		var (
 			written []string
 			evicted bool
@@ -398,19 +416,22 @@ func (p *Patcher) recycle(ctx context.Context, rule applyRule, m Member, pods []
 		// passes must not keep a pod from its eviction.
 		case why != "":
 			evicted, err = p.submitEviction(ctx, pod, why, gate)
-		case inPlace && plan.change == limitChange:
+		case inPlace && plan.change == nonEvictingChange:
 			written, err = p.resizePodInPlaceNoEvict(ctx, pod, plan)
 		case inPlace:
 			written, evicted, err = p.patchPodInPlace(ctx, pod, plan, gate)
 		// A pod that is not Running cannot be resized in place, so one whose
-		// spec differs is evicted in both modes: one stuck Pending on an
+		// requests change is evicted in both modes: one stuck Pending on an
 		// oversized request is exactly what the webhook should re-inject.
 		case plan.change == requestChange:
 			evicted, err = p.submitEviction(ctx, pod, "stale resources", gate)
-		case plan.change == limitChange:
-			logger.V(1).Info("only limits differ, left to the pod's replacement", "pod", pod.Name)
+		case plan.change == nonEvictingChange:
+			logger.V(1).Info("only limits differ or requests rise by less than the upsize threshold, left to the pod's replacement", "pod", pod.Name)
 		default:
 			logger.V(1).Info("pod already running recommended resources, eviction skipped", "pod", pod.Name)
+		}
+		if !evicted {
+			c.heldIncreases(plan, written)
 		}
 		// The loop goes on past a refused eviction: the gate holds back
 		// evictions alone, and the pods after this one may resize in place.

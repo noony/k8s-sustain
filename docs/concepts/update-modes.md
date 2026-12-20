@@ -21,7 +21,7 @@ spec:
 - Existing running pods are **not** affected — only newly created pods receive the recommendation
 - If the webhook is unavailable, the pod is admitted without resource injection (`failurePolicy: Ignore`)
 - The controller still computes a recommendation for `OnCreate` workloads on its regular reconcile cycle and caches it in a `WorkloadRecommendation` object — this keeps the workload visible on the dashboard and is what the webhook injects at admission (the webhook has no other source of recommendations), but the controller **never** recycles, resizes, or otherwise mutates the workload in this mode
-- The dashboard reports pods still waiting for a rollout to pick up a request change as drift (stale pods); pods whose limits alone differ are not drift
+- The dashboard reports pods still waiting for a rollout to pick up a request change as drift (stale pods); pods whose limits alone differ, or whose requests would rise by less than the [upsize threshold](#downsize-and-upsize-thresholds), are not drift
 
 **Best for:**
 
@@ -53,18 +53,18 @@ spec:
 
 **Ongoing reconciliation (controller) on clusters without in-place update support (k8s < 1.33):**
 
-1. Each non-terminal pod (Running or Pending) with stale resources is evicted via the Eviction API, one at a time (see [Eviction safeguards](#eviction-safeguards)). A pod is stale when a request differs from the recommendation; a pod whose limits alone differ is never evicted and keeps them until it is replaced (see [Changes to limits alone](in-place-updates.md#changes-to-limits-alone)). Evicting Pending pods unblocks workloads stuck unschedulable because their original request was too large.
+1. Each non-terminal pod (Running or Pending) with stale resources is evicted via the Eviction API, one at a time (see [Eviction safeguards](#eviction-safeguards)). A pod is stale when a request differs from the recommendation by more than the [thresholds](#downsize-and-upsize-thresholds) tolerate; a pod whose limits alone differ, or whose requests rise by less than the upsize threshold, is never evicted and keeps what it runs until it is replaced (see [Changes that never evict a pod](in-place-updates.md#changes-that-never-evict-a-pod)). Evicting Pending pods unblocks workloads stuck unschedulable because their original request was too large.
 2. The workload controller (Deployment/StatefulSet/DaemonSet) creates replacement pods
 3. The webhook injects the latest recommendations into the new pods at creation time
 4. PodDisruptionBudgets are respected — pods blocked by a PDB are skipped and retried on the next reconcile cycle
 
 **Ongoing reconciliation (controller) on clusters with in-place update support (k8s ≥ 1.33):**
 
-1. Controller resizes each running, non-terminating pod through the `pods/resize` subresource. A stale Pending pod cannot be resized, so it is evicted as on older clusters
+1. Controller resizes each running, non-terminating pod through the `pods/resize` subresource, for every increase, however small: the upsize threshold gates evictions alone. A stale Pending pod cannot be resized, so it is evicted as on older clusters
 2. The kubelet applies the new resources, without restarting the container unless its `resizePolicy` requires it
-3. If the kubelet reports `Infeasible` or `Error`, or the API server rejects the resize as invalid, the pod is evicted as a fallback, unless the resize changes limits alone
-4. A resize the kubelet reports `Deferred` (the node has no room for it yet) is left to the kubelet. When it raises a request and has waited longer than `--resize-deferred-timeout` (default 5m), the pod is evicted as a fallback too, so its replacement can be scheduled on a node with room
-5. Until the kubelet enacts a staged resize of a request, the pod still counts stale and the workload shows as Drifted
+3. If the kubelet reports `Infeasible` or `Error`, or the API server rejects the resize as invalid, the pod is evicted as a fallback, unless the resize is [one a pod is never evicted for](in-place-updates.md#changes-that-never-evict-a-pod): limits alone, or a request increase below the upsize threshold
+4. A resize the kubelet reports `Deferred` (the node has no room for it yet) is left to the kubelet. When it raises a request by at least the upsize threshold and has waited longer than `--resize-deferred-timeout` (default 5m), the pod is evicted as a fallback too, so its replacement can be scheduled on a node with room
+5. Until the kubelet enacts a staged resize of a request, a raise below the upsize threshold excepted, the pod still counts stale and the workload shows as Drifted
 
 See [In-Place Updates](in-place-updates.md) for details.
 
@@ -96,15 +96,18 @@ The controller never patches workload templates (Deployment, StatefulSet, CronJo
 
 ---
 
-## Downsize threshold
+## Downsize and upsize thresholds
 
-To avoid churning pods over noise, the controller ignores small **decreases**. A decrease is acted on only when it is at least `max(percent% of the current value, minDecrease)`, set per resource with `resourcesConfigs.<cpu|memory>.downsizeThreshold` (defaults: 5%, with `minDecrease` 10m for CPU and 15Mi for memory). The check is per container and per value (request and limit).
+A recommendation is a percentile over days of usage: it moves by a few millicores or mebibytes between reconciles, up as often as down. To avoid churning pods over that noise, two thresholds per resource decide which changes are worth disturbing a running pod for. Each is `max(percent% of the current value, minimum)`, with the same defaults: 5%, and at least 10m for CPU or 15Mi for memory.
 
-- **Increases always apply**, however small. A change to limits alone, increase or decrease, never evicts a pod: it is resized in place or waits for the pod's replacement (see [Changes to limits alone](in-place-updates.md#changes-to-limits-alone)).
-- Setting both `percent` and `minDecrease` to `0` acts on every decrease.
-- The threshold only gates resizing and eviction of running pods; new pods still receive the exact recommendation from the webhook.
+- **Downsize threshold** (`resourcesConfigs.<cpu|memory>.downsizeThreshold`: `percent`, `minDecrease`). A decrease below it is not applied at all: the pod is neither resized nor evicted for it. The check is per container and per value (request and limit).
+- **Upsize threshold** (`resourcesConfigs.<cpu|memory>.upsizeThreshold`: `percent`, `minIncrease`). A request increase below it never evicts a pod. A pod that can be resized in place still gets the increase, since a resize disrupts nothing. One that cannot (a cluster below 1.33, a pod not Running, a resize the API server rejects or the kubelet cannot enact) keeps its request until it is replaced. An increase at or above the threshold on any request of any container is acted on as before, with everything else the recommendation changes on the pod: resized in place, or evicted where that fails.
+- A change to limits alone, increase or decrease, never evicts a pod either: it is resized in place or waits for the pod's replacement (see [Changes that never evict a pod](in-place-updates.md#changes-that-never-evict-a-pod)).
+- A pod that either threshold leaves alone is not stale, and does not make the workload Drifted. [`k8s_sustain_recycle_suppressed_total`](../reference/metrics.md#drift-retry-autoscaler) counts those pods, by `direction`.
+- Setting both `percent` and the minimum of a threshold to `0` turns it off: every decrease is acted on, or every increase may evict.
+- The thresholds only gate resizing and eviction of running pods; new pods still receive the exact recommendation from the webhook.
 
-See the [Policy reference](../reference/policy.md#downsize-threshold).
+See the Policy reference: [`downsizeThreshold`](../reference/policy.md#downsize-threshold), [`upsizeThreshold`](../reference/policy.md#upsize-threshold).
 
 ---
 
