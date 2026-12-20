@@ -1986,10 +1986,17 @@ them would add a large, cloud-coupled surface that duplicates mature tooling.
 k8s-sustain deliberately stops at the pod boundary and hands the node layer to
 the tools below.</p>
 <h2 id="what-k8s-sustain-reads-of-the-nodes">What k8s-sustain reads of the nodes<a class="headerlink" href="#what-k8s-sustain-reads-of-the-nodes" title="Permanent link">&para;</a></h2>
-<p>k8s-sustain reads Nodes for two things. The first is the capacity of the
-largest <code>Ready</code>, schedulable node, so that a recommendation never asks for more
-than any node can hold (see <a href="../recommendation-pipeline/#node-fit">Node fit</a>).
-The second is each node's size, its CPU cores and its memory to the nearest
+<p>k8s-sustain reads Nodes for two things. The first is what each node has left
+for a pod, so that a recommendation never asks for more than the largest node
+its pod can land on holds (see <a href="../recommendation-pipeline/#node-fit">Node fit</a>).
+The nodes a pod can land on are those its pod template's node selector,
+required node affinity and tolerations admit, among the nodes that have been
+<code>Ready</code> for 10 minutes and are not cordoned: a workload pinned to a pool of
+small nodes is fitted to that pool, not to the largest node of the cluster. A
+node offers its <code>allocatable</code> less the requests of its DaemonSet pods and
+static pods, less a margin of 1%. Nodes an autoscaler could add are not
+counted, and a pool scaled to zero leaves its pods unfitted rather than fitted
+to nothing. The second is each node's size, its CPU cores and its memory to the nearest
 GiB: a DaemonSet's pod stays on one node for life, so a DaemonSet gets one
 recommendation per node size, computed from its pods on nodes of that size and
 fitted to them, and each of its pods runs the one of its own node's size (see
