@@ -2809,7 +2809,7 @@ are deliberately oversized at <code>500m / 256Mi</code>.</p>
 <p><strong>Expected:</strong> CPU request drops to ~<code>220m</code>, memory request drops to
 ~<code>110Mi</code>, within <code>WINDOW + reconcile_interval</code>.</p>
 <h3 id="overprovisioned"><code>overprovisioned</code><a class="headerlink" href="#overprovisioned" title="Permanent link">&para;</a></h3>
-<p>Same shape as <code>steady</code> but with extreme oversizing: <code>1000m / 512Mi</code>
+<p>Same shape as <code>steady</code> but with extreme oversizing: <code>300m / 512Mi</code>
 requests for ~<code>50m / 40Mi</code> of usage.</p>
 <p><strong>Expected:</strong> Aggressive downsizing — CPU to ~<code>60m</code>, memory to ~<code>50Mi</code>.</p>
 <h3 id="underprovisioned"><code>underprovisioned</code><a class="headerlink" href="#underprovisioned" title="Permanent link">&para;</a></h3>
@@ -2869,7 +2869,7 @@ usage series in Prometheus for the recommender to read. Even if it had one,
 drift there could not trigger a recycle — the container has already exited
 while the pod is Running.</p>
 <p>Inspect the <code>container_kind</code> label on emitted gauges:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a>kubectl<span class="w"> </span>--raw<span class="w"> </span><span class="se">\</span>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a>kubectl<span class="w"> </span>get<span class="w"> </span>--raw<span class="w"> </span><span class="se">\</span>
 <a id="__codelineno-3-2" name="__codelineno-3-2" href="#__codelineno-3-2"></a><span class="w">  </span>/api/v1/namespaces/k8s-sustain/services/k8s-sustain-metrics:8080/proxy/metrics<span class="w"> </span><span class="se">\</span>
 <a id="__codelineno-3-3" name="__codelineno-3-3" href="#__codelineno-3-3"></a><span class="w">  </span><span class="p">|</span><span class="w"> </span>grep<span class="w"> </span><span class="s1">'k8s_sustain_recommended_cpu_cores{.*container_kind="init"'</span>
 </code></pre></div>
@@ -2922,7 +2922,7 @@ Never</code> Job pod (k8s ≥ 1.35).</p>
 </code></pre></div>
 <h3 id="cronjob-overprovisioned"><code>cronjob-overprovisioned</code><a class="headerlink" href="#cronjob-overprovisioned" title="Permanent link">&para;</a></h3>
 <p>CronJob analogue of the <code>overprovisioned</code> Deployment scenario. Initial
-requests <code>1000m / 512Mi</code>, actual per-run usage ~<code>50m / 40Mi</code> for ~90s.</p>
+requests <code>300m / 512Mi</code>, actual per-run usage ~<code>50m / 40Mi</code> for ~90s.</p>
 <p><strong>Expected:</strong> Aggressive downsizing — CPU to ~<code>60m</code>, memory to ~<code>50Mi</code>,
 observed on each new run's pod (webhook-injected). The CronJob spec
 itself is unchanged.</p>
@@ -2941,7 +2941,7 @@ injected with the percentile-based recommendation (~<code>60m / 35Mi</code>).</p
 workload-age gate keys on the earlier of the Job's creation time and its
 <code>WorkloadRecommendation</code>'s, so the cached object carries the identity's age
 across runs.</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a>kubectl<span class="w"> </span>delete<span class="w"> </span>-f<span class="w"> </span>hack/scenarios/job.yaml
+<div class="highlight"><pre><span></span><code><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a>kubectl<span class="w"> </span>delete<span class="w"> </span>job<span class="w"> </span>oneshot<span class="w"> </span>-n<span class="w"> </span>scenario-job<span class="w"> </span>--ignore-not-found
 <a id="__codelineno-6-2" name="__codelineno-6-2" href="#__codelineno-6-2"></a>make<span class="w"> </span>test-scenario-job
 <a id="__codelineno-6-3" name="__codelineno-6-3" href="#__codelineno-6-3"></a>kubectl<span class="w"> </span>get<span class="w"> </span>pod<span class="w"> </span>-n<span class="w"> </span>scenario-job<span class="w"> </span>-l<span class="w"> </span><span class="nv">app</span><span class="o">=</span>stress<span class="w"> </span><span class="se">\</span>
 <a id="__codelineno-6-4" name="__codelineno-6-4" href="#__codelineno-6-4"></a><span class="w">  </span>-o<span class="w"> </span><span class="nv">jsonpath</span><span class="o">=</span><span class="s1">'{.items[0].spec.containers[0].resources}{"\n"}'</span>
@@ -3091,7 +3091,7 @@ container, Kubernetes restarts it, and the cycle repeats.</p>
   <code>oomFloor</code> stage with the fact <code>determined: "true"</code>.</li>
 </ul>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-16-1" name="__codelineno-16-1" href="#__codelineno-16-1"></a>kubectl<span class="w"> </span>get<span class="w"> </span>wlrec<span class="w"> </span>-n<span class="w"> </span>scenario-oom-kill<span class="w"> </span>deployment-stress<span class="w"> </span>-o<span class="w"> </span>yaml
-<a id="__codelineno-16-2" name="__codelineno-16-2" href="#__codelineno-16-2"></a>kubectl<span class="w"> </span>--raw<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-16-2" name="__codelineno-16-2" href="#__codelineno-16-2"></a>kubectl<span class="w"> </span>get<span class="w"> </span>--raw<span class="w"> </span><span class="se">\</span>
 <a id="__codelineno-16-3" name="__codelineno-16-3" href="#__codelineno-16-3"></a><span class="w">  </span>/api/v1/namespaces/k8s-sustain/services/k8s-sustain-metrics:8080/proxy/metrics<span class="w"> </span><span class="se">\</span>
 <a id="__codelineno-16-4" name="__codelineno-16-4" href="#__codelineno-16-4"></a><span class="w">  </span><span class="p">|</span><span class="w"> </span>grep<span class="w"> </span><span class="s1">'k8s_sustain_oom_floor_applied_total'</span>
 </code></pre></div>
@@ -3354,7 +3354,7 @@ reference</a>).</p>
 <p>One Deployment in a namespace whose LimitRange caps a container at <code>200m</code> /
 <code>512Mi</code>, allows a limit of at most twice its request, and defaults limits of
 <code>200m</code> / <code>256Mi</code>. The container declares requests of <code>100m</code> / <code>128Mi</code> and no
-limit, and asks for ~<code>300m</code> of CPU, throttled at its <code>200m</code> limit. The policy
+limit, and keeps a whole core busy, throttled at its <code>200m</code> limit. The policy
 sets <code>noLimit</code> on CPU and a memory limit of three times the request.</p>
 <p><strong>Expected:</strong></p>
 <ul>
@@ -3362,7 +3362,7 @@ sets <code>noLimit</code> on CPU and a memory limit of three times the request.<
   <code>max</code> caps it.</li>
 <li>CPU limit <code>200m</code>: the namespace defaults a limit, so <code>noLimit</code> cannot remove
   it and the limit is the <code>max</code>.</li>
-<li>Memory request ~<code>185Mi</code>, memory limit twice that (~<code>370Mi</code>): the
+<li>Memory request ~<code>180Mi</code>, memory limit twice that (~<code>360Mi</code>): the
   LimitRange's ratio, not the policy's <code>3</code>.</li>
 <li>The pod is resized or replaced with those values and admitted; the workload
   is never Blocked.</li>
