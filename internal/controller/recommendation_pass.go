@@ -113,7 +113,8 @@ func (r *PolicyReconciler) recommend(ctx context.Context, policy *sustainv1alpha
 // have usage and no inputs for any size: the sign that the per-size recording
 // rules record nothing, as when kube-state-metrics' kube_pod_info or
 // kube_node_status_capacity is not scraped. Each keeps its Recommendation
-// over all nodes.
+// over all nodes, which every pod gets: recording the pass takes their values
+// from the variants of the sizes the cluster has nodes of.
 func logUnsized(ctx context.Context, ids []*inventory.Identity, assembled []recommender.Assembled) {
 	var unsized []string
 	for k, a := range assembled {
@@ -124,14 +125,16 @@ func logUnsized(ctx context.Context, ids []*inventory.Identity, assembled []reco
 	if len(unsized) == 0 {
 		return
 	}
-	log.FromContext(ctx).Info("no data per node size for these DaemonSets, which keep their Recommendation over all nodes; "+
+	log.FromContext(ctx).Info("no data per node size for these DaemonSets, whose pods all get their Recommendation over all nodes; "+
 		"the per-size recording rules need kube_pod_info and kube_node_status_capacity from kube-state-metrics",
 		"daemonSets", unsized)
 }
 
 // computeVariants computes each of an assembled identity's variants, once
 // per node size, as computeIdentity computes its Request over all nodes. A
-// size that is Too young or has nothing to recommend from holds no values.
+// size that is Too young holds no values, and one whose inputs justify no
+// request at any age is left out, as a size without inputs is: wlrcache
+// treats both as a size without data.
 func computeVariants(a recommender.Assembled) *wlrcache.Variants {
 	if a.Variants == nil {
 		return &wlrcache.Variants{}
@@ -142,8 +145,12 @@ func computeVariants(a recommender.Assembled) *wlrcache.Variants {
 		BySize:      make(map[string]wlrcache.Variant, len(a.Variants.BySize)),
 	}
 	for _, v := range a.Variants.BySize {
+		res := recommender.Compute(v.Request)
+		if len(res.Recs) == 0 {
+			continue
+		}
 		variant := wlrcache.Variant{Since: v.Since}
-		if res := recommender.Compute(v.Request); res.Outcome == recommender.Recommended {
+		if res.Outcome == recommender.Recommended {
 			variant.Recs, variant.Traces, variant.WithoutData = res.Recs, res.Traces, res.WithoutData
 		}
 		out.BySize[v.NodeSize] = variant

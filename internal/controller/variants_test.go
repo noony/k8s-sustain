@@ -17,6 +17,7 @@ import (
 
 	sustainv1alpha1 "github.com/noony/k8s-sustain/api/v1alpha1"
 	"github.com/noony/k8s-sustain/internal/ledger"
+	"github.com/noony/k8s-sustain/internal/oomwatch"
 	promclient "github.com/noony/k8s-sustain/internal/prometheus"
 	"github.com/noony/k8s-sustain/internal/recommender"
 	"github.com/noony/k8s-sustain/internal/recommender/recommendertest"
@@ -247,11 +248,13 @@ func agentPodOn(ns, name, node, cpu string) *corev1.Pod {
 // A pass applies to each pod of a DaemonSet what it stored for the pod's node
 // size, which is what the webhook serves a replacement: the Recommendation
 // over all nodes while a size is not trusted, which the age that trusts a
-// workload does not make it, then that size's variant. A
-// variant a later pass computes nothing for, and keeps, is still what its
-// pods are held to: read from the pass's verdict instead, they would be
-// resized back to the value over all nodes and away from what the webhook
-// injects.
+// workload does not make it, then that size's variant.
+//
+// A size the DaemonSet stops having data for, while the cluster still has its
+// nodes, loses its variant's values: its pods go back to the Recommendation
+// over all nodes, and the size stays listed. When its data returns the size
+// is first seen again, and waits as long as a new one before its pods move to
+// the variant.
 func TestReconcile_AppliesToEachDaemonSetPodWhatItStoredForItsNodeSize(t *testing.T) {
 	const ns = "served"
 	id := identityOf(ns, "DaemonSet", "agent")
@@ -295,15 +298,108 @@ func TestReconcile_AppliesToEachDaemonSetPodWhatItStoredForItsNodeSize(t *testin
 	clk.Step(time.Minute)
 	reconcileOnce(t, r, "p")
 
-	kept := getWLRFor(t, r, ns, "DaemonSet", "agent").Status.Variants[smallNodes].Containers["app"]
-	if kept.CPURequest == nil || kept.CPURequest.String() != "200m" {
-		t.Fatalf("small variant = %+v, want the 200m kept through a pass that computed nothing for it", kept)
+	lost, listed := getWLRFor(t, r, ns, "DaemonSet", "agent").Status.Variants[smallNodes]
+	if !listed || len(lost.Containers) != 0 || !lost.Since.IsZero() {
+		t.Fatalf("small variant = %+v (listed %v), want it listed without values or first-seen time once the size has no data", lost, listed)
 	}
-	if onSmall := podCPU(t, r, ns, "agent-small"); onSmall != "200m" {
-		t.Errorf("pod on the small node requests %s, want it left on the 200m its WorkloadRecommendation still holds for its size", onSmall)
+	if onSmall, onLarge := podCPU(t, r, ns, "agent-small"), podCPU(t, r, ns, "agent-large"); onSmall != "2" || onLarge != "2" {
+		t.Fatalf("pods request %s on the small node and %s on the large one, want the small node's back on the 2 cores over all nodes", onSmall, onLarge)
+	}
+	if got := recommendedCPUBySize(t, ns, "DaemonSet", "agent"); !maps.Equal(got, map[string]float64{"": 2, largeNodes: 2}) {
+		t.Errorf("recommended CPU by size = %v, want none published for the size without values", got)
+	}
+
+	inputs.SetForSize(id, smallNodes, podUsage(0.3, 100<<20)...)
+	clk.Step(48 * time.Hour)
+	returned := clk.Now()
+	reconcileOnce(t, r, "p")
+
+	back := getWLRFor(t, r, ns, "DaemonSet", "agent").Status.Variants[smallNodes]
+	if len(back.Containers) != 0 || !back.Since.Time.Equal(returned.Truncate(time.Second)) {
+		t.Fatalf("small variant = %+v, want it first seen again at %v, without values: its data just returned", back, returned)
+	}
+	if onSmall := podCPU(t, r, ns, "agent-small"); onSmall != "2" {
+		t.Fatalf("pod on the small node requests %s, want it left on the 2 cores over all nodes until the size is trusted again", onSmall)
+	}
+
+	clk.Step(recommender.VariantTrustAge)
+	reconcileOnce(t, r, "p")
+
+	if onSmall := podCPU(t, r, ns, "agent-small"); onSmall != "300m" {
+		t.Errorf("pod on the small node requests %s, want the 300m its size computes once trusted again", onSmall)
 	}
 	if stale := gaugeOf(t, "k8s_sustain_workload_stale_pods", ns, "DaemonSet", "agent"); stale != 0 {
 		t.Errorf("stale pods = %v, want none", stale)
+	}
+}
+
+// A size whose inputs justify no request, for either resource, is a size
+// without data: its variant loses its values as one with no inputs does.
+func TestReconcile_AVariantWhoseInputsRecommendNothingLosesItsValues(t *testing.T) {
+	const ns = "empty-size"
+	id := identityOf(ns, "DaemonSet", "agent")
+	inputs := recommendertest.NewStaticInputs().
+		Set(id, podUsage(2, 800<<20)...).
+		SetForSize(id, smallNodes, podUsage(0.2, 100<<20)...)
+	r := reconcilerWithInputs(t, inputs, true, daemonSetPolicy("p"), establishedDaemonSet(ns, "agent", "p"))
+	clk := clocktesting.NewFakeClock(time.Now())
+	r.Clock = clk
+	r.Capacity = recommendertest.StaticCapacity{Nodes: []corev1.Node{readyNode("small", "8", "32Gi")}}
+	reconcileOnce(t, r, "p")
+	clk.Step(recommender.VariantTrustAge)
+	reconcileOnce(t, r, "p")
+	if held := getWLRFor(t, r, ns, "DaemonSet", "agent").Status.Variants[smallNodes]; len(held.Containers) == 0 {
+		t.Fatalf("small variant = %+v, want it trusted", held)
+	}
+
+	inputs.SetForSize(id, smallNodes)
+	clk.Step(time.Minute)
+	reconcileOnce(t, r, "p")
+
+	got, listed := getWLRFor(t, r, ns, "DaemonSet", "agent").Status.Variants[smallNodes]
+	if !listed || len(got.Containers) != 0 || !got.Since.IsZero() {
+		t.Errorf("small variant = %+v (listed %v), want it listed without values or first-seen time", got, listed)
+	}
+}
+
+// A live OOM kill on a size the DaemonSet has no usage for yet gives that
+// size a variant holding memory alone. Its pods get the variant's memory and
+// keep the CPU of the Recommendation over all nodes.
+func TestReconcile_AVariantOfMemoryAloneLeavesItsPodsTheCPUOverAllNodes(t *testing.T) {
+	const ns = "oom-size"
+	id := identityOf(ns, "DaemonSet", "agent")
+	now := time.Now()
+	kill := &oomwatch.OOMRecord{Container: "app", ObservedAt: now.Add(-time.Minute), TerminatedAt: now.Add(-time.Minute), OOMLimitBytes: 2 << 30}
+	static := recommendertest.NewStaticInputs().Set(id, podUsage(2, 800<<20)...)
+	small := readyNode("small", "8", "32Gi")
+	live := recommender.WithLiveOOMs(static, &fakeOOMSource{
+		records: map[string]*oomwatch.OOMRecord{"app": kill},
+		bySize:  map[string]map[string]*oomwatch.OOMRecord{smallNodes: {"app": kill}},
+	})
+	r := reconcilerWithInputs(t, live, true, ongoingDaemonSets("p"), establishedDaemonSet(ns, "agent", "p"),
+		&small, agentPodOn(ns, "agent", "small", "100m"))
+	r.Clock = clocktesting.NewFakeClock(now)
+	r.Capacity = recommendertest.StaticCapacity{Nodes: []corev1.Node{small}}
+
+	reconcileOnce(t, r, "p")
+
+	variant := getWLRFor(t, r, ns, "DaemonSet", "agent").Status.Variants[smallNodes].Containers["app"]
+	if variant.MemoryRequest == nil || variant.CPURequest != nil {
+		t.Fatalf("small variant = %+v, want memory alone, from the kill", variant)
+	}
+	var pod corev1.Pod
+	if err := r.Get(t.Context(), types.NamespacedName{Namespace: ns, Name: "agent-small"}, &pod); err != nil {
+		t.Fatalf("get pod: %v", err)
+	}
+	requests := pod.Spec.Containers[0].Resources.Requests
+	if cpu := requests.Cpu().String(); cpu != "2" {
+		t.Errorf("pod requests %s CPU, want the 2 cores over all nodes", cpu)
+	}
+	if memory := requests.Memory(); memory.Cmp(*variant.MemoryRequest) != 0 {
+		t.Errorf("pod requests %s memory, want the variant's %s", memory, variant.MemoryRequest)
+	}
+	if got := recommendedCPUBySize(t, ns, "DaemonSet", "agent"); !maps.Equal(got, map[string]float64{"": 2, smallNodes: 2}) {
+		t.Errorf("recommended CPU by size = %v, want the 2 cores over all nodes published for the small size", got)
 	}
 }
 

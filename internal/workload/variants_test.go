@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	clocktesting "k8s.io/utils/clock/testing"
@@ -137,6 +138,53 @@ func TestRecommendation_ForNodeSizeIsTheVariantOrTheValueOverAllNodes(t *testing
 	}
 	if got := rec.AllNodes["app"].CPURequest.String(); got != "2" {
 		t.Errorf("value over all nodes = %s after a variant was served, want it left at 2", got)
+	}
+}
+
+// A variant is completed per resource: a resource it holds no value for is
+// served from the value over all nodes, request and limit together, and one
+// it holds any value for is served as the variant holds it, never mixed with
+// the other's.
+func TestRecommendation_ForNodeSizeCompletesAVariantPerResource(t *testing.T) {
+	allNodes := ContainerRecommendation{
+		CPURequest: qtyp("2"), CPULimit: qtyp("4"),
+		MemoryRequest: qtyp("1Gi"), MemoryLimit: qtyp("2Gi"),
+	}
+	for _, tc := range []struct {
+		name    string
+		variant ContainerRecommendation
+		want    ContainerRecommendation
+	}{
+		{
+			"memory alone, as a live OOM kill leaves it",
+			ContainerRecommendation{MemoryRequest: qtyp("240Mi"), MemoryLimit: qtyp("240Mi")},
+			ContainerRecommendation{CPURequest: qtyp("2"), CPULimit: qtyp("4"), MemoryRequest: qtyp("240Mi"), MemoryLimit: qtyp("240Mi")},
+		},
+		{
+			"CPU alone",
+			ContainerRecommendation{CPURequest: qtyp("200m"), RemoveCPULimit: true},
+			ContainerRecommendation{CPURequest: qtyp("200m"), RemoveCPULimit: true, MemoryRequest: qtyp("1Gi"), MemoryLimit: qtyp("2Gi")},
+		},
+		{
+			"a request without a limit keeps none",
+			ContainerRecommendation{CPURequest: qtyp("200m"), MemoryRequest: qtyp("100Mi")},
+			ContainerRecommendation{CPURequest: qtyp("200m"), MemoryRequest: qtyp("100Mi")},
+		},
+		{
+			"a limit removed alone is the variant's value",
+			ContainerRecommendation{CPURequest: qtyp("200m"), RemoveMemoryLimit: true},
+			ContainerRecommendation{CPURequest: qtyp("200m"), RemoveMemoryLimit: true},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := Recommendation{
+				AllNodes: map[string]ContainerRecommendation{"app": allNodes},
+				Variants: map[string]map[string]ContainerRecommendation{smallSize: {"app": tc.variant}},
+			}
+			if got := rec.ForNodeSize(smallSize)["app"]; !equality.Semantic.DeepEqual(got, tc.want) {
+				t.Errorf("served %+v, want %+v", got, tc.want)
+			}
+		})
 	}
 }
 

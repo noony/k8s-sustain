@@ -285,6 +285,33 @@ func TestVariants_OnlyAVariantWaitsLongerThanAWorkload(t *testing.T) {
 	}
 }
 
+// A size whose stored variant holds no first-seen time had no data on the
+// last pass: it is dated from this one, its data's return, and is Too young
+// however long the DaemonSet has existed. An OOM kill on its nodes excuses
+// it, as it does a new size.
+func TestVariants_ASizeWhoseDataReturnsIsDatedFromItsReturn(t *testing.T) {
+	killed := recommender.WithOOMKills(map[string]recommender.OOM{"app": {Kills: 1, LimitBytes: 200 * mi}})
+	inputs := recommendertest.NewStaticInputs().
+		Set(agentKey, usage(2, 800)...).
+		SetForSize(agentKey, smallSize, usage(0.2, 100)...).
+		SetForSize(agentKey, largeSize, append(usage(2, 100), killed)...)
+
+	a := assembleAgent(t, twoSizes(), inputs, headroom(0), agent(map[string]time.Time{smallSize: {}, largeSize: {}}))
+
+	small, large := variantOf(t, a, smallSize), variantOf(t, a, largeSize)
+	if !small.Since.Equal(fitInstant) || !large.Since.Equal(fitInstant) {
+		t.Errorf("since = %v and %v, want both %v, the instant their data returned", small.Since, large.Since, fitInstant)
+	}
+	if got := recommender.Compute(small.Request).Outcome; got != recommender.TooYoung {
+		t.Errorf("small outcome = %v, want TooYoung", got)
+	}
+	killedSize := recommender.Compute(large.Request)
+	if killedSize.Outcome != recommender.Recommended {
+		t.Fatalf("outcome of the size with a kill = %v, want Recommended", killedSize.Outcome)
+	}
+	wantQuantity(t, "memory request of the size with a kill", killedSize.Recs["app"].MemoryRequest, "240Mi")
+}
+
 // An OOM kill on the nodes of one size excuses that size's age and floors
 // that size's memory, and leaves the other sizes, seen as long, Too young:
 // the kills of each size are its own evidence.

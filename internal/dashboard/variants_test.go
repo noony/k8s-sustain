@@ -133,7 +133,8 @@ func sizesOf(variants []nodeSizeVariant) []string {
 // the variants its WorkloadRecommendation holds, smallest node size first:
 // each with how many nodes of the size the cluster has, since when the size
 // has been seen, and its values and trace once it is trusted. A size with no
-// node left is shown as long as it is stored.
+// node left is shown as long as it is stored, and a size the DaemonSet has no
+// data for any more as one not trusted yet, without a first-seen time.
 func TestHandleWorkloadDetail_ShowsADaemonSetsStoredVariants(t *testing.T) {
 	now := time.Now().Truncate(time.Second)
 	since := metav1.NewTime(now.Add(-time.Hour))
@@ -148,7 +149,8 @@ func TestHandleWorkloadDetail_ShowsADaemonSetsStoredVariants(t *testing.T) {
 				CPURequest: ptr.To(resource.MustParse("200m")), MemoryRequest: ptr.To(resource.MustParse("100Mi")), RemoveCPULimit: true,
 			}},
 		},
-		"4c-16Gi": {Since: since, LastSeen: metav1.NewTime(now.Add(-2 * time.Hour))},
+		"4c-16Gi":    {Since: since, LastSeen: metav1.NewTime(now.Add(-2 * time.Hour))},
+		"128c-512Gi": {LastSeen: metav1.NewTime(now)},
 	}))
 
 	got := detailOf(t, srv, "DaemonSet", "agent").Recommendation
@@ -156,8 +158,11 @@ func TestHandleWorkloadDetail_ShowsADaemonSetsStoredVariants(t *testing.T) {
 	if all := got.Containers["main"]; all.CPURequest != "2" {
 		t.Errorf("recommendation over all nodes = %+v, want the stored 2 cores", all)
 	}
-	if got.Variants == nil || !slices.Equal(sizesOf(*got.Variants), []string{"4c-16Gi", smallNodes, largeNodes}) {
-		t.Fatalf("variants = %+v, want the three stored sizes, smallest first", got.Variants)
+	if got.Variants == nil || !slices.Equal(sizesOf(*got.Variants), []string{"4c-16Gi", smallNodes, largeNodes, "128c-512Gi"}) {
+		t.Fatalf("variants = %+v, want the four stored sizes, smallest first", got.Variants)
+	}
+	if noData := (*got.Variants)[3]; noData.Trusted || noData.Since != "" || len(noData.Containers) != 0 {
+		t.Errorf("128c-512Gi = %+v, want it not trusted, without values or a first-seen time", noData)
 	}
 	gone, small, large := (*got.Variants)[0], (*got.Variants)[1], (*got.Variants)[2]
 	if !small.Trusted || *small.Nodes != 2 || small.Since != since.UTC().Format(time.RFC3339) {

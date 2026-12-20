@@ -20,7 +20,8 @@ type Variants struct {
 	// DaemonSet whose Policy sizes it over all nodes.
 	PerNodeSize bool
 	// BySize holds what the pass computed for each node size the identity
-	// has inputs for.
+	// has data for: a size it has no inputs for, or whose inputs justify no
+	// request, is absent.
 	BySize map[string]Variant
 	// Present lists the node sizes the cluster has a node of now. Empty when
 	// the nodes could not be read: no variant is then created or seen.
@@ -29,8 +30,9 @@ type Variants struct {
 
 // Variant is what one pass computed for one node size.
 type Variant struct {
-	// Since is when the identity first had inputs for the size. It is stored
-	// when the variant is created and never moves after.
+	// Since is when the identity began to have data for the size. It is
+	// stored for a variant that holds no such time, a new one or one whose
+	// data had stopped, and does not move while the data lasts.
 	Since time.Time
 	// Recs is the variant's Recommendation and Traces how it was derived.
 	// Nil for a size that is not trusted yet, or has nothing to recommend
@@ -52,6 +54,16 @@ type Variant struct {
 // the values the previous Policy left. A resource a variant had no data for
 // keeps what that variant holds, as the value over all nodes does (merged).
 //
+// A Computed decision without data for a stored size ends what that variant
+// was dated from: since is unset, so data that returns is first seen again
+// and waits to be trusted, however long the size was trusted before. If the
+// cluster has a node of the size, the variant loses its values too and its
+// pods get the value over all nodes: with nodes and no data the per-size
+// rules have stopped recording, and nothing would ever correct a kept value.
+// Without a node the absence of data is expected, and the values are kept for
+// the node that comes back. Unlike a single resource without data, which is
+// retained, a whole variant has the value over all nodes to fall back on.
+//
 // A variant is created only for a size the cluster has a node of, and one
 // whose size has had no node for the retention window is dropped, whether or
 // not its inputs still hold samples: created from those samples alone, it
@@ -72,7 +84,8 @@ func recordVariants(known *sustainv1alpha1.WorkloadRecommendation, d Decision, n
 	out := make(map[string]sustainv1alpha1.RecommendationVariant, len(stored)+len(d.Variants.BySize))
 	for size, v := range stored {
 		v = *v.DeepCopy()
-		switch present := slices.Contains(d.Variants.Present, size); {
+		present := slices.Contains(d.Variants.Present, size)
+		switch {
 		case present && now.Sub(v.LastSeen.Time) >= RefreshInterval:
 			v.LastSeen = stamp
 		case !present && now.Sub(v.LastSeen.Time) >= l.Retention:
@@ -80,6 +93,12 @@ func recordVariants(known *sustainv1alpha1.WorkloadRecommendation, d Decision, n
 		}
 		if adopted {
 			v.Containers, v.Trace = nil, nil
+		}
+		if _, hasData := d.Variants.BySize[size]; computed && !hasData {
+			v.Since = metav1.Time{}
+			if present {
+				v.Containers, v.Trace = nil, nil
+			}
 		}
 		out[size] = v
 	}
@@ -89,7 +108,10 @@ func recordVariants(known *sustainv1alpha1.WorkloadRecommendation, d Decision, n
 			if !slices.Contains(d.Variants.Present, size) {
 				continue
 			}
-			entry = sustainv1alpha1.RecommendationVariant{Since: metav1.NewTime(v.Since).Rfc3339Copy(), LastSeen: stamp}
+			entry = sustainv1alpha1.RecommendationVariant{LastSeen: stamp}
+		}
+		if entry.Since.IsZero() {
+			entry.Since = metav1.NewTime(v.Since).Rfc3339Copy()
 		}
 		if computed && v.Recs != nil {
 			heldContainers, heldTrace := entry.Containers, entry.Trace
