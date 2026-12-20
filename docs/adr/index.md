@@ -12,5 +12,6 @@ Decisions that shape how the code is structured, recorded when they were made. A
 | [0006](0006-owner-name-is-read-from-the-annotation.md) | The owner-name override is read from the annotation | Accepted |
 | [0007](0007-the-overview-is-built-from-the-identity-inventory.md) | The Overview is built from the identity inventory | Accepted |
 | [0008](0008-a-recommendation-is-served-until-the-time-its-controller-stamped.md) | A Recommendation is served until the time its controller stamped | Accepted |
-| [0009](0009-a-change-to-limits-alone-never-evicts-a-pod.md) | A change to limits alone never evicts a pod | Accepted |
+| [0009](0009-a-change-to-limits-alone-never-evicts-a-pod.md) | A change to limits alone never evicts a pod | Accepted, refined by 0011 |
 | [0010](0010-an-oom-kill-is-counted-once.md) | An OOM kill is counted once | Accepted |
+| [0011](0011-a-deferred-resize-is-given-a-deadline.md) | A deferred resize is given a deadline | Accepted |

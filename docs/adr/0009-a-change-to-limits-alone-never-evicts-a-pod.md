@@ -2,6 +2,7 @@
 
 - **Status:** Accepted
 - **Date:** 2026-10-31
+- **Refined by:** [ADR 0011](0011-a-deferred-resize-is-given-a-deadline.md) — a pod also counts stale while the kubelet has not enacted a staged resize of a request
 
 ## Context
 

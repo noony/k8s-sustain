@@ -1,6 +1,9 @@
 package workload
 
 import (
+	"fmt"
+	"time"
+
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 
@@ -50,32 +53,144 @@ func containerChange(current corev1.ResourceRequirements, rec ContainerRecommend
 type podPlan struct {
 	// recs is the Recommendation with the decreases the tolerance withholds
 	// on this pod cleared.
-	recs   map[string]ContainerRecommendation
+	recs map[string]ContainerRecommendation
+	// change is what applying recs changes in the pod's spec.
 	change podChange
+	// staged is the kubelet's verdict on the resize the spec carries, which
+	// counts whether or not recs changes the spec: a Recommendation that
+	// moves between passes must not hide a request the pod never got
+	// (docs/adr/0011).
+	staged stagedResize
 }
 
 // planFor plans applying recs to pod under tol. Only regular and sidecar
 // containers count: a classic init container has already exited.
 func planFor(pod *corev1.Pod, recs map[string]ContainerRecommendation, tol Tolerance) podPlan {
 	pl := podPlan{recs: clampRecsToTolerance(podContainers(pod), recs, tol)}
-	for _, c := range pod.Spec.Containers {
+	pl.staged.verdict, pl.staged.since = resizeVerdict(pod)
+	enacted := enactedResources(pod)
+	for _, c := range resizable(pod) {
+		target := c.Resources
 		if rec, ok := pl.recs[c.Name]; ok {
+			target, _, _ = applyTo(c.Resources, rec)
 			pl.change = max(pl.change, containerChange(c.Resources, rec))
 		}
-	}
-	for _, c := range pod.Spec.InitContainers {
-		if rec, ok := pl.recs[c.Name]; ok && isRestartableInitContainer(c) {
-			pl.change = max(pl.change, containerChange(c.Resources, rec))
+		if pl.staged.verdict != "" {
+			running, reported := enacted[c.Name]
+			pl.staged.observe(c.Resources, target, running, reported)
 		}
 	}
 	return pl
 }
 
-// stale reports whether the pod counts stale: a request differs from the
-// Recommendation by more than the Policy tolerates. A change to limits alone
-// is resized in place or waits for the pod's replacement, and like a
-// suppressed decrease it is not drift.
-func (pl podPlan) stale() bool { return pl.change == requestChange }
+// stale reports whether the pod counts stale: a request it runs differs from
+// the Recommendation by more than the Policy tolerates. Its spec differs, or
+// its spec carries a request the kubelet has not enacted and reports a
+// verdict on (docs/adr/0011). A change to limits alone is resized in place or
+// waits for the pod's replacement, and like a suppressed decrease it is not
+// drift.
+func (pl podPlan) stale() bool { return pl.change == requestChange || pl.staged.unenacted() }
+
+// settledByResize reports whether a resize submitted on the plan leaves the
+// pod counted as fixed for the pass. One submitted onto a request the kubelet
+// had not enacted does not: the pod still runs something else, and the count
+// after the pass reads it again.
+func (pl podPlan) settledByResize() bool { return !pl.staged.unenacted() }
+
+// resizable returns the containers of pod a resize can change: the regular
+// ones and the sidecars.
+func resizable(pod *corev1.Pod) []corev1.Container {
+	out := make([]corev1.Container, 0, len(pod.Spec.Containers)+len(pod.Spec.InitContainers))
+	out = append(out, pod.Spec.Containers...)
+	for _, c := range pod.Spec.InitContainers {
+		if isRestartableInitContainer(c) {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+// stagedResize is the kubelet's verdict on a resize a pod's spec carries and
+// the pod does not run yet.
+type stagedResize struct {
+	// verdict is Deferred, Infeasible or Error. It is empty when the kubelet
+	// reports none: nothing is staged, or the resize is in progress.
+	verdict string
+	// since is when the kubelet gave a pending verdict. The kubelet keeps it
+	// while the reason stays the same, a newer resize deferred too included,
+	// and loses it when it restarts.
+	since time.Time
+	// requests: the staged resize changes a request, or the kubelet reports
+	// no resources for a container, which may hide one.
+	requests bool
+	// raises: the staged resize raises a request the kubelet reports.
+	raises bool
+	// eased: the Recommendation now asks less than the staged value for a
+	// request the staged resize raised, or may have in a container the
+	// kubelet reports no resources for. The kubelet may enact that where it
+	// could not the staged resize.
+	eased bool
+}
+
+// resizeVerdict reads the kubelet's verdict on pod and when a pending one was
+// given. A pending verdict wins over an in-progress error since it refers to
+// the latest spec.
+func resizeVerdict(pod *corev1.Pod) (string, time.Time) {
+	errored := false
+	for _, c := range pod.Status.Conditions {
+		if c.Status != corev1.ConditionTrue {
+			continue
+		}
+		switch {
+		case c.Type == corev1.PodResizePending && c.Reason != "":
+			return c.Reason, c.LastTransitionTime.Time
+		case c.Type == corev1.PodResizeInProgress && c.Reason == corev1.PodReasonError:
+			errored = true
+		}
+	}
+	if errored {
+		return corev1.PodReasonError, time.Time{}
+	}
+	return "", time.Time{}
+}
+
+// observe adds one container to s: the resources its spec carries, those the
+// Recommendation asks for it, and those the kubelet reports it runs, if any.
+func (s *stagedResize) observe(spec, target, running corev1.ResourceRequirements, reported bool) {
+	for _, name := range []corev1.ResourceName{corev1.ResourceCPU, corev1.ResourceMemory} {
+		staged, asked, ran := spec.Requests[name], target.Requests[name], running.Requests[name]
+		raised := reported && staged.Cmp(ran) > 0
+		s.requests = s.requests || !reported || staged.Cmp(ran) != 0
+		s.raises = s.raises || raised
+		s.eased = s.eased || ((raised || !reported) && asked.Cmp(staged) < 0)
+	}
+}
+
+// unenacted reports whether the spec carries a request the pod does not run
+// and the kubelet is not enacting.
+func (s stagedResize) unenacted() bool { return s.verdict != "" && s.requests }
+
+// givenUp is why, at now, the pod is no longer resized in place, or "" while
+// it is: the kubelet reports the staged resize of a request Infeasible or
+// Error, or has Deferred a request increase for longer than deferredTimeout
+// (docs/adr/0011). A Recommendation asking at least as much cannot fare
+// better, so it is not submitted; one that eases a request is, since it may
+// fit. A decrease, a change to limits alone and a verdict the kubelet did not
+// date are left to the kubelet for as long as it takes.
+func (s stagedResize) givenUp(now time.Time, deferredTimeout time.Duration) string {
+	if !s.unenacted() || s.eased {
+		return ""
+	}
+	switch s.verdict {
+	case corev1.PodReasonInfeasible, corev1.PodReasonError:
+		return "in-place resize verdict " + s.verdict
+	case corev1.PodReasonDeferred:
+		if age := now.Sub(s.since); s.raises && !s.since.IsZero() && age > deferredTimeout {
+			return fmt.Sprintf("in-place resize of a request increase deferred for %s", age.Round(time.Second))
+		}
+	}
+	return ""
+}
 
 // Default downsize threshold of a Policy that configures none: 5% of the
 // current value, at least 10m CPU or 15Mi memory.

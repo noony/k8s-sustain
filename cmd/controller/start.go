@@ -125,6 +125,7 @@ func runStart(_ *cobra.Command, _ []string) error {
 		WorkloadConcurrencyLimit:  cfg.WorkloadConcurrencyLimit,
 		PolicyConcurrencyLimit:    cfg.PolicyConcurrencyLimit,
 		RecycleReplacementTimeout: cfg.RecycleReplacementTimeout,
+		ResizeDeferredTimeout:     cfg.ResizeDeferredTimeout,
 		RecommendationRetention:   cfg.RecommendationRetention,
 		OOMTriggers:               triggerCh,
 	}

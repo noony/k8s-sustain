@@ -12,6 +12,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	clocktesting "k8s.io/utils/clock/testing"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -65,8 +66,43 @@ func hourOpts() []Option {
 	return []Option{WithReadyPollInterval(5 * time.Millisecond), WithReadyTimeout(time.Hour)}
 }
 
+// leapingClock is a fake clock whose waits elapse at once.
+type leapingClock struct{ *clocktesting.FakeClock }
+
+func (c leapingClock) After(d time.Duration) <-chan time.Time {
+	c.Step(d)
+	fired := make(chan time.Time, 1)
+	fired <- c.Now()
+	return fired
+}
+
+// shortWaitOpts is for passes whose wait for a replacement times out: on a
+// leaping clock the timeout costs no real time.
 func shortWaitOpts() []Option {
-	return []Option{WithReadyPollInterval(5 * time.Millisecond), WithReadyTimeout(50 * time.Millisecond)}
+	return []Option{WithClock(leapingClock{clocktesting.NewFakeClock(time.Now())})}
+}
+
+// The wait for a replacement runs on the Patcher's clock: it gives up once
+// the timeout has elapsed there, however little time has really passed.
+func TestApply_WaitForAReplacementRunsOnTheClock(t *testing.T) {
+	m, rs, pod := webDeployment(2)
+	var evicted []string
+	c := clusterOf(t, m).
+		WithObjects(rs, pod("a", "50m"), pod("b", "50m")).
+		WithInterceptorFuncs(evictionInterceptor(&evicted)).
+		Build()
+	start := time.Now()
+	clk := leapingClock{clocktesting.NewFakeClock(start)}
+	p := New(c, false, WithClock(clk), WithReadyTimeout(10*time.Minute), WithReadyPollInterval(time.Minute))
+
+	out := p.Apply(context.Background(), m, applyRecs, ApplySettings{})
+
+	if out.Kind != ResultFailed || !errors.Is(out.Err, errReplacementNotCreated) {
+		t.Fatalf("result = kind %v err %v, want failed on a replacement not created", out.Kind, out.Err)
+	}
+	if waited := clk.Since(start); waited <= 10*time.Minute || waited > 12*time.Minute {
+		t.Errorf("the wait lasted %s on the clock, want just past the 10m timeout", waited)
+	}
 }
 
 // The defect this pins: the apiserver rejects every replacement the webhook

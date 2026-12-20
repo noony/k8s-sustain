@@ -50,7 +50,7 @@ The record of how a Recommendation was derived: for each container and resource,
 _Avoid_: breakdown, explanation, debug info
 
 **Running resources**:
-The requests and limits a pod is actually running with.
+The requests and limits a pod is actually running with: what the kubelet enacted, which lags the pod's spec while a resize is staged.
 
 **Simulation**:
 A recommendation recomputed on demand by the dashboard: the computation the controller would run for an identity, from its governing Policy's settings or another Policy's, with any what-if changes merged in. With none, it differs from the controller's only by the OOM kills the controller has seen live and Prometheus does not hold yet. Its history is the same computation at each past instant of a range, request and limit, from what every signal read as of that instant; only what has no history, the autoscaler it coordinates with and the containers' own requests and limits, is today's. It is never what gets applied.

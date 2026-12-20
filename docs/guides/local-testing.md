@@ -39,11 +39,11 @@ make test-kind-down                     # tear it all down
 | `test-kind-down` | Delete the kind cluster |
 | `test-reboot` | Clean every scenario and Policy, uninstall the release, then run `test-kind-up` again |
 | `test-scenario-<name>` | Apply one scenario from the [catalog](#scenario-catalog) |
-| `test-scenario-all` | Apply every scenario back-to-back (`WAIT` pauses between them) |
+| `test-scenario-all` | Apply every scenario back-to-back (`WAIT` pauses between them), except those that fill the node ([`resize-deferred`](#resize-deferred)) |
+| `test-scenario-clean` | Delete every `scenario-*` namespace, its Policy, and the scenarios' PriorityClasses |
 | `test-scenario-status` | Current vs. recommended table (`hack/scenarios/status.sh`) |
 | `test-scenario-watch` | List pods in every scenario namespace |
 | `test-scenario-logs` | Tail controller, webhook and dashboard logs |
-| `test-scenario-clean` | Delete every `scenario-*` namespace and its Policy |
 
 ## Context safety
 
@@ -65,6 +65,7 @@ SKIP_CONTEXT_CHECK=1 make test-scenario-steady
 | ---------------------- | ------------------------ | ----------------------------------------------------------- |
 | `WINDOW`               | `10m`                    | Policy `window` value, templated into each scenario YAML.  |
 | `RECONCILE`            | `30s`                    | Controller `--reconcile-interval`, set via helm `--set`.   |
+| `RESIZE_DEFERRED_TIMEOUT` | `1m`                  | Controller `--resize-deferred-timeout`, set via helm `--set`. Short, so [`resize-deferred`](#resize-deferred) shows its eviction quickly. |
 | `TEST_IMG`             | `k8s-sustain:dev`        | Image built and loaded into kind.                          |
 | `WAIT`                 | `0`                      | Optional pause between scenarios in `test-scenario-all`. Scenarios are isolated by namespace and don't interfere; only set this if you want staggered apply timing. |
 | `CLUSTER_NAME`         | `k8s-sustain`            | Kind cluster name (context becomes `kind-<name>`).         |
@@ -553,6 +554,61 @@ Raise the quota and the workload converges, one pod at a time:
 kubectl patch resourcequota -n scenario-quota-reject cpu-requests \
   --type merge -p '{"spec":{"hard":{"requests.cpu":"2"}}}'
 ```
+
+### `resize-deferred`
+
+Requires k8s ≥ 1.33. 2-replica Deployment requesting `100m` CPU per pod for
+~`700m` of load, on a node a pool of idle filler pods keeps full: the fillers
+request `500m` each and more of them are asked for than the node fits, so the
+node has less than `500m` free and the fillers left Pending take any CPU that
+frees up. The fillers run at a negative priority. This scenario defers every
+other scenario's request increases while it runs, so `make test-scenario-all`
+leaves it out: apply it by name, on its own.
+
+**Expected:**
+
+- The controller resizes both pods in place to ~`770m`. The node has no room
+  for the increase, so the kubelet reports each resize `Deferred`: the pods'
+  specs show ~`770m` while they still run `100m`.
+- Meanwhile the pods count stale and the workload is **Drifted**, although
+  their specs match the recommendation.
+- Once the resizes have been deferred for longer than
+  `--resize-deferred-timeout` (`RESIZE_DEFERRED_TIMEOUT`, `1m` in the
+  harness), the controller evicts one pod, the first by name. The scheduler
+  preempts fillers for its replacement, which the webhook gives ~`770m`: more
+  of them than that request alone needs, since it counts both stress pods at
+  the ~`770m` their specs carry, not at the `100m` they run.
+- The room the preempted fillers leave serves the second pod too: within
+  seconds the kubelet enacts the resize it had deferred, and that pod runs
+  ~`770m` without a restart. The controller waits for the replacement to be
+  Ready, reads the second pod again, finds it running the recommendation and
+  leaves it alone. Only a second pod whose resize is still `Deferred` after
+  the wait is evicted in turn.
+- So expect one eviction, not two. `kubectl get pods` shows one stress pod
+  seconds old and one as old as the scenario, neither restarted; in the
+  custom-columns command below both show `RUNS` equal to `SPEC` and no
+  `VERDICT`. The controller logs one `evicting pod` line with
+  `deferred for`, the fillers carry `Preempted` events, and the Deployment's
+  `ResourcesUpdated` events report pods resized in place first, then a single
+  `1 evicted`.
+- Both pods end on ~`770m` and the workload is Safe.
+
+```bash
+# the node is full: cpu requests close to 100%
+kubectl describe node | grep -A8 'Allocated resources'
+# what each pod's spec asks, what it runs, the kubelet's verdict and since when
+kubectl get pods -n scenario-resize-deferred -l app=stress \
+  -o custom-columns='NAME:.metadata.name,SPEC:.spec.containers[0].resources.requests.cpu,RUNS:.status.containerStatuses[0].resources.requests.cpu,VERDICT:.status.conditions[?(@.type=="PodResizePending")].reason,SINCE:.status.conditions[?(@.type=="PodResizePending")].lastTransitionTime'
+# the eviction past the deadline, and the fillers preempted for the replacement
+kubectl logs -n k8s-sustain deploy/k8s-sustain --since=15m | grep 'deferred for'
+kubectl get events -n scenario-resize-deferred --field-selector reason=Preempted
+# the outcome: one new stress pod, one that kept its age, then what was applied
+kubectl get pods -n scenario-resize-deferred -l app=stress
+kubectl get events -n scenario-resize-deferred --field-selector reason=ResourcesUpdated
+```
+
+On a node with more than 32 CPUs, raise the filler Deployment's `replicas`
+until some fillers stay Pending.
 
 ### `recommend-only`
 

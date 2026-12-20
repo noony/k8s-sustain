@@ -231,7 +231,7 @@ func TestSimulationRecommendsWhatTheControllerStores(t *testing.T) {
 		t.Run("excludeInitContainers="+strconv.FormatBool(excludeInit), func(t *testing.T) {
 			ctx := context.Background()
 			c := parityCluster(t, excludeInit)
-			clock := clocktesting.NewFakePassiveClock(parityInstant)
+			clock := clocktesting.NewFakeClock(parityInstant)
 			webValues := []recommender.InputsOption{
 				recommender.WithCPUUsage(promclient.ContainerValues{"main": 1, "migrate": 0.5}),
 				recommender.WithMemoryUsage(promclient.ContainerValues{"main": 64 << 20, "migrate": 32 << 20}),

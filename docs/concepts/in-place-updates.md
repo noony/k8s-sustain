@@ -31,27 +31,51 @@ A bare-pod identity has no owner object or selector: its pods are the members th
 
 When `Ongoing` mode is active and `inPlace=true`, a pod that is not Running yet cannot be resized in place. A stale one is evicted through the [eviction fallback](#eviction-fallback) — a pod stuck Pending on an oversized request is exactly what the webhook should re-inject — except for the [kinds that are never evicted](#kinds-that-are-never-evicted), whose Pending pods are left alone, and except a pod whose limits alone differ, which [waits for its replacement](#changes-to-limits-alone). The patcher walks each running pod and:
 
-1. Compares the pod spec against the current recommendation.
-   - **Spec differs** — a resize is submitted with the new values, even if a previous resize is still pending. The kubelet re-evaluates pending resizes against the new desired state, so a recommendation that has since been lowered can succeed where the old one was infeasible.
-   - **Spec already at target** — the kubelet's verdict on the staged resize decides, read from the `PodResizePending` and `PodResizeInProgress` pod conditions:
+1. Reads the kubelet's verdict on the resize the pod's spec already carries, from the `PodResizePending` and `PodResizeInProgress` pod conditions, and compares the spec against the current recommendation. The verdict counts whether or not the recommendation has moved since it was given: a recommendation that drifts by a millicore between reconciles must not hide a request the pod never got.
+   - **No verdict** — a spec that differs is resized with the new values; a spec already at target needs nothing: the pod runs the recommendation, or the kubelet is enacting it.
+   - **A verdict on a staged resize that changes a request** — the pod does not run what its spec says, and what happens depends on the verdict:
      - **`Infeasible`** — the node cannot satisfy the request: the spec carries the target resources but they never landed. The pod is evicted — the spec matching the recommendation must not be mistaken for "already resized" — so the scheduler can place the replacement elsewhere; the webhook injects the new resources into the replacement.
      - **`Error`** (reported on the `PodResizeInProgress` condition, kubelet ≥ 1.34) — the kubelet accepted the resize but failed while actuating it, and does not retry on its own. Same eviction fallback as `Infeasible`, so the pod doesn't run on its old allocation forever while the spec claims the target.
      - Either verdict evicts only when the staged resize changes a request: the resources the kubelet reports it enacted (`status.containerStatuses[].resources`) are compared with the spec, and a container that reports none counts as a request change. A staged resize of limits alone leaves the pod running on its old limits until it is replaced.
-     - **`Deferred`** — the kubelet accepted the request but is waiting on conditions (e.g. room freed by another pod terminating). Skipped; the kubelet will apply it without further intervention.
-     - **No pending resize** — the pod is at target; nothing to do. An unrecognized future verdict is logged and left to the kubelet.
+     - **`Deferred`** — the kubelet accepted the resize but the node has no room for it yet (it waits, for instance, for another pod to terminate). A deferred resize that raises a request is left to the kubelet for `--resize-deferred-timeout` (default 5m), a changed recommendation being submitted meanwhile, then the pod is evicted like an `Infeasible` one. Any other deferred resize is left to the kubelet for as long as it takes. See [Deferred resizes](#deferred-resizes).
+     - **The recommendation now asks less** than the staged value for a request the staged resize raised — the new values are submitted instead of evicting, under any of the three verdicts: a lower request may fit where the staged one did not, and the kubelet judges it afresh. A recommendation that asks as much or more cannot fare better than the resize the kubelet already refused or deferred, so it is not submitted: the pod is evicted as above, or keeps waiting for its deadline with the new values submitted meanwhile.
+     - Until the kubelet enacts a request, the pod stays stale, through a new resize too (see [Resizes the kubelet has not enacted](#resizes-the-kubelet-has-not-enacted)).
+   - **A verdict on a staged resize of limits alone**, or an unrecognized future verdict — a spec that differs is resized with the new values; otherwise the pod is left to the kubelet.
 2. Issues `PATCH /api/v1/.../pods/<name>/resize`.
 3. An `Invalid` rejection is a *per-pod* validation failure — the subresource being served means the feature is available (the resize would change the pod's QoS class, decrease a memory limit with a `NotRequired` resize policy, …). Only that pod falls back to eviction (the webhook re-injects on the replacement), unless only its limits differ: then it keeps them until it is replaced. In-place stays enabled for every other pod.
 4. A `NotFound` response means the pod disappeared between listing and patching; it is skipped without error.
 
 Sidecar (restartable init) containers are resized in a **separate** `/resize` call so a sidecar rejection (their resize needs feature gates beyond `InPlacePodVerticalScaling`) cannot block the regular-container resize. Failures on the sidecar call are logged and ignored — new requests will land at next pod creation via webhook injection.
 
+## Resizes the kubelet has not enacted
+
+Once a resize is submitted, the pod's spec shows the new resources whatever the kubelet did with them. What the pod runs is what the kubelet reports it enacted (`status.containerStatuses[].resources`), and that is what the controller reads:
+
+- A pod whose spec already matches the recommendation is still **stale** while the kubelet reports `Deferred`, `Infeasible` or `Error` on a staged resize that changes a request. It counts in `k8s_sustain_workload_stale_pods` and the workload is [Drifted](../guides/dashboard.md#risk-state) until the kubelet enacts the resize or the pod is replaced. That covers a deferred resize still within its deadline, any of the three verdicts on a [kind that is never evicted](#kinds-that-are-never-evicted), and a pod whose fallback eviction is withheld by a PodDisruptionBudget, by `safe-to-evict: "false"` or by another [eviction safeguard](update-modes.md#eviction-safeguards).
+- It stays stale when the controller submits a new resize onto it, because the recommendation moved: what it runs still differs from the recommendation until the kubelet enacts something. A pod with no verdict that is resized in a reconcile counts as fixed for that reconcile.
+- A resize the kubelet is enacting, with no verdict, is not stale.
+- A staged resize of limits alone never makes a pod stale (see [Changes to limits alone](#changes-to-limits-alone)).
+- Such a pod does not run the recommendation yet, so its health says nothing about the recommendation: if it crash-loops, the controller does not hold back evictions for it (see **Healthy replacements first** in [Eviction safeguards](update-modes.md#eviction-safeguards)).
+
+### Deferred resizes
+
+A request increase the kubelet defers can wait for as long as the node stays full, while the pod keeps running with less than it needs. So a deferred resize that raises a CPU or memory request has a deadline, `--resize-deferred-timeout` (Helm `controller.resizeDeferredTimeout`, default 5m):
+
+- Past the deadline the pod is treated as `Infeasible`: it is evicted through the [eviction safeguards](update-modes.md#eviction-safeguards), so the scheduler can place its replacement, which the webhook gives the recommendation, on a node with room.
+- How long the resize has been deferred is read from the pod, as the `lastTransitionTime` of its `PodResizePending` condition. The controller keeps no state of its own. The kubelet keeps that time for as long as the verdict stays `Deferred`, including when it re-evaluates the resize and when a newer resize is deferred too, so a recommendation that keeps moving does not push the deadline back. It starts again when the verdict changes (`Deferred` to `Infeasible` or back), when the staged resize is withdrawn, and when the kubelet restarts: a kubelet restart delays the eviction by one timeout.
+- The deadline is checked once per reconcile, so the effective delay is the timeout rounded up to a reconcile.
+- Evicting one pod often settles the others. The eviction, and whatever the scheduler moves to place the replacement, frees room on the node, and the kubelet then enacts the resizes it had deferred on the pods that remain. The controller evicts one pod at a time and, after waiting for the replacement, reads the remaining pods again: one whose resize was enacted meanwhile runs the recommendation and is left alone, and only one that is still deferred past the deadline is evicted in turn.
+- A deferred resize that raises no request (a decrease, a change to limits alone) is never evicted for: it is left to the kubelet for as long as it takes. So is one in a container whose resources the kubelet does not report, since nothing shows it raises a request.
+- Pods of the [kinds that are never evicted](#kinds-that-are-never-evicted) keep waiting past the deadline. They stay stale, so the workload is Drifted.
+
 ## Eviction fallback
 
-On clusters below 1.33, and on newer clusters for pods whose in-place resize fails or that are not Running yet, stale pods are evicted. A pod is stale when a request differs from the recommendation beyond the [downsize threshold](update-modes.md#downsize-threshold); limits alone never make one. The guards (ownership check, PDBs, `safe-to-evict`, one pod at a time, healthy replacements first, StatefulSet ordering) are listed in [Eviction safeguards](update-modes.md#eviction-safeguards). Details of the wait between evictions:
+On clusters below 1.33, and on newer clusters for pods whose in-place resize fails or that are not Running yet, stale pods are evicted. A pod is stale when a request it runs differs from the recommendation beyond the [downsize threshold](update-modes.md#downsize-threshold): its spec differs, or its spec carries a request the kubelet [has not enacted](#resizes-the-kubelet-has-not-enacted); limits alone never make one. The guards (ownership check, PDBs, `safe-to-evict`, one pod at a time, healthy replacements first, StatefulSet ordering) are listed in [Eviction safeguards](update-modes.md#eviction-safeguards). Details of the wait between evictions:
 
 - The wait ends when the evicted pod is gone, the workload has the pods it wants, and none of its pods is `Pending` or `Running`-but-not-Ready. The pods it wants are the smaller of two counts: the live pods it had before the eviction, and its desired count now (`spec.replicas` for a Deployment, StatefulSet or Rollout, `status.desiredNumberScheduled` for a DaemonSet), read again at every check. A replacement the API server rejects never shows up as a pending pod, so the count is what catches it. An HPA that scales the workload down during the wait lowers the desired count, and the wait ends without a replacement.
 - The wait times out after `--recycle-replacement-timeout` (Helm `controller.recycleReplacementTimeout`, default 5m), sized to cover a node-autoscaler provisioning a fresh node for the replacement. When it elapses, the loop stops for this reconcile so a stuck workload loses no more pods, and the error says what was missing: the evicted pod is not gone, the replacement was not created, or it is not Ready. The following reconciles evict nothing while the workload is still short of a pod, or its replacement still crash-loops or cannot be scheduled. A workload short of a pod is Blocked only when none of its pods is terminating: while one is, as during a rolling update or a node drain, the controller waits without reporting anything.
 - Only the workload's own pods are counted and watched, by the same ownership check as the eviction itself.
+- When the wait ends, the reconcile carries on with the workload's remaining pods as they are then, not as it listed them before the eviction. A pod that no longer needs anything is left alone: the kubelet enacted its deferred resize, or it is gone or terminating. The stale count of the reconcile reads the same pods.
 - The workload controller replaces the evicted pod from its unchanged template; the webhook injects the latest recommendation at admission.
 
 ## Changes to limits alone
@@ -65,7 +89,7 @@ A pod whose requests already match the recommendation, within the [downsize thre
 
 ## Kinds that are never evicted
 
-Three kinds opt out of the eviction path entirely, on the same reasoning: evicting the pod would destroy work that nothing will redo. For all three, in-place resize is the *only* post-creation correction, so on a cluster without in-place support the running pod simply keeps its original resources.
+Three kinds opt out of the eviction path entirely, on the same reasoning: evicting the pod would destroy work that nothing will redo. For all three, in-place resize is the *only* post-creation correction, so on a cluster without in-place support the running pod simply keeps its original resources. A resize of a request the kubelet reports `Deferred`, `Infeasible` or `Error` is never turned into an eviction either, however long it waits: the pod stays stale and the workload Drifted until the kubelet enacts the resize or the pod ends.
 
 ### CronJobs and Jobs
 
@@ -81,7 +105,8 @@ A container with `resizePolicy: RestartContainer` for memory restarts on a memor
 
 ## Caveats
 
-- **Any resize can be deferred or infeasible.** CPU and memory, up or down: the kubelet reports `Deferred` while the node lacks free capacity and `Infeasible` when the request exceeds what the node can ever offer. `Deferred` resizes are left to the kubelet; `Infeasible` ones fall back to eviction (except for the never-evicted kinds, and a staged change to limits alone).
+- **Any resize can be deferred or infeasible.** CPU and memory, up or down: the kubelet reports `Deferred` while the node lacks free capacity and `Infeasible` when the request exceeds what the node can ever offer. A `Deferred` resize that raises a request falls back to eviction after `--resize-deferred-timeout`, and any other is left to the kubelet; `Infeasible` ones fall back to eviction at once (except for the never-evicted kinds, and a staged change to limits alone).
+- **The deferred deadline can evict a pod the kubelet would still have resized.** Room may free up on the node a moment after the deadline. Raise `--resize-deferred-timeout` on clusters where a full node is the normal state and room frees up slowly.
 - **Memory limit decreases** only complete once the container's usage is below the new limit; until then the resize stays in progress. The pod is never evicted for it.
 - **`resizePolicy: RestartContainer`** on a container restarts it for that resource's resize. For Job, CronJob and bare pods that can discard in-flight work.
 - **VPA conflicts.** Running Vertical Pod Autoscaler alongside k8s-sustain on the same pods produces conflicting patches. Use the `k8s.sustain.io/policy` annotation to opt workloads in selectively, and exclude those workloads from VPA targets.
