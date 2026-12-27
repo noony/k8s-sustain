@@ -89,7 +89,12 @@ func (r *PolicyReconciler) recommend(ctx context.Context, policy *sustainv1alpha
 	}
 
 	// One autoscaler snapshot per pass; it lists each namespace once, lazily.
+	began := time.Now()
 	assembled := recommender.Assemble(ctx, r.Inputs, autoscaler.NewNamespacedSnapshot(r.Client), r.Capacity, r.Bounds, r.Clock.Now, policy.Spec.RightSizing, ids)
+	// What a pass costs Prometheus, whatever started it: a pass the surge
+	// watcher triggers fetches every identity of its Policy too.
+	log.FromContext(ctx).V(1).Info("recommendation inputs fetched",
+		"policy", policy.Name, "identities", len(ids), "duration", time.Since(began).String())
 
 	var g errgroup.Group
 	g.SetLimit(r.WorkloadConcurrencyLimit)
