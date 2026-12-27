@@ -33,6 +33,10 @@ Computing percentiles over multi-day windows from raw `container_cpu_usage_secon
 | `workload_max_started_pod_cpu_by_node_size:cores`, `workload_held_pod_cpu_by_node_size:cores` | The started and held rules of a DaemonSet per node size: the CPU surge input of that size's variant |
 | `container_oom_kills_by_node_size`, `container_oom_kill_limit_by_node_size:bytes` | A DaemonSet's OOM kills and their killed-at limits, each under the size of the node it happened on |
 | `workload_oom_by_node_size_24h`, `container_peak_memory_by_node_size_24h:bytes`, `container_oom_limit_by_node_size_24h:bytes` | The OOM floor's inputs for a DaemonSet's variants |
+| `container_cpu_at_limit:cores` | The CPU limit of each container, at each minute its usage is at 95% of it or more (feeds the capped rule) |
+| `container_cpu_capped_limit:cores`, `container_memory_capped_limit:bytes` | The limit a container is [capped](../concepts/recommendation-pipeline.md#capped) at, while it is: CPU at its limit in 4 of the last 5 minutes, a working set at 90% of its memory limit |
+| `container_cpu_capped_limit_24h:cores`, `container_memory_capped_limit_24h:bytes` | The highest limit a container was capped at in the last 24h: the capped signals' input |
+| `container_*_capped_limit_by_node_size:*`, `container_*_capped_limit_by_node_size_24h:*` | The capped-at limits of a DaemonSet's pods under the size of their node, and their 24h max: the capped signals' input for that size's variant |
 
 ## Signal contracts
 
@@ -885,6 +889,132 @@ max by (namespace, owner_kind, owner_name, container, node_size) (
 ```
 
 [`container_peak_memory_24h:bytes`](#k8s_sustaincontainer_peak_memory_24hbytes) per node size: the highest [pod peak](#k8s_sustainpod_container_peak_memory_24hbytes) among a DaemonSet's live pods on nodes of one size. It reads the pod peaks already recorded, and scans no cAdvisor sample itself.
+
+### `k8s_sustain:container_cpu_at_limit:cores`
+
+```promql
+max by (namespace, pod, container) (
+  kube_pod_container_resource_limits{resource="cpu", container!="", container!="POD"}
+  or
+  kube_pod_init_container_resource_limits{resource="cpu", container!="", container!="POD"}
+)
+<= on(namespace, pod, container) group_left(owner_kind, owner_name)
+k8s_sustain:container_cpu_usage_by_workload:rate1m / 0.95
+```
+
+The CPU limit a pod declares for a container, per (namespace, pod, container) with the identity's `owner_kind` and `owner_name`, at each minute the container's [one-minute rate](#k8s_sustaincontainer_cpu_usage_by_workloadrate1m) is at 95% of that limit or more, and nothing at the other minutes. A container held by its CPU quota reads within a few percent of it. A comparison keeps its left side, so the sample's value is the limit.
+
+- **Throttling is not read.** A container that runs more threads than its limit has cores is throttled far below its limit, and a higher limit does not end that. Reading usage against the limit also needs no cAdvisor series the bundled scrape does not already keep.
+- **The limit is the one the pod declares**, from kube-state-metrics, init containers (sidecars) included: no cAdvisor series the scrape keeps holds the CPU quota. A declared limit is raised before the kubelet applies it, and meanwhile usage is still held at the old one: at 83% of a limit raised by 1.2, so the container does not read as at the new limit. Only a raise of under 5% reads as reached before it is applied.
+- **A container without a CPU limit has no series**, so it is never at its limit.
+
+This rule is the first of the group `k8s_sustain.capped`.
+
+### `k8s_sustain:container_cpu_capped_limit:cores`
+
+```promql
+last_over_time(k8s_sustain:container_cpu_at_limit:cores[4m30s])
+and
+count_over_time(k8s_sustain:container_cpu_at_limit:cores[4m30s]) >= 4
+```
+
+The CPU limit a container is [capped](../concepts/recommendation-pipeline.md#capped) at, per (namespace, pod, container) with the identity's labels, while it is capped: at its limit in 4 of the last 5 minutes. The value is the limit of the last of those minutes. The series has no sample while the container is not capped.
+
+This rule must stay after the one it reads, in its group. The samples of a rule evaluated earlier in the same evaluation carry the evaluation's own timestamp, so `[4m30s]` holds five of them when none is missing, never four or six. A minute the rule above recorded nothing for, whether the container was under its limit or the rule was not evaluated, counts as a minute not at the limit.
+
+Four minutes of five is sooner than the 9 of 11 [`workload_held_pod_cpu:cores`](#k8s_sustainworkload_held_pod_cpucores) asks of a level held, on purpose: a container at its limit is already slowed.
+
+| The container | The rule records |
+|---|---|
+| uses 94% of its limit | Nothing |
+| uses 96% of its limit, or more | The limit, from the fourth minute |
+| is at its limit for 3 minutes | Nothing |
+| is at its limit for 4 minutes of 5, a dip or a missing minute between them | The limit, while 4 of the last 5 minutes are at it |
+| has its limit raised by 1.2, not yet applied | The old limit for one more minute, then nothing: never the new one |
+| has its limit raised by 3%, not yet applied | The new limit |
+| has no CPU limit | Nothing |
+
+`charts/k8s-sustain/tests/promtool/container_cpu_capped_limit_test.yaml` pins each row, a sidecar declared as an init container, and the whole chain from cAdvisor's counter.
+
+### `k8s_sustain:container_memory_capped_limit:bytes`
+
+```promql
+max by (namespace, pod, container) (
+  container_spec_memory_limit_bytes{container!="", container!="POD", image!="", node!=""} > 0
+)
+<= on(namespace, pod, container) group_left(owner_kind, owner_name)
+k8s_sustain:container_memory_by_workload:bytes / 0.9
+```
+
+The memory limit a container is [capped](../concepts/recommendation-pipeline.md#capped) at, per (namespace, pod, container) with the identity's labels, while it is capped: its [working set](#k8s_sustaincontainer_memory_by_workloadbytes) at 90% of the limit or more, at once. What is left is the margin before the kernel kills the container. The series has no sample while the container is not capped.
+
+The limit is the one applied to the container, as cAdvisor reads it and as [`container_oom_kill_limit:bytes`](#k8s_sustaincontainer_oom_kill_limitbytes) does, not the one its pod declares: a limit raised and not yet applied by the kubelet is not the one the container is capped at. cAdvisor reports `0` for a container without a memory limit, which `> 0` leaves out. `max by` covers the moment a restarted container's old and new instance are both scraped.
+
+`charts/k8s-sustain/tests/promtool/container_memory_capped_limit_test.yaml` pins a working set at 89% and at 91% of the limit, a container without a limit, a limit the pod declares before the kubelet applies it, a container that fills the raised limit too, a container restart, and the whole chain from cAdvisor's working set.
+
+### `k8s_sustain:container_cpu_capped_limit_24h:cores`
+
+```promql
+max by (namespace, owner_kind, owner_name, container) (
+  max_over_time(k8s_sustain:container_cpu_capped_limit:cores[24h])
+)
+```
+
+The highest CPU limit a container was capped at in the last 24h, per (workload, container), as [`container_cpu_capped_limit:cores`](#k8s_sustaincontainer_cpu_capped_limitcores) recorded it. The CPU [capped](../concepts/recommendation-pipeline.md#capped) signal reads it as an instant vector, and raises the container's limit above it.
+
+A limit is recorded only while the container is capped at it, so the rule has no sample 24h after the last time it was, and the raise ends then. A pod deleted since still counts: its samples carry its identity.
+
+### `k8s_sustain:container_memory_capped_limit_24h:bytes`
+
+```promql
+max by (namespace, owner_kind, owner_name, container) (
+  max_over_time(k8s_sustain:container_memory_capped_limit:bytes[24h])
+)
+```
+
+The highest memory limit a container was capped at in the last 24h, per (workload, container), as [`container_memory_capped_limit:bytes`](#k8s_sustaincontainer_memory_capped_limitbytes) recorded it: the memory [capped](../concepts/recommendation-pipeline.md#capped) signal's input, read as the CPU one is.
+
+### `k8s_sustain:container_cpu_capped_limit_by_node_size:cores`
+
+```promql
+k8s_sustain:container_cpu_capped_limit:cores
+* on(namespace, pod) group_left(node_size)
+k8s_sustain:pod_node_size
+```
+
+The [capped-at CPU limit](#k8s_sustaincontainer_cpu_capped_limitcores) of each capped pod of a DaemonSet, with the size of the node the pod runs on. It is recorded while the pod is capped, after the rule it reads in the same group, so a pod replaced since still counts for its size. A pod of another kind has no series.
+
+### `k8s_sustain:container_memory_capped_limit_by_node_size:bytes`
+
+```promql
+k8s_sustain:container_memory_capped_limit:bytes
+* on(namespace, pod) group_left(node_size)
+k8s_sustain:pod_node_size
+```
+
+The [capped-at memory limit](#k8s_sustaincontainer_memory_capped_limitbytes) of each capped pod of a DaemonSet, with the size of the node the pod runs on.
+
+### `k8s_sustain:container_cpu_capped_limit_by_node_size_24h:cores`
+
+```promql
+max by (namespace, owner_kind, owner_name, container, node_size) (
+  max_over_time(k8s_sustain:container_cpu_capped_limit_by_node_size:cores[24h])
+)
+```
+
+[`container_cpu_capped_limit_24h:cores`](#k8s_sustaincontainer_cpu_capped_limit_24hcores) per node size: the highest CPU limit a DaemonSet's container was capped at on nodes of one size in the last 24h. The CPU capped signal reads it for that size's variant.
+
+### `k8s_sustain:container_memory_capped_limit_by_node_size_24h:bytes`
+
+```promql
+max by (namespace, owner_kind, owner_name, container, node_size) (
+  max_over_time(k8s_sustain:container_memory_capped_limit_by_node_size:bytes[24h])
+)
+```
+
+[`container_memory_capped_limit_24h:bytes`](#k8s_sustaincontainer_memory_capped_limit_24hbytes) per node size.
+
+`charts/k8s-sustain/tests/promtool/capped_limit_by_node_size_test.yaml` pins the four per-size rules: each size holds the limit its own pods were capped at, a replaced pod's included, and a workload of another kind has no per-size series.
 
 ## Customising
 

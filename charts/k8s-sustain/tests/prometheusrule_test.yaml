@@ -26,7 +26,7 @@ tests:
           value: k8s-sustain
       - lengthEqual:
           path: spec.groups
-          count: 8
+          count: 9
       - equal:
           path: spec.groups[0].name
           value: k8s_sustain.workload_mapping
@@ -54,6 +54,31 @@ tests:
           path: spec.groups[2].query_offset
       - notExists:
           path: spec.groups[7].query_offset
+      - notExists:
+          path: spec.groups[8].query_offset
+
+  # The capped CPU rule counts the samples the at-limit rule recorded, over a
+  # range that holds five of them only because both are evaluated in one
+  # group, the at-limit rule first, a minute apart.
+  - it: records the limit a container is capped at after the rule it counts, in a group of its own
+    set:
+      prometheusRule.enabled: true
+    asserts:
+      - equal:
+          path: spec.groups[8].name
+          value: k8s_sustain.capped
+      - equal:
+          path: spec.groups[8].interval
+          value: 1m
+      - equal:
+          path: spec.groups[8].rules[0].record
+          value: k8s_sustain:container_cpu_at_limit:cores
+      - equal:
+          path: spec.groups[8].rules[1].record
+          value: k8s_sustain:container_cpu_capped_limit:cores
+      - matchRegex:
+          path: spec.groups[8].rules[1].expr
+          pattern: 'count_over_time\(k8s_sustain:container_cpu_at_limit:cores\[4m30s\]\) >= 4'
 
   - it: keeps the container label in the OOM recency rule
     set:

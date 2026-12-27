@@ -1383,6 +1383,104 @@ prometheusRule:
               )
             )
 
+    # A container held at its limit cannot use more: its usage stops rising
+    # there, so no usage rule reads what it needs. These rules read the cap
+    # itself, usage against the limit, from series the rules above already
+    # read. A container without a limit of the resource is never capped.
+    - name: k8s_sustain.capped
+      interval: 1m
+      rules:
+        # The CPU limit a pod declares for a container, at each minute the
+        # container's one-minute rate is at 95% of it or more, and nothing at
+        # the others. A container held by its quota reads within a few percent
+        # of it. Throttling is not read: a container running more threads than
+        # its limit has cores is throttled far below its limit, and raising
+        # its limit does not end that.
+        # The limit is the one the pod declares, from kube-state-metrics: no
+        # cAdvisor series the bundled scrape keeps holds the CPU quota. A
+        # limit just raised and not yet applied by the kubelet is not read as
+        # reached: usage is still held at the old limit, 83% of one raised by
+        # 1.2. Only a raise of under 5% reads as reached before it is applied.
+        - record: k8s_sustain:container_cpu_at_limit:cores
+          expr: |
+            max by (namespace, pod, container) (
+              kube_pod_container_resource_limits{resource="cpu", container!="", container!="POD"}
+              or
+              kube_pod_init_container_resource_limits{resource="cpu", container!="", container!="POD"}
+            )
+            <= on(namespace, pod, container) group_left(owner_kind, owner_name)
+            k8s_sustain:container_cpu_usage_by_workload:rate1m / 0.95
+        # The CPU limit a container is capped at, while it is capped: at its
+        # limit in 4 of the last 5 minutes, valued at the limit of the last of
+        # them. A container at its limit is already slowed, so it is read
+        # sooner than k8s_sustain:workload_held_pod_cpu:cores reads a level
+        # held: the two are not meant to agree.
+        # This rule must stay after the one it reads, in this group: the
+        # samples of a rule evaluated earlier in the same evaluation carry the
+        # evaluation's own timestamp, so [4m30s] holds five of them when none
+        # is missing, never four or six. A minute the rule above recorded
+        # nothing for, not at the limit or not evaluated, counts as a minute
+        # not at the limit.
+        - record: k8s_sustain:container_cpu_capped_limit:cores
+          expr: |
+            last_over_time(k8s_sustain:container_cpu_at_limit:cores[4m30s])
+            and
+            count_over_time(k8s_sustain:container_cpu_at_limit:cores[4m30s]) >= 4
+        # The memory limit a container is capped at, while it is capped: its
+        # working set at 90% of the limit or more, at once. What is left is
+        # the margin before the kernel kills it. The limit is the one applied
+        # to the container, as cAdvisor reads it and as
+        # k8s_sustain:container_oom_kill_limit:bytes does: a limit raised and
+        # not yet applied is not the one the container is capped at. cAdvisor
+        # reports 0 for a container without a limit.
+        - record: k8s_sustain:container_memory_capped_limit:bytes
+          expr: |
+            max by (namespace, pod, container) (
+              container_spec_memory_limit_bytes{container!="", container!="POD", image!="", node!=""} > 0
+            )
+            <= on(namespace, pod, container) group_left(owner_kind, owner_name)
+            k8s_sustain:container_memory_by_workload:bytes / 0.9
+        # The highest limit a container was capped at in the last 24h, per
+        # workload: what the recommender raises its limit above. A limit is
+        # recorded only while the container is capped at it, so the raise
+        # lapses 24h after the last time it was, and a pod deleted since still
+        # counts: its series carry its identity.
+        - record: k8s_sustain:container_cpu_capped_limit_24h:cores
+          expr: |
+            max by (namespace, owner_kind, owner_name, container) (
+              max_over_time(k8s_sustain:container_cpu_capped_limit:cores[24h])
+            )
+        - record: k8s_sustain:container_memory_capped_limit_24h:bytes
+          expr: |
+            max by (namespace, owner_kind, owner_name, container) (
+              max_over_time(k8s_sustain:container_memory_capped_limit:bytes[24h])
+            )
+        # The capped-at limits of a DaemonSet's pods, each under the size of
+        # the node its pod runs on, recorded while the pod is capped so that a
+        # pod replaced since still counts for its size, and their 24h max per
+        # node size, for the DaemonSet's variants. Each must stay after the
+        # rule it reads.
+        - record: k8s_sustain:container_cpu_capped_limit_by_node_size:cores
+          expr: |
+            k8s_sustain:container_cpu_capped_limit:cores
+            * on(namespace, pod) group_left(node_size)
+            k8s_sustain:pod_node_size
+        - record: k8s_sustain:container_memory_capped_limit_by_node_size:bytes
+          expr: |
+            k8s_sustain:container_memory_capped_limit:bytes
+            * on(namespace, pod) group_left(node_size)
+            k8s_sustain:pod_node_size
+        - record: k8s_sustain:container_cpu_capped_limit_by_node_size_24h:cores
+          expr: |
+            max by (namespace, owner_kind, owner_name, container, node_size) (
+              max_over_time(k8s_sustain:container_cpu_capped_limit_by_node_size:cores[24h])
+            )
+        - record: k8s_sustain:container_memory_capped_limit_by_node_size_24h:bytes
+          expr: |
+            max by (namespace, owner_kind, owner_name, container, node_size) (
+              max_over_time(k8s_sustain:container_memory_capped_limit_by_node_size:bytes[24h])
+            )
+
 # prometheus subchart — https://github.com/prometheus-community/helm-charts/tree/main/charts/prometheus
 
 prometheus:

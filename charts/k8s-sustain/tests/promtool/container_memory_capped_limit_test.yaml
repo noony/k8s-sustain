@@ -1,0 +1,169 @@
+# Unit test for k8s_sustain:container_memory_capped_limit:bytes and
+# k8s_sustain:container_memory_capped_limit_24h:bytes: the memory limit a
+# container is capped at, what the recommender raises its limit above.
+#
+# A container is capped when its working set is at 90% or more of the limit
+# applied to it, at once: what is left is the margin before a kill.
+#
+# The first tests feed the working-set rule the capped rule reads,
+# k8s_sustain:container_memory_by_workload:bytes. The last one runs the whole
+# chain from cAdvisor's working set.
+#
+# 256Mi = 268435456, 308Mi = 322961408.
+rule_files:
+  - rules-only.yaml
+
+evaluation_interval: 1m
+
+group_eval_order:
+  - k8s_sustain.workload_mapping
+  - k8s_sustain.memory_rates
+  - k8s_sustain.capped
+
+tests:
+  # 89% of the limit is not at it, 91% is, at the first evaluation.
+  - interval: 1m
+    input_series:
+      - series: 'k8s_sustain:container_memory_by_workload:bytes{namespace="shop",pod="under-0",container="app",owner_kind="StatefulSet",owner_name="under"}'
+        values: '238907556x30'
+      - series: 'container_spec_memory_limit_bytes{namespace="shop",pod="under-0",container="app",cgroup="k1",image="app:v1",node="node-1"}'
+        values: '268435456x30'
+      - series: 'k8s_sustain:container_memory_by_workload:bytes{namespace="shop",pod="over-0",container="app",owner_kind="StatefulSet",owner_name="over"}'
+        values: '244276265x30'
+      - series: 'container_spec_memory_limit_bytes{namespace="shop",pod="over-0",container="app",cgroup="k1",image="app:v1",node="node-1"}'
+        values: '268435456x30'
+      # A container without a limit, for which cAdvisor reports 0, is never
+      # capped.
+      - series: 'k8s_sustain:container_memory_by_workload:bytes{namespace="shop",pod="unlimited-0",container="app",owner_kind="StatefulSet",owner_name="unlimited"}'
+        values: '4294967296x30'
+      - series: 'container_spec_memory_limit_bytes{namespace="shop",pod="unlimited-0",container="app",cgroup="k1",image="app:v1",node="node-1"}'
+        values: '0x30'
+
+    promql_expr_test:
+      - expr: k8s_sustain:container_memory_capped_limit:bytes
+        eval_time: 0m
+        exp_samples:
+          - labels: 'k8s_sustain:container_memory_capped_limit:bytes{container="app",namespace="shop",owner_kind="StatefulSet",owner_name="over",pod="over-0"}'
+            value: 268435456
+      - expr: k8s_sustain:container_memory_capped_limit:bytes
+        eval_time: 20m
+        exp_samples:
+          - labels: 'k8s_sustain:container_memory_capped_limit:bytes{container="app",namespace="shop",owner_kind="StatefulSet",owner_name="over",pod="over-0"}'
+            value: 268435456
+      - expr: k8s_sustain:container_memory_capped_limit_24h:bytes
+        eval_time: 20m
+        exp_samples:
+          - labels: 'k8s_sustain:container_memory_capped_limit_24h:bytes{container="app",namespace="shop",owner_kind="StatefulSet",owner_name="over"}'
+            value: 268435456
+
+  # The limit is the one applied to the container, whatever its pod declares.
+  - interval: 1m
+    input_series:
+      # A working set of 250Mi under 256Mi. The pod declares 308Mi from minute
+      # 3, the kubelet applies it at minute 6: the container is capped at
+      # 256Mi until then, and at 81% of its limit after.
+      - series: 'k8s_sustain:container_memory_by_workload:bytes{namespace="shop",pod="raised-0",container="app",owner_kind="StatefulSet",owner_name="raised"}'
+        values: '262144000x40'
+      - series: 'container_spec_memory_limit_bytes{namespace="shop",pod="raised-0",container="app",cgroup="k1",image="app:v1",node="node-1"}'
+        values: '268435456x5 322961408x35'
+      - series: 'kube_pod_container_resource_limits{namespace="shop",pod="raised-0",container="app",resource="memory",unit="byte",node="node-1"}'
+        values: '268435456x2 322961408x38'
+      # A container that fills the raised limit too: its working set reaches
+      # 300Mi at minute 20, and it is capped at 308Mi.
+      - series: 'k8s_sustain:container_memory_by_workload:bytes{namespace="shop",pod="filling-0",container="app",owner_kind="StatefulSet",owner_name="filling"}'
+        values: '262144000x19 314572800x5 104857600x15'
+      - series: 'container_spec_memory_limit_bytes{namespace="shop",pod="filling-0",container="app",cgroup="k1",image="app:v1",node="node-1"}'
+        values: '268435456x5 322961408x35'
+      # A container restarted at minute 6: its new instance, a cgroup of its
+      # own, starts with a small working set under the same limit.
+      - series: 'k8s_sustain:container_memory_by_workload:bytes{namespace="shop",pod="restarted-0",container="app",owner_kind="StatefulSet",owner_name="restarted"}'
+        values: '262144000x5 52428800x35'
+      - series: 'container_spec_memory_limit_bytes{namespace="shop",pod="restarted-0",container="app",cgroup="k1",image="app:v1",node="node-1"}'
+        values: '268435456x5 stale'
+      - series: 'container_spec_memory_limit_bytes{namespace="shop",pod="restarted-0",container="app",cgroup="k2",image="app:v1",node="node-1"}'
+        values: '_x6 268435456x34'
+
+    promql_expr_test:
+      - expr: k8s_sustain:container_memory_capped_limit:bytes{owner_name="raised"}
+        eval_time: 5m
+        exp_samples:
+          - labels: 'k8s_sustain:container_memory_capped_limit:bytes{container="app",namespace="shop",owner_kind="StatefulSet",owner_name="raised",pod="raised-0"}'
+            value: 268435456
+      - expr: k8s_sustain:container_memory_capped_limit:bytes{owner_name="raised"}
+        eval_time: 6m
+        exp_samples: []
+      - expr: k8s_sustain:container_memory_capped_limit_24h:bytes{owner_name="raised"}
+        eval_time: 40m
+        exp_samples:
+          - labels: 'k8s_sustain:container_memory_capped_limit_24h:bytes{container="app",namespace="shop",owner_kind="StatefulSet",owner_name="raised"}'
+            value: 268435456
+
+      - expr: k8s_sustain:container_memory_capped_limit:bytes{owner_name="filling"}
+        eval_time: 19m
+        exp_samples: []
+      - expr: k8s_sustain:container_memory_capped_limit:bytes{owner_name="filling"}
+        eval_time: 20m
+        exp_samples:
+          - labels: 'k8s_sustain:container_memory_capped_limit:bytes{container="app",namespace="shop",owner_kind="StatefulSet",owner_name="filling",pod="filling-0"}'
+            value: 322961408
+      # The highest limit of the last 24h, for a day after the container was
+      # last capped, at minute 25.
+      - expr: k8s_sustain:container_memory_capped_limit_24h:bytes{owner_name="filling"}
+        eval_time: 40m
+        exp_samples:
+          - labels: 'k8s_sustain:container_memory_capped_limit_24h:bytes{container="app",namespace="shop",owner_kind="StatefulSet",owner_name="filling"}'
+            value: 322961408
+      - expr: k8s_sustain:container_memory_capped_limit_24h:bytes{owner_name="filling"}
+        eval_time: 24h24m
+        exp_samples:
+          - labels: 'k8s_sustain:container_memory_capped_limit_24h:bytes{container="app",namespace="shop",owner_kind="StatefulSet",owner_name="filling"}'
+            value: 322961408
+      - expr: k8s_sustain:container_memory_capped_limit_24h:bytes{owner_name="filling"}
+        eval_time: 24h25m
+        exp_samples: []
+
+      - expr: k8s_sustain:container_memory_capped_limit:bytes{owner_name="restarted"}
+        eval_time: 5m
+        exp_samples:
+          - labels: 'k8s_sustain:container_memory_capped_limit:bytes{container="app",namespace="shop",owner_kind="StatefulSet",owner_name="restarted",pod="restarted-0"}'
+            value: 268435456
+      - expr: k8s_sustain:container_memory_capped_limit:bytes{owner_name="restarted"}
+        eval_time: 6m
+        exp_samples: []
+      - expr: k8s_sustain:container_memory_capped_limit_24h:bytes{owner_name="restarted"}
+        eval_time: 40m
+        exp_samples:
+          - labels: 'k8s_sustain:container_memory_capped_limit_24h:bytes{container="app",namespace="shop",owner_kind="StatefulSet",owner_name="restarted"}'
+            value: 268435456
+
+  # The whole chain: a working set that climbs past 90% of 256Mi at minute 5
+  # (231Mi is 90.2%), beside a container that stays at a quarter of its limit.
+  - interval: 20s
+    input_series:
+      - series: 'kube_pod_owner{namespace="shop",pod="web-7d4-a",owner_kind="ReplicaSet",owner_name="web-7d4",owner_is_controller="true"}'
+        values: '1x60'
+      - series: 'kube_replicaset_owner{namespace="shop",replicaset="web-7d4",owner_kind="Deployment",owner_name="web",owner_is_controller="true"}'
+        values: '1x60'
+      - series: 'container_memory_working_set_bytes{namespace="shop",pod="web-7d4-a",container="app",image="app:v1",node="node-1"}'
+        values: '209715200x14 242221056x45'
+      - series: 'container_spec_memory_limit_bytes{namespace="shop",pod="web-7d4-a",container="app",cgroup="k1",image="app:v1",node="node-1"}'
+        values: '268435456x60'
+      - series: 'container_memory_working_set_bytes{namespace="shop",pod="web-7d4-a",container="proxy",image="proxy:v1",node="node-1"}'
+        values: '67108864x60'
+      - series: 'container_spec_memory_limit_bytes{namespace="shop",pod="web-7d4-a",container="proxy",cgroup="k1",image="proxy:v1",node="node-1"}'
+        values: '268435456x60'
+
+    promql_expr_test:
+      - expr: k8s_sustain:container_memory_capped_limit:bytes
+        eval_time: 4m
+        exp_samples: []
+      - expr: k8s_sustain:container_memory_capped_limit:bytes
+        eval_time: 5m
+        exp_samples:
+          - labels: 'k8s_sustain:container_memory_capped_limit:bytes{container="app",namespace="shop",owner_kind="Deployment",owner_name="web",pod="web-7d4-a"}'
+            value: 268435456
+      - expr: k8s_sustain:container_memory_capped_limit_24h:bytes
+        eval_time: 10m
+        exp_samples:
+          - labels: 'k8s_sustain:container_memory_capped_limit_24h:bytes{container="app",namespace="shop",owner_kind="Deployment",owner_name="web"}'
+            value: 268435456
