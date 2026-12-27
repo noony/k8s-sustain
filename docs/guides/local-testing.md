@@ -82,7 +82,7 @@ and busy-loops a tunable fraction of one core, controlled by env vars:
 - `LOAD_DUTY` — fraction of one core to consume (e.g. `0.20` ≈ 200 mCPU).
 - `LOAD_MEM_MB` — MiB to allocate and keep resident.
 - `LOAD_PHASES` — `"duty:secs,duty:secs,..."` schedule, used by `stepped`
-  to alternate between low and high load.
+  to alternate between low and high load and by `surge` to rise once.
 
 This replaces `polinux/stress` because Kubernetes requires
 `requests.cpu <= limits.cpu`, so we cannot cgroup-throttle `stress`'s
@@ -129,6 +129,54 @@ recommendation correctly stays pinned near `440m` for the entire run:
 ```bash
 make test-scenario-stepped WINDOW=2m
 ```
+
+The [surge](../concepts/recommendation-pipeline.md#surge) plays no part here:
+a 5-minute phase is not a level held for 9 minutes, and its hold is never
+longer than the window.
+
+### `surge`
+
+Three Deployments under one Policy whose CPU percentile is `20` and whose CPU
+`surgeHold` is `30m`. A percentile that low follows a rise only once it fills
+80% of the samples, so only the
+[surge](../concepts/recommendation-pipeline.md#surge) can raise a request
+here. Times are minutes after a pod starts:
+
+| Deployment | Load | Expected CPU request |
+|---|---|---|
+| `step` | ~`100m`, ~`400m` from minute 20 to 35, then ~`100m` | ~`110m`; ~`440m` from about minute 30; still ~`440m` after the load drops; back to ~`110m` in one step about 30 minutes after it dropped |
+| `spike` | ~`100m`, ~`400m` from minute 20 to 26, then ~`100m` | ~`110m` throughout: 6 minutes are not a level held |
+| `busy-start` | ~`400m` for its first 9 minutes, then ~`100m` | ~`110m` once settled, and still ~`110m` through a restart |
+
+Run it with a window longer than the run. The hold is never longer than the
+window, and over the default `WINDOW=10m` the percentile follows a rise by
+itself:
+
+```bash
+make test-scenario-surge WINDOW=24h
+```
+
+`busy-start` shows that a pod's start is not read as a rise. Its very first
+request is ~`440m`, a few minutes after minute 10: that is the percentile,
+while its busy start is nearly all it has run. Once it has settled at
+~`110m`, about 25 minutes in, restart it and watch the request stay there
+while the new pod is busy:
+
+```bash
+kubectl -n scenario-surge rollout restart deployment/busy-start
+```
+
+The trace says which signal set each request. The `surge` stage holds the
+level read, the hold it was read over and whether it set the request; it is
+absent until a pod has run for about 19 minutes:
+
+```bash
+kubectl get wlrec -n scenario-surge deployment-step \
+  -o jsonpath='{.status.trace.stress.cpu.request[?(@.stage=="surge")]}'
+```
+
+For `step` it reads ~`400m` with `determined: "true"` from about minute 30;
+for `spike` and `busy-start` it never reads above ~`100m`.
 
 ### `hpa`
 

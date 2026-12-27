@@ -1,0 +1,213 @@
+# scenario: surge
+# expected: a CPU request follows a rise that stays, about 10 minutes after
+# it, keeps it for the hold once the load is back down, and follows neither a
+# short rise nor a pod's busy start. Times are minutes after a pod starts:
+#
+#   step        ~100m, ~400m from minute 20 to 35, then ~100m again.
+#               Request ~110m, ~440m from about minute 30, still ~440m after
+#               the load drops at minute 35, back to ~110m in one step about
+#               30 minutes later (surgeHold: 30m).
+#   spike       ~100m, ~400m from minute 20 to 26, then ~100m again.
+#               Request ~110m throughout: 6 minutes are not a level held.
+#   busy-start  ~400m for its first 9 minutes, then ~100m.
+#               `kubectl rollout restart` it once its request has settled at
+#               ~110m: the request stays there while the new pod starts.
+#
+# The CPU percentile is 20 so that only the surge can raise a request here: a
+# percentile that low follows a rise once it fills 80% of the samples, which
+# none of these does. busy-start's very first request is the exception, ~440m
+# for a few minutes after minute 10, while its busy start is nearly all it has
+# run.
+#
+# Run this scenario with a window longer than the run: the hold is never
+# longer than the window, and over the default WINDOW=10m the percentile
+# follows a rise by itself.
+#
+#   make test-scenario-surge WINDOW=24h
+
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: scenario-surge
+  labels:
+    k8s-sustain.io/scenario: surge
+---
+apiVersion: k8s.sustain.io/v1alpha1
+kind: Policy
+metadata:
+  name: scenario-surge
+spec:
+  selector:
+    namespaces: [scenario-surge]
+  rightSizing:
+    update:
+      types:
+        deployment: Ongoing
+    resourcesConfigs:
+      cpu:
+        window: __WINDOW__
+        requests:
+          percentile: 20
+          surgeHold: 30m
+          headroom: 10
+        limits:
+          noLimit: true
+      memory:
+        window: __WINDOW__
+        requests:
+          percentile: 95
+          headroom: 15
+        limits:
+          requestsLimitsRatio: 1.5
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: loadgen
+  namespace: scenario-surge
+data:
+  loadgen.py: |
+    import os, time
+    duty = float(os.environ.get('LOAD_DUTY', '0.2'))
+    mem_mb = int(os.environ.get('LOAD_MEM_MB', '50'))
+    phases = os.environ.get('LOAD_PHASES', '').strip()
+    buf = bytearray(mem_mb * 1024 * 1024)
+    for i in range(0, len(buf), 4096):
+        buf[i] = 1
+    def burn(d, deadline):
+        period = 0.1
+        on = period * d
+        off = period - on
+        while time.monotonic() < deadline:
+            s = time.monotonic()
+            while time.monotonic() - s < on:
+                pass
+            if off > 0:
+                time.sleep(off)
+    if phases:
+        schedule = [(float(p.split(':')[0]), float(p.split(':')[1])) for p in phases.split(',')]
+        while True:
+            for d, secs in schedule:
+                burn(d, time.monotonic() + secs)
+    else:
+        burn(duty, float('inf'))
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: step
+  namespace: scenario-surge
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: step
+  template:
+    metadata:
+      labels:
+        app: step
+      annotations:
+        k8s.sustain.io/policy: scenario-surge
+    spec:
+      containers:
+      - name: stress
+        image: python:3.12-alpine
+        command: ["python3", "/loadgen/loadgen.py"]
+        env:
+          - name: LOAD_PHASES
+            value: "0.10:1200,0.40:900,0.10:86400"   # 20 min @ ~100m, 15 min @ ~400m, then ~100m
+          - name: LOAD_MEM_MB
+            value: "50"
+        volumeMounts:
+          - name: loadgen
+            mountPath: /loadgen
+        resources:
+          requests:
+            cpu: 100m
+            memory: 64Mi
+          limits:
+            memory: 128Mi
+      volumes:
+        - name: loadgen
+          configMap:
+            name: loadgen
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: spike
+  namespace: scenario-surge
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: spike
+  template:
+    metadata:
+      labels:
+        app: spike
+      annotations:
+        k8s.sustain.io/policy: scenario-surge
+    spec:
+      containers:
+      - name: stress
+        image: python:3.12-alpine
+        command: ["python3", "/loadgen/loadgen.py"]
+        env:
+          - name: LOAD_PHASES
+            value: "0.10:1200,0.40:360,0.10:86400"   # 20 min @ ~100m, 6 min @ ~400m, then ~100m
+          - name: LOAD_MEM_MB
+            value: "50"
+        volumeMounts:
+          - name: loadgen
+            mountPath: /loadgen
+        resources:
+          requests:
+            cpu: 100m
+            memory: 64Mi
+          limits:
+            memory: 128Mi
+      volumes:
+        - name: loadgen
+          configMap:
+            name: loadgen
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: busy-start
+  namespace: scenario-surge
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: busy-start
+  template:
+    metadata:
+      labels:
+        app: busy-start
+      annotations:
+        k8s.sustain.io/policy: scenario-surge
+    spec:
+      containers:
+      - name: stress
+        image: python:3.12-alpine
+        command: ["python3", "/loadgen/loadgen.py"]
+        env:
+          - name: LOAD_PHASES
+            value: "0.40:540,0.10:86400"   # 9 min @ ~400m, then ~100m
+          - name: LOAD_MEM_MB
+            value: "50"
+        volumeMounts:
+          - name: loadgen
+            mountPath: /loadgen
+        resources:
+          requests:
+            cpu: 100m
+            memory: 64Mi
+          limits:
+            memory: 128Mi
+      volumes:
+        - name: loadgen
+          configMap:
+            name: loadgen

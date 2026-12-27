@@ -10,7 +10,7 @@
 # Every scenario in Makefile.scenarios must be listed in SCENARIOS below.
 set -euo pipefail
 
-SCENARIOS=(steady overprovisioned underprovisioned stepped hpa hpa-coordinated hpa-replica-anchor init-containers oom-kill oom-kill-keep-limit qos-change quota-reject single-replica resize-deferred cronjob cronjob-long-running cronjob-overprovisioned job statefulset custom-name bare-pod recommend-only coldstart recurring namespace-optin limitrange)
+SCENARIOS=(steady overprovisioned underprovisioned stepped surge hpa hpa-coordinated hpa-replica-anchor init-containers oom-kill oom-kill-keep-limit qos-change quota-reject single-replica resize-deferred cronjob cronjob-long-running cronjob-overprovisioned job statefulset custom-name bare-pod recommend-only coldstart recurring namespace-optin limitrange)
 DASHBOARD_SVC=k8s-sustain-dashboard
 DASHBOARD_NS=k8s-sustain
 DASHBOARD_PORT=8090
@@ -48,6 +48,7 @@ targets_for() {
     custom-name)             echo "Deployment renamed-app app=stress all" ;;
     bare-pod)                echo "Pod etl-daily app=toto latest" ;;
     recurring)               echo "Pod etl-recurring app=etl-recurring latest" ;;
+    surge)                   printf '%s\n' "Deployment step app=step all" "Deployment spike app=spike all" "Deployment busy-start app=busy-start all" ;;
     namespace-optin)         printf '%s\n' "Deployment web app=web all" "Deployment opted-out app=opted-out all" ;;
     *)                       echo "Deployment stress app=stress all" ;;
   esac
