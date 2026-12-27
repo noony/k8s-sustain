@@ -152,7 +152,7 @@ func (u usage) collect(samples []promclient.ShardSample) signalValues {
 	return values
 }
 
-func (u usage) slot() slot { return slot{role: base, resource: u.resource} }
+func (u usage) slots() []slot { return []slot{{role: base, resource: u.resource}} }
 
 func (u usage) contribute(sc stageContext) (contribution, bool) {
 	v, ok := valuesOf[usageValues](sc.inputs, u)[sc.container.Name]

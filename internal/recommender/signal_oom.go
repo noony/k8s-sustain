@@ -25,12 +25,6 @@ const (
 	anchorKilledAtLimit = "killedAtLimit"
 )
 
-// oomBumpFactor lifts the OOM floor above the limit the kernel killed at.
-// 1.20 matches VPA's MemoryBumpUpRatio: large enough to escape that limit,
-// small enough to converge quickly when the workload's real need sits just
-// above it.
-const oomBumpFactor = 1.20
-
 // LiveOOMWindow is how long a kill the OOM Pod watcher saw counts as recent,
 // by when the watcher saw it. It outlasts the recording rules' lag, after
 // which their 24h window carries the kill.
@@ -104,10 +98,10 @@ func (o OOM) recent() bool {
 }
 
 // floor is the higher of the peak and the limit at the kill bumped by
-// oomBumpFactor, and the anchor that set it: anchorPeak, anchorKilledAtLimit,
+// limitBumpFactor, and the anchor that set it: anchorPeak, anchorKilledAtLimit,
 // or none when there was neither.
 func (o OOM) floor() (float64, string) {
-	if bumped := o.LimitBytes * oomBumpFactor; o.LimitBytes > 0 && bumped > o.PeakBytes {
+	if bumped := o.LimitBytes * limitBumpFactor; o.LimitBytes > 0 && bumped > o.PeakBytes {
 		return bumped, anchorKilledAtLimit
 	}
 	if o.HasPeak {
@@ -230,7 +224,7 @@ func (oomFloor) collect(samples []promclient.ShardSample) signalValues {
 	return ooms
 }
 
-func (oomFloor) slot() slot { return slot{role: adjuster, resource: memoryResource} }
+func (oomFloor) slots() []slot { return []slot{{role: adjuster, resource: memoryResource}} }
 
 // contribute is the floor of a recently killed container. An anchored floor
 // justifies a memory request on its own, so a crash-looping container, which

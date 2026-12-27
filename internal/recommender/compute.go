@@ -290,8 +290,8 @@ type sizing struct {
 	stages []sustainv1alpha1.TraceStage
 	// floor is what neither the node fit nor the rounding to integer CPU
 	// lowers the request below: what the signals contributed, before
-	// headroom, or minAllowed if higher, and never more than the request
-	// itself (docs/adr/0014).
+	// headroom, those that yield to the node left out, or minAllowed if
+	// higher, and never more than the request itself (docs/adr/0014).
 	floor resource.Quantity
 }
 
@@ -332,7 +332,8 @@ const (
 
 // requestSide runs one container's resource through the request's stages
 // that judge the container alone, in their fixed order: the base signals, the
-// adjusters, headroom and the min/max clamp, then autoscaler coordination.
+// adjusters, which start from what the base signals set, headroom and the
+// min/max clamp, then autoscaler coordination.
 // justified is false when no signal justified a request; the sizing is nil
 // then, and when the Policy keeps the request.
 func requestSide(res resourceKind, i int, req Request) (_ *sizing, justified bool) {
@@ -343,7 +344,11 @@ func requestSide(res resourceKind, i int, req Request) (_ *sizing, justified boo
 		limitUndefined:   i < len(req.limitsUndefined) && slices.Contains(req.limitsUndefined[i], res),
 		autoscalerTarget: req.autoInfo.ConfiguredTargets[string(res)],
 	}
-	contributions := contributionsTo(sc, res, base, adjuster)
+	contributions := contributionsTo(sc, res, base)
+	if set, by := requestOf(contributions); by >= 0 {
+		sc.start = &set
+	}
+	contributions = append(contributions, contributionsTo(sc, res, adjuster)...)
 	value, winner := requestOf(contributions)
 	justified = slices.ContainsFunc(contributions, func(ct contributed) bool { return ct.anchors })
 	if !justified || cfg.Requests.KeepRequest {
@@ -365,8 +370,20 @@ func requestSide(res resourceKind, i int, req Request) (_ *sizing, justified boo
 		out.request = co.value
 		out.stages = append(out.stages, co.stage())
 	}
-	out.floor = clamp(res.withHeadroom(value, nil), cfg.Requests.MinAllowed, &out.request)
+	out.floor = clamp(res.withHeadroom(heldOf(contributions), nil), cfg.Requests.MinAllowed, &out.request)
 	return out, true
+}
+
+// heldOf is the highest of cs the request is never fitted below: the one that
+// set the request, unless it yields to the node.
+func heldOf(cs []contributed) float64 {
+	var held float64
+	for _, ct := range cs {
+		if !ct.yields {
+			held = max(held, ct.value)
+		}
+	}
+	return held
 }
 
 // limitSide closes the request side's trace on the final request, then runs

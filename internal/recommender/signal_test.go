@@ -58,7 +58,9 @@ func (listedSignal) collect(samples []promclient.ShardSample) signalValues {
 	return killedAt
 }
 
-func (listedSignal) slot() slot { return slot{role: limitAdjuster, resource: memoryResource} }
+func (listedSignal) slots() []slot {
+	return []slot{{role: limitAdjuster, resource: memoryResource}}
+}
 
 func (l listedSignal) contribute(sc stageContext) (contribution, bool) {
 	killedAt := valuesOf[listedValues](sc.inputs, l)[sc.container.Name]
@@ -147,12 +149,13 @@ func TestSignals_AListedSignalIsFetchedAndComputed(t *testing.T) {
 	}
 }
 
-// probe is a signal that exists only in this file: in its slot it contributes
-// nothing to any container, a value no other stage ever loses to, and keeps
-// the context of each of its stages, contribution and trace entry alike.
+// probe is a signal that exists only in this file: in each of its slots it
+// contributes nothing to any container, a value no other stage ever loses to,
+// and keeps the context of each of its stages, contribution and trace entry
+// alike.
 type probe struct {
 	label string
-	at    slot
+	at    []slot
 	seen  *[]stageContext
 }
 
@@ -170,7 +173,7 @@ func (probe) historyQuery(promclient.Shard, time.Duration) string               
 func (probe) contract() PromContract                                                { return PromContract{} }
 
 func (probe) collect([]promclient.ShardSample) signalValues { return noValues{} }
-func (p probe) slot() slot                                  { return p.at }
+func (p probe) slots() []slot                               { return p.at }
 
 func (p probe) contribute(sc stageContext) (contribution, bool) {
 	*p.seen = append(*p.seen, sc)
@@ -185,44 +188,130 @@ func (p probe) stage(sc stageContext, value float64, _ bool) sustainv1alpha1.Tra
 // Every stage of a signal sizes with one context, on either side of the chain:
 // the resource's Policy config, the container as the identity holds it with
 // its requests and limits, and the instant computed as of; on the limit side
-// the final request too.
+// the final request too. An adjuster is given the value it starts from: what
+// the base signals set, before headroom, on the request side, and the limit
+// the strategy set on the limit side, none where it set none.
 func TestSignals_StagesSizeWithTheirContext(t *testing.T) {
-	var requestSide, limitSide []stageContext
-	withSignals(t, cpuUsage,
-		probe{label: "request", at: slot{role: adjuster, resource: cpuResource}, seen: &requestSide},
-		probe{label: "limit", at: slot{role: limitAdjuster, resource: cpuResource}, seen: &limitSide})
 	app := limited(corev1.ResourceList{corev1.ResourceCPU: qty("100m")}, corev1.ResourceList{corev1.ResourceCPU: qty("1")})
-	cfg := sustainv1alpha1.ResourceConfig{
-		Window:   "24h",
-		Requests: sustainv1alpha1.ResourceRequestsConfig{Headroom: ptr.To[int32](50)},
-		Limits:   sustainv1alpha1.ResourceLimitsConfig{KeepLimit: true},
-	}
+	for name, tc := range map[string]struct {
+		limits         sustainv1alpha1.ResourceLimitsConfig
+		wantLimitStart *float64
+	}{
+		"a kept limit":    {sustainv1alpha1.ResourceLimitsConfig{KeepLimit: true}, ptr.To(1.0)},
+		"a derived limit": {sustainv1alpha1.ResourceLimitsConfig{RequestsLimitsRatio: ptr.To(2.0)}, ptr.To(0.6)},
+		"no limit":        {sustainv1alpha1.ResourceLimitsConfig{NoLimit: true}, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var requestSide, limitSide []stageContext
+			withSignals(t, cpuUsage,
+				probe{label: "request", at: []slot{{role: adjuster, resource: cpuResource}}, seen: &requestSide},
+				probe{label: "limit", at: []slot{{role: limitAdjuster, resource: cpuResource}}, seen: &limitSide})
+			cfg := sustainv1alpha1.ResourceConfig{
+				Window:   "24h",
+				Requests: sustainv1alpha1.ResourceRequestsConfig{Headroom: ptr.To[int32](50)},
+				Limits:   tc.limits,
+			}
 
-	res := Compute(Request{
-		containers: []corev1.Container{app},
-		inputs:     NewInputs(WithCPUUsage(promclient.ContainerValues{"app": 0.2})),
-		resources:  sustainv1alpha1.ResourcesConfigs{CPU: cfg},
+			res := Compute(Request{
+				containers: []corev1.Container{app},
+				inputs:     NewInputs(WithCPUUsage(promclient.ContainerValues{"app": 0.2})),
+				resources:  sustainv1alpha1.ResourcesConfigs{CPU: cfg},
+				now:        now,
+			})
+
+			request := res.Recs["app"].CPURequest
+			assertQty(t, "request", request, "300m")
+			starts := map[string]*float64{"request": ptr.To(0.2), "limit": tc.wantLimitStart}
+			for side, seen := range map[string][]stageContext{"request": requestSide, "limit": limitSide} {
+				if len(seen) != 2 {
+					t.Fatalf("%s side: %d stages ran, want the contribution and the trace entry", side, len(seen))
+				}
+				for _, sc := range seen {
+					if !reflect.DeepEqual(sc.config, cfg) || !reflect.DeepEqual(sc.container, app) || !sc.now.Equal(now) {
+						t.Errorf("%s side: context = %+v, want the CPU config, the container and the instant", side, sc)
+					}
+					switch {
+					case side == "request" && sc.request != nil:
+						t.Errorf("request side: request = %s, want none before it is computed", sc.request)
+					case side == "limit" && (sc.request == nil || sc.request.Cmp(*request) != 0):
+						t.Errorf("limit side: request = %v, want the final %s", sc.request, request)
+					}
+					if !reflect.DeepEqual(sc.start, starts[side]) {
+						t.Errorf("%s side: starts from %v, want %v", side, ptr.Deref(sc.start, -1), ptr.Deref(starts[side], -1))
+					}
+				}
+			}
+		})
+	}
+}
+
+// An adjuster of a resource no base signal contributed to has nothing to
+// start from.
+func TestSignals_AnAdjusterStartsFromNothingWithoutABaseSignal(t *testing.T) {
+	var seen []stageContext
+	withSignals(t, cpuUsage, memoryUsage, oomFloor{},
+		probe{label: "request", at: []slot{{role: adjuster, resource: memoryResource}}, seen: &seen})
+
+	Compute(Request{
+		containers: containers("app"),
+		inputs:     NewInputs(WithOOMKills(map[string]OOM{"app": {Kills: 1, LimitBytes: 128 * mib}})),
 		now:        now,
 	})
 
-	request := res.Recs["app"].CPURequest
-	assertQty(t, "request", request, "300m")
-	for side, seen := range map[string][]stageContext{"request": requestSide, "limit": limitSide} {
-		if len(seen) != 2 {
-			t.Fatalf("%s side: %d stages ran, want the contribution and the trace entry", side, len(seen))
-		}
-		for _, sc := range seen {
-			if !reflect.DeepEqual(sc.config, cfg) || !reflect.DeepEqual(sc.container, app) || !sc.now.Equal(now) {
-				t.Errorf("%s side: context = %+v, want the CPU config, the container and the instant", side, sc)
-			}
-			switch {
-			case side == "request" && sc.request != nil:
-				t.Errorf("request side: request = %s, want none before it is computed", sc.request)
-			case side == "limit" && (sc.request == nil || sc.request.Cmp(*request) != 0):
-				t.Errorf("limit side: request = %v, want the final %s", sc.request, request)
-			}
+	if len(seen) == 0 {
+		t.Fatal("the adjuster did not run")
+	}
+	for _, sc := range seen {
+		if sc.start != nil {
+			t.Errorf("starts from %v, want nothing: no base signal read the container's memory", *sc.start)
 		}
 	}
+}
+
+// A signal holding a slot on each side of the chain is fetched once, and its
+// stage runs on the request side, then on the limit side.
+func TestSignals_ASignalWithTwoSlotsIsFetchedOnceAndRunsOnBothSides(t *testing.T) {
+	var seen []stageContext
+	both := probe{label: "both", seen: &seen, at: []slot{
+		{role: adjuster, resource: cpuResource}, {role: limitAdjuster, resource: cpuResource},
+	}}
+	withSignals(t, cpuUsage, twoSided{both})
+	prom, c := startFakeShardProm(t, func(q shardQuery) ([]string, bool) {
+		if q.signal == "cpu" {
+			return []string{sample("", "api", "app", 0.2)}, true
+		}
+		return nil, true
+	})
+
+	got := NewPromInputs(c, 1_000_000).FetchInputs(context.Background(), now, promInputsCfg(), reqsFor(1, "api"))[prodID("api")]
+	if got.Err != nil {
+		t.Fatalf("inputs: %v", got.Err)
+	}
+	if n := len(prom.shardsFor("listed")); n != 1 {
+		t.Errorf("%d queries of the signal, want one for its two slots", n)
+	}
+
+	app := limited(nil, corev1.ResourceList{corev1.ResourceCPU: qty("1")})
+	app.Name = "app"
+	res := Compute(Request{containers: []corev1.Container{app}, inputs: got.Inputs, now: now})
+
+	tr := res.Traces["app"].CPU
+	assertStages(t, "request", tr.Request, "percentile", "both", "headroom", "clamp")
+	assertStages(t, "limit", tr.Limit, "keepLimit", "both")
+	var sides []bool
+	for _, sc := range seen {
+		sides = append(sides, sc.request != nil)
+	}
+	if want := []bool{false, false, true, true}; !slices.Equal(sides, want) {
+		t.Errorf("ran on the limit side = %v, want the request side's contribution and trace entry, then the limit side's", sides)
+	}
+}
+
+// twoSided is a probe that reads a rule, so that it is fetched.
+type twoSided struct{ probe }
+
+func (twoSided) query(_ sustainv1alpha1.ResourcesConfigs, shard promclient.Shard, _ bool) string {
+	return listedSignalRule + shard.Selector()
 }
 
 // fixedBase is a CPU base signal that exists only in this file, contributing
@@ -245,7 +334,7 @@ func (fixedBase) contract() PromContract { return PromContract{} }
 
 func (fixedBase) collect([]promclient.ShardSample) signalValues { return noValues{} }
 
-func (fixedBase) slot() slot { return slot{role: base, resource: cpuResource} }
+func (fixedBase) slots() []slot { return []slot{{role: base, resource: cpuResource}} }
 
 func (f fixedBase) contribute(stageContext) (contribution, bool) {
 	return contribution{value: f.value, anchors: true}, true

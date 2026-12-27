@@ -182,7 +182,7 @@ func (s surge) collect(samples []promclient.ShardSample) signalValues {
 	return values
 }
 
-func (s surge) slot() slot { return slot{role: base, resource: s.resource} }
+func (s surge) slots() []slot { return []slot{{role: base, resource: s.resource}} }
 
 // contribute never anchors: a level held with no usage percentile behind it
 // justifies no request.

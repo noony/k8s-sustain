@@ -56,7 +56,7 @@ func TestComputeRange_TheFullChainAtEachInstant(t *testing.T) {
 	var seen []stageContext
 	limiter := listedSignal{factor: 2}
 	withSignals(t, cpuUsage, memoryUsage, oomFloor{}, limiter,
-		probe{label: "probe", at: slot{role: adjuster, resource: cpuResource}, seen: &seen})
+		probe{label: "probe", at: []slot{{role: adjuster, resource: cpuResource}}, seen: &seen})
 	key := prodID("api")
 	t0, t1, t2 := now.Add(-2*time.Hour), now.Add(-time.Hour), now
 	usage := func(cores float64) []InputsOption {
