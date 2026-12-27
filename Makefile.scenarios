@@ -5,6 +5,7 @@ CLUSTER_NAME       ?= k8s-sustain
 WINDOW             ?= 10m
 RECONCILE          ?= 30s
 RESIZE_DEFERRED_TIMEOUT ?= 1m
+SURGE_TRIGGER      ?= true
 WAIT               ?= 0
 TEST_IMG           ?= k8s-sustain:dev
 SCENARIO_DIR       := hack/scenarios
@@ -74,6 +75,7 @@ test-kind-up: ## Bring up kind cluster with cert-manager + metrics-server, build
 		--set image.pullPolicy=Never \
 		--set controller.reconcileInterval=$(RECONCILE) \
 		--set controller.resizeDeferredTimeout=$(RESIZE_DEFERRED_TIMEOUT) \
+		--set controller.surgeTrigger=$(SURGE_TRIGGER) \
 		--set controller.logLevel=debug \
 		--set webhook.logLevel=debug \
 		--set dashboard.logLevel=debug \
