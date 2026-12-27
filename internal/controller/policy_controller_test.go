@@ -655,7 +655,7 @@ func returnsSoon(done <-chan struct{}) bool {
 func TestObserveOOM_WaitsForRoomOnTheTriggerChannel(t *testing.T) {
 	triggers := make(chan event.GenericEvent, 1)
 	triggers <- event.GenericEvent{Object: &sustainv1alpha1.Policy{ObjectMeta: metav1.ObjectMeta{Name: "earlier"}}}
-	r := &PolicyReconciler{OOMTriggers: triggers}
+	r := &PolicyReconciler{Triggers: triggers}
 
 	done := observeOOMAsync(context.Background(), t, r, identityOf("oom-trigger-full", "Deployment", "web"))
 
@@ -684,7 +684,7 @@ func TestObserveOOM_WaitsForRoomOnTheTriggerChannel(t *testing.T) {
 // returns, and leaves no goroutine behind.
 func TestObserveOOM_ReturnsWhenItsContextEndsWhileWaiting(t *testing.T) {
 	defer goleak.VerifyNone(t, goleak.IgnoreCurrent())
-	r := &PolicyReconciler{OOMTriggers: make(chan event.GenericEvent)}
+	r := &PolicyReconciler{Triggers: make(chan event.GenericEvent)}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
@@ -693,6 +693,52 @@ func TestObserveOOM_ReturnsWhenItsContextEndsWhileWaiting(t *testing.T) {
 
 	if !returnsSoon(done) {
 		t.Fatal("ObserveOOM still waits for room after its context ended")
+	}
+}
+
+// A Policy sent on Triggers reconciles: what the channel carries maps to the
+// reconcile of the Policy it names, and that reconcile is a pass.
+func TestTrigger_SendsThePolicyToReconcile(t *testing.T) {
+	const ns, policy = "trigger-pass", "trigger-pass"
+	r := reconcilerWithInputs(t, usageFor(ns, "Deployment", "web"), true,
+		ongoingDeployments(policy), establishedDeployment(ns, "web", policy), runningPod(ns, "web-pod", "web"))
+	r.Triggers = make(chan event.GenericEvent, 1)
+
+	if !r.Trigger(policy) {
+		t.Fatal("Trigger reported the Policy not sent, with room on the channel")
+	}
+
+	reqs := triggered(context.Background(), (<-r.Triggers).Object)
+	if len(reqs) != 1 || reqs[0].Name != policy || reqs[0].Namespace != "" {
+		t.Fatalf("requests = %+v, want the reconcile of Policy %q", reqs, policy)
+	}
+	if _, err := r.Reconcile(context.Background(), reqs[0]); err != nil {
+		t.Fatalf("Reconcile: %v", err)
+	}
+	var wlr sustainv1alpha1.WorkloadRecommendation
+	if err := r.Get(context.Background(), wlrcache.Key(identityOf(ns, "Deployment", "web")), &wlr); err != nil {
+		t.Fatalf("the triggered reconcile stored no WorkloadRecommendation: %v", err)
+	}
+	if wlr.Status.Outcome != sustainv1alpha1.OutcomeComputed {
+		t.Errorf("outcome = %q, want Computed by the triggered pass", wlr.Status.Outcome)
+	}
+}
+
+// Trigger never waits: with no room on the channel, or no channel, it reports
+// the Policy not sent and returns.
+func TestTrigger_DropsRatherThanWait(t *testing.T) {
+	full := make(chan event.GenericEvent, 1)
+	full <- event.GenericEvent{Object: &sustainv1alpha1.Policy{ObjectMeta: metav1.ObjectMeta{Name: "earlier"}}}
+	for name, r := range map[string]*PolicyReconciler{
+		"a full channel": {Triggers: full},
+		"no channel":     {},
+	} {
+		if r.Trigger("p") {
+			t.Errorf("%s: Trigger reported the Policy sent", name)
+		}
+	}
+	if got := (<-full).Object.GetName(); got != "earlier" || len(full) != 0 {
+		t.Errorf("the full channel holds %q and %d more, want only the trigger already queued", got, len(full))
 	}
 }
 

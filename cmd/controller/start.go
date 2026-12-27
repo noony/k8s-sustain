@@ -99,8 +99,8 @@ func runStart(_ *cobra.Command, _ []string) error {
 	// Big enough to absorb a rolling-restart burst across a few hundred pods
 	// before the Policy controller starts draining it: ObserveOOM waits for
 	// room rather than drop a trigger.
-	const oomTriggerBuffer = 256
-	triggerCh := make(chan event.GenericEvent, oomTriggerBuffer)
+	const triggerBuffer = 256
+	triggerCh := make(chan event.GenericEvent, triggerBuffer)
 	if err := mgr.Add(manager.RunnableFunc(func(ctx context.Context) error {
 		oomCache.Run(ctx)
 		return nil
@@ -133,7 +133,7 @@ func runStart(_ *cobra.Command, _ []string) error {
 		RecycleReplacementTimeout: cfg.RecycleReplacementTimeout,
 		ResizeDeferredTimeout:     cfg.ResizeDeferredTimeout,
 		RecommendationRetention:   cfg.RecommendationRetention,
-		OOMTriggers:               triggerCh,
+		Triggers:                  triggerCh,
 	}
 	oomHandler := oomwatch.EventHandlerFunc(func(ctx context.Context, key oomwatch.Key, rec oomwatch.OOMRecord) {
 		reconciler.ObserveOOM(ctx, rec.PolicyName, key.WorkloadIdentity, key.Container)

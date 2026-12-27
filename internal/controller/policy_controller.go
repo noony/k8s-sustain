@@ -84,10 +84,11 @@ type PolicyReconciler struct {
 	// reaped. Zero falls back to 10 minutes.
 	OrphanReapInterval time.Duration
 
-	// OOMTriggers carries a Policy as soon as the OOM Pod watcher sees one of
-	// its pods killed (ObserveOOM), so it reconciles without waiting for the
-	// interval. Nil disables it.
-	OOMTriggers chan event.GenericEvent
+	// Triggers carries a Policy to reconcile without waiting for the
+	// interval: one whose pod the OOM watcher saw killed (ObserveOOM) or one
+	// the surge watcher found a risen container of (Trigger). Nil disables
+	// both.
+	Triggers chan event.GenericEvent
 
 	recorder events.EventRecorder
 	patcher  *workload.Patcher
@@ -102,13 +103,52 @@ type PolicyReconciler struct {
 // counted, so the trigger waits for room instead of being dropped.
 func (r *PolicyReconciler) ObserveOOM(ctx context.Context, policy string, id promclient.WorkloadIdentity, container string) {
 	r.series.observedOOM(policy, id, container)
-	if r.OOMTriggers == nil {
-		return
+	r.send(policy, ctx.Done())
+}
+
+// Trigger asks for a pass of policy ahead of the interval and reports whether
+// it was asked. It never waits: with no room on the channel the trigger is
+// dropped, for a caller that asks again.
+func (r *PolicyReconciler) Trigger(policy string) bool {
+	return r.send(policy, noWait)
+}
+
+// noWait is closed: a wait on it is over before it starts.
+var noWait = func() <-chan struct{} {
+	c := make(chan struct{})
+	close(c)
+	return c
+}()
+
+// send is the one place a Policy is put on Triggers, and reports whether it
+// was. With no room on the channel it waits for some until wait closes.
+func (r *PolicyReconciler) send(policy string, wait <-chan struct{}) bool {
+	if r.Triggers == nil {
+		return false
+	}
+	ev := event.GenericEvent{Object: &sustainv1alpha1.Policy{ObjectMeta: metav1.ObjectMeta{Name: policy}}}
+	// Tried on its own first: a select picks at random among ready cases, so
+	// a wait already over would drop a trigger the channel has room for.
+	select {
+	case r.Triggers <- ev:
+		return true
+	default:
 	}
 	select {
-	case r.OOMTriggers <- event.GenericEvent{Object: &sustainv1alpha1.Policy{ObjectMeta: metav1.ObjectMeta{Name: policy}}}:
-	case <-ctx.Done():
+	case r.Triggers <- ev:
+		return true
+	case <-wait:
+		return false
 	}
+}
+
+// triggered maps what Triggers carries to the reconcile of the Policy it
+// names.
+func triggered(_ context.Context, obj client.Object) []reconcile.Request {
+	if obj == nil || obj.GetName() == "" {
+		return nil
+	}
+	return []reconcile.Request{{NamespacedName: types.NamespacedName{Name: obj.GetName()}}}
 }
 
 // SetupWithManager registers the PolicyReconciler with the given manager.
@@ -126,18 +166,8 @@ func (r *PolicyReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	b := ctrl.NewControllerManagedBy(mgr).
 		For(&sustainv1alpha1.Policy{}, builder.WithPredicates(policyEvents)).
 		WithOptions(controller.Options{MaxConcurrentReconciles: r.PolicyConcurrencyLimit})
-	if r.OOMTriggers != nil {
-		b = b.WatchesRawSource(
-			source.Channel(
-				r.OOMTriggers,
-				handler.EnqueueRequestsFromMapFunc(func(_ context.Context, obj client.Object) []reconcile.Request {
-					if obj == nil || obj.GetName() == "" {
-						return nil
-					}
-					return []reconcile.Request{{NamespacedName: types.NamespacedName{Name: obj.GetName()}}}
-				}),
-			),
-		)
+	if r.Triggers != nil {
+		b = b.WatchesRawSource(source.Channel(r.Triggers, handler.EnqueueRequestsFromMapFunc(triggered)))
 	}
 	return b.Complete(r)
 }
