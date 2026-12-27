@@ -1,0 +1,141 @@
+# scenario: memory-near-limit
+# expected: a working set that climbs slowly toward a memory limit the Policy
+# keeps has that limit raised before it gets there, and the container is
+# never killed. The loadgen holds 100MiB, then 1MiB more every minute up to
+# 150MiB, about 8Mi of interpreter on top, under a 128Mi limit. Times are
+# minutes after the pod starts:
+#
+#   ~8     the working set passes 90% of 128Mi: the container is capped.
+#   ~10    the workload is old enough to be recommended: limit ~154Mi
+#          (128Mi x 1.2). Left at 128Mi, the container would be killed at
+#          about minute 20.
+#   ~30    the working set passes 90% of ~154Mi: limit ~184Mi within a minute
+#          or two.
+#   50     the working set settles at ~158Mi, 86% of the limit: no further
+#          raise.
+#
+# The memory request has no headroom, as by default, so that only the cap can
+# raise the kept limit: with headroom, the request lands above the limit and
+# the guard lifts the limit to it.
+#
+# Needs in-place pod resize (Kubernetes >= 1.33): a change to limits alone
+# never evicts a pod, so without it the raise waits for the pod's
+# replacement, and the kill comes first.
+#
+# Verification:
+#   kubectl get pods -n scenario-memory-near-limit
+#   # → RESTARTS stays 0
+#   kubectl get wlrec -n scenario-memory-near-limit deployment-stress \
+#     -o jsonpath='{.status.trace.stress.memory.limit}'
+#   # → keepLimit 128Mi, then capped with cappedAtLimit 128Mi (later ~154Mi)
+#   kubectl get pod -n scenario-memory-near-limit -l app=stress \
+#     -o jsonpath='{.items[0].spec.containers[0].resources}{"\n"}'
+#   kubectl logs -n scenario-memory-near-limit deploy/stress --tail=1
+#   # → how much the loadgen holds
+
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: scenario-memory-near-limit
+  labels:
+    k8s-sustain.io/scenario: memory-near-limit
+---
+apiVersion: k8s.sustain.io/v1alpha1
+kind: Policy
+metadata:
+  name: scenario-memory-near-limit
+spec:
+  selector:
+    namespaces: [scenario-memory-near-limit]
+  rightSizing:
+    update:
+      types:
+        deployment: Ongoing
+    resourcesConfigs:
+      cpu:
+        window: __WINDOW__
+        requests:
+          percentile: 95
+          headroom: 10
+        limits:
+          noLimit: true
+      memory:
+        window: __WINDOW__
+        requests:
+          percentile: 95
+        limits:
+          keepLimit: true
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: loadgen
+  namespace: scenario-memory-near-limit
+data:
+  loadgen.py: |
+    import os, time
+    start_mb = int(os.environ.get('LOAD_START_MB', '100'))
+    end_mb = int(os.environ.get('LOAD_END_MB', '150'))
+    step_s = float(os.environ.get('LOAD_STEP_S', '60'))
+    held = []
+    def grow(mb):
+        buf = bytearray(mb * 1024 * 1024)
+        for i in range(0, len(buf), 4096):
+            buf[i] = 1
+        held.append(buf)
+    grow(start_mb)
+    for mb in range(start_mb + 1, end_mb + 1):
+        time.sleep(step_s)
+        grow(1)
+        print(f"holding {mb}MiB", flush=True)
+    while True:
+        time.sleep(60)
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: stress
+  namespace: scenario-memory-near-limit
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: stress
+  template:
+    metadata:
+      labels:
+        app: stress
+      annotations:
+        k8s.sustain.io/policy: scenario-memory-near-limit
+    spec:
+      terminationGracePeriodSeconds: 5
+      containers:
+      - name: stress
+        image: python:3.12-alpine
+        command: ["python3", "-u", "/loadgen/loadgen.py"]
+        env:
+          - name: LOAD_START_MB
+            # With the interpreter, 84% of the 128Mi limit: not capped yet.
+            value: "100"
+          - name: LOAD_END_MB
+            # Above the 128Mi limit, and with the interpreter under 90% of
+            # the limit raised twice.
+            value: "150"
+          - name: LOAD_STEP_S
+            # A minute per MiB leaves about 12 minutes between 90% of a limit
+            # and the limit itself: the raise needs a rule evaluation, a pass
+            # and a resize, and the first one a workload 10 minutes old.
+            value: "60"
+        volumeMounts:
+          - name: loadgen
+            mountPath: /loadgen
+        resources:
+          requests:
+            cpu: 50m
+            memory: 64Mi
+          limits:
+            memory: 128Mi
+      volumes:
+        - name: loadgen
+          configMap:
+            name: loadgen

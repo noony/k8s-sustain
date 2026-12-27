@@ -3,7 +3,9 @@
 # The OOM floor lifts the memory request to ~116Mi + headroom, above the 96Mi
 # limit the container keeps. The guard raises that limit to the request
 # (docs/adr/0005), so the resize or the replacement pod is admitted instead of
-# being rejected for a request above its limit, and the kills stop.
+# being rejected for a request above its limit, and the kills stop. The
+# working set then stays under 90% of that limit, so the container is not
+# capped at it and the guard alone sets the limit.
 # Verification:
 #   kubectl get wlrec -n scenario-oom-kill-keep-limit deployment-stress -o yaml
 #   # → containers.stress.memoryLimit == memoryRequest, and
@@ -96,10 +98,11 @@ spec:
           - name: LOAD_QUIET_MB
             value: "30"
           - name: LOAD_BURST_MB
-            # With the quiet baseline and the interpreter, above the 96Mi
-            # limit and below the raised one (96Mi x 1.2 + 15% ≈ 133Mi), so
-            # the kills stop once the guarded limit is applied.
-            value: "80"
+            # With the quiet baseline and the interpreter, ~108Mi: above the
+            # 96Mi limit, and under 90% of the raised one (96Mi x 1.2 + 15%
+            # ≈ 133Mi), so the kills stop once the guarded limit is applied
+            # and nothing raises it further.
+            value: "70"
           - name: LOAD_QUIET_S
             value: "60"
         volumeMounts:
