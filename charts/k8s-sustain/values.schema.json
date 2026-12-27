@@ -95,6 +95,7 @@
         "recommendationRetention": { "$ref": "#/definitions/positiveDuration" },
         "prometheusMaxInflight": { "type": "integer", "minimum": 1, "maximum": 100 },
         "queryShardMaxSamples": { "type": "integer", "minimum": 1000 },
+        "surgeTrigger": { "type": "boolean" },
         "logLevel": { "type": "string", "enum": ["debug", "info", "warn", "error"] },
         "terminationGracePeriodSeconds": { "type": "integer", "minimum": 0, "maximum": 600 },
         "service": {

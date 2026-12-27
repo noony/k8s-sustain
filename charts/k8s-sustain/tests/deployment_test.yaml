@@ -68,6 +68,7 @@ tests:
             - --resize-deferred-timeout=5m
             - --prometheus-max-inflight=8
             - --query-shard-max-samples=10000000
+            - --surge-trigger=true
             - --excluded-namespaces=k8s-sustain,kube-system,kube-public
             - --prometheus-address=http://k8s-sustain-prometheus-server.k8s-sustain.svc:80
 
@@ -98,7 +99,11 @@ tests:
       controller.resizeDeferredTimeout: null
       controller.prometheusMaxInflight: null
       controller.queryShardMaxSamples: null
+      controller.surgeTrigger: null
     asserts:
+      - notMatchRegex:
+          path: spec.template.spec.containers[0].args[*]
+          pattern: ^--surge-trigger
       - notMatchRegex:
           path: spec.template.spec.containers[0].args[*]
           pattern: ^--resize-deferred-timeout
@@ -243,6 +248,26 @@ tests:
       - contains:
           path: spec.template.spec.containers[0].args
           content: --leader-elect=false
+
+  # false is the one value that differs from the binary's default: a guard
+  # that drops falsy values would leave the trigger on.
+  - it: turns the surge trigger off from values
+    set:
+      controller.surgeTrigger: false
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --surge-trigger=false
+      - notContains:
+          path: spec.template.spec.containers[0].args
+          content: --surge-trigger=true
+
+  - it: rejects a surge trigger that is not a boolean
+    set:
+      controller.surgeTrigger: "off"
+    asserts:
+      - failedTemplate:
+          errorPattern: "controller.surgeTrigger: Invalid type"
 
   - it: renders recommendation-retention from values
     set:

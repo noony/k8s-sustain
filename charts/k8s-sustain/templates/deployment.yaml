@@ -67,6 +67,11 @@ spec:
             {{- with .Values.controller.queryShardMaxSamples }}
             - --query-shard-max-samples={{ int64 . }}
             {{- end }}
+            {{- /* Not `with`, which would also omit the flag for false, the
+                   one value that differs from the binary's default. */}}
+            {{- if not (kindIs "invalid" .Values.controller.surgeTrigger) }}
+            - --surge-trigger={{ .Values.controller.surgeTrigger }}
+            {{- end }}
             {{- include "k8s-sustain.clusterScopeArgs" (dict "ctx" . "prometheus" true) | nindent 12 }}
           {{- with (include "k8s-sustain.prometheusAuthEnv" . | trim) }}
           env:

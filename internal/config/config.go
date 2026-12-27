@@ -258,6 +258,8 @@ func BindControllerFlags(cmd *cobra.Command) {
 		"How long the kubelet may defer an in-place resize that raises a request before the pod is evicted, so the scheduler can place its replacement on a node with room. Pods of kinds that are never evicted (CronJob, Job, bare Pod) keep waiting. Checked once per reconcile, so the effective delay is this timeout rounded up to a reconcile. Must be greater than zero.")
 	bindDuration(flags, "recommendation-retention", "recommendation-retention", wlrcache.DefaultRetention,
 		"How long a Departed identity's WorkloadRecommendation (ephemeral bare pods, deleted or terminal Jobs) is kept and its recommendation served, past its last computation. Also decides whether a RECURRING ephemeral identity is rightsized at admission on its next run: the webhook's only recommendation source is this object, so an identity whose gap between runs exceeds this window cold-starts every time. Set it above the longest expected inter-run gap (the 7d default covers weekly batch). It also bounds how long a Conflicted identity's frozen recommendation is kept and served. The dashboard shows retained entries as Departed workloads. Must be greater than zero.")
+	bindBool(flags, "surge-trigger", "surge-trigger", true,
+		"Start a Policy's pass within about a minute when one of its containers holds a level more than 20% above the request its pods run with (and more than 10m CPU or 15Mi memory above it), instead of waiting for the reconcile interval. One instant Prometheus query a minute; a Policy is sent at most once per 2 minutes, and a container starts a pass once per level it reaches. Has no effect under --recommend-only or on a cluster without in-place resize, where nothing is hurried.")
 	bindInt(flags, "query-shard-max-samples", "query-shard-max-samples", DefaultQueryShardMaxSamples,
 		"Projected Prometheus sample budget (containers x samples per container, summed across a shard's workloads: window-minutes for the CPU and memory queries, one per rule for the OOM query) a single batched shard query is allowed to reach before a new shard is started. Keep this under Prometheus's own --query.max-samples (default 50,000,000): that server-side limit REJECTS an over-budget query outright, failing every workload sharing the shard, not just the excess ones. The default here leaves a 5x margin.")
 }
@@ -279,6 +281,9 @@ type ControllerConfig struct {
 	ResizeDeferredTimeout     time.Duration
 	RecommendationRetention   time.Duration
 	QueryShardMaxSamples      int
+	// SurgeTrigger starts a Policy's pass when one of its containers rises
+	// above the request its pods run with, ahead of the interval.
+	SurgeTrigger bool
 }
 
 // LoadControllerConfig reads the current Viper state and returns a
@@ -319,6 +324,7 @@ func LoadControllerConfig() (ControllerConfig, error) {
 		ResizeDeferredTimeout:     viper.GetDuration("resize-deferred-timeout"),
 		RecommendationRetention:   viper.GetDuration("recommendation-retention"),
 		QueryShardMaxSamples:      viper.GetInt("query-shard-max-samples"),
+		SurgeTrigger:              viper.GetBool("surge-trigger"),
 	}, nil
 }
 

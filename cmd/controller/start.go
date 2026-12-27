@@ -26,6 +26,7 @@ import (
 	"github.com/noony/k8s-sustain/internal/oomwatch"
 	promclient "github.com/noony/k8s-sustain/internal/prometheus"
 	"github.com/noony/k8s-sustain/internal/recommender"
+	"github.com/noony/k8s-sustain/internal/surgewatch"
 	"github.com/noony/k8s-sustain/internal/version"
 )
 
@@ -63,6 +64,7 @@ func runStart(_ *cobra.Command, _ []string) error {
 		"recommendOnly", cfg.RecommendOnly,
 		"recommendationRetention", cfg.RecommendationRetention,
 		"queryShardMaxSamples", cfg.QueryShardMaxSamples,
+		"surgeTrigger", cfg.SurgeTrigger,
 	)
 
 	promClient, err := promclient.New(cfg.Prometheus.Address,
@@ -98,7 +100,8 @@ func runStart(_ *cobra.Command, _ []string) error {
 	oomCache.SizeObserver = controller.SetOOMCacheEntries
 	// Big enough to absorb a rolling-restart burst across a few hundred pods
 	// before the Policy controller starts draining it: ObserveOOM waits for
-	// room rather than drop a trigger.
+	// room rather than drop a trigger, and the surge watcher drops one it
+	// asks again a minute later.
 	const triggerBuffer = 256
 	triggerCh := make(chan event.GenericEvent, triggerBuffer)
 	if err := mgr.Add(manager.RunnableFunc(func(ctx context.Context) error {
@@ -153,6 +156,19 @@ func runStart(_ *cobra.Command, _ []string) error {
 		log.Error(err, "Unable to create Policy controller")
 		return err
 	}
+	if reason := surgeTriggerOff(cfg, inPlaceUpdates); reason != "" {
+		log.Info("Surge watcher not started", "reason", reason)
+	} else if err := mgr.Add(&surgewatch.Watcher{
+		Querier:   promClient,
+		Reader:    mgr.GetClient(),
+		Clock:     clk,
+		Trigger:   reconciler.Trigger,
+		Triggered: controller.CountSurgeTrigger,
+		Failed:    controller.CountSurgeWatchFailure,
+	}); err != nil {
+		log.Error(err, "Unable to start surge watcher")
+		return err
+	}
 
 	if err := mgr.AddHealthzCheck("healthz", healthz.Ping); err != nil {
 		log.Error(err, "Unable to set up health check")
@@ -170,6 +186,23 @@ func runStart(_ *cobra.Command, _ []string) error {
 	}
 
 	return nil
+}
+
+// surgeTriggerOff is why the surge watcher is not started, empty when it is.
+// It hurries a pass only where the answer to a rise is an in-place resize:
+// under recommend-only a pass changes no pod, and without in-place resize it
+// answers with an eviction, which the regular pass still makes and nothing
+// hurries.
+func surgeTriggerOff(cfg config.ControllerConfig, inPlaceUpdates bool) string {
+	switch {
+	case !cfg.SurgeTrigger:
+		return "--surge-trigger=false"
+	case cfg.RecommendOnly:
+		return "--recommend-only"
+	case !inPlaceUpdates:
+		return "the cluster does not support in-place resize"
+	}
+	return ""
 }
 
 // detectInPlaceSupport reports whether the cluster is k8s >= 1.33, where

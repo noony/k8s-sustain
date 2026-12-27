@@ -213,6 +213,14 @@ controller:
   # failing every workload in the shard rather than just the excess. The
   # default leaves a 5x margin.
   queryShardMaxSamples: 10000000
+  # Start a Policy's pass within about a minute when one of its containers
+  # holds a level more than 20% above the request its pods run with (and more
+  # than 10m CPU or 15Mi memory above it), instead of leaving the rise to
+  # reconcileInterval. Costs one instant Prometheus query a minute, plus the
+  # passes it starts: at most one per Policy per 2 minutes, and one per level
+  # a container reaches. Has no effect with recommendOnly or on a cluster
+  # without in-place pod resize (Kubernetes < 1.33), where nothing is hurried.
+  surgeTrigger: true
   logLevel: error
   service:
     type: ClusterIP

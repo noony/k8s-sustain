@@ -338,6 +338,36 @@ func TestControllerConfig_QueryShardMaxSamplesEnvOverride(t *testing.T) {
 	}
 }
 
+// The surge trigger is on unless turned off, by the flag or by
+// K8SSUSTAIN_SURGE_TRIGGER.
+func TestControllerConfig_SurgeTriggerIsOnUnlessTurnedOff(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		env  string
+		args []string
+		want bool
+	}{
+		{"default", "", nil, true},
+		{"the env var", "false", nil, false},
+		{"the flag", "", []string{"--surge-trigger=false"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := newRoot(t)
+			if tc.env != "" {
+				t.Setenv("K8SSUSTAIN_SURGE_TRIGGER", tc.env)
+			}
+			InitViper()
+			root.SetArgs(append([]string{"start"}, tc.args...))
+			if err := root.Execute(); err != nil {
+				t.Fatalf("Execute: %v", err)
+			}
+			if got := mustLoadController(t).SurgeTrigger; got != tc.want {
+				t.Errorf("SurgeTrigger = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
 // TestParseHeaders covers the --prometheus-headers Key=Value grammar,
 // including the values a Thanos/Mimir tenant id can legitimately take.
 func TestParseHeaders(t *testing.T) {
