@@ -256,6 +256,17 @@ var (
 	defaultMemoryThresholdFloor = resource.MustParse("15Mi")
 )
 
+// DefaultThresholdFloor is the least change of a request of name a Policy
+// that configures no threshold acts on, whatever the percentage: the default
+// of upsizeThreshold.minIncrease and downsizeThreshold.minDecrease. A reader
+// that holds no Policy judges a rise by it.
+func DefaultThresholdFloor(name corev1.ResourceName) resource.Quantity {
+	if name == corev1.ResourceMemory {
+		return defaultMemoryThresholdFloor
+	}
+	return defaultCPUThresholdFloor
+}
+
 // Band is the size below which a change is too small to act on:
 // max(Percent% of the current value, Floor).
 type Band struct {
