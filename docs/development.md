@@ -54,7 +54,8 @@ inputs := recommendertest.NewStaticInputs().
 ```
 
 Each signal's module exports the option that sets its values
-(`WithCPUUsage`, `WithMemoryUsage`, `WithOOMKills`). `Set` builds the
+(`WithCPUUsage`, `WithMemoryUsage`, `WithCPUSurge`, `WithMemorySurge`,
+`WithOOMKills`). `Set` builds the
 identity's inputs with `recommender.NewInputs`, which gives every signal it
 is not given its values from no samples, so they read exactly as the inputs
 `PromInputs` fetches. `SetHistory` serves a history built with
@@ -390,7 +391,8 @@ Nothing guards the rest, since none of it is a table a test can read:
 
 A [signal](concepts/recommendation-pipeline.md#signals) is one module of
 `internal/recommender` (`signal_usage.go` holds the CPU and memory usage
-signals, `signal_oom.go` the OOM floor) implementing the `signal` interface in
+signals, `signal_surge.go` the CPU and memory surges, `signal_oom.go` the OOM
+floor) implementing the `signal` interface in
 `signal.go`: its query and shard cost, what its history reads besides
 (`historyQuery`), its Prometheus contract (`contract`),
 how it collects samples into its values (`collect`), its failure policy, where
@@ -418,7 +420,9 @@ identity's inputs, the resource's Policy config, the container as the
 identity holds it (the union of its members', with the requests and limits it
 declares, completed with its namespace's defaults, not a live pod's), what its
 namespace's LimitRanges ask of the resource, the instant the Request computes
-as of, and on the limit side the final request. Each role combines its contributions its
+as of, the `averageUtilization` target the identity's autoscaler has on the
+resource (0 for none: the surge contributes nothing under one, and
+coordination reads it there too), and on the limit side the final request. Each role combines its contributions its
 own way: base contributions by taking the highest, a tie going to the first in
 `signals` order (`requestOf`); an adjuster's only when it is above the value
 so far; a limit adjuster's only when, rounded up to a whole millicore or MiB,
@@ -455,9 +459,11 @@ average: the signal line and the OOM markers. To add a signal:
 
 1. Write `internal/recommender/signal_<name>.go`. Build its PromQL from the
    `internal/prometheus` primitives (`Shard.Selector`, `Shard.MetricsSelector`,
-   `QuantileOverTime`, `WindowMinutes`); `PromInputs` runs it through
-   `Client.QueryShard`, with the batching, retry and one-identity fallback
-   every signal shares. Give its values a type of their own implementing
+   `QuantileOverTime`, `MaxOverTime`, `WindowMinutes`); `PromInputs` runs it
+   through `Client.QueryShard`, with the batching, retry and one-identity
+   fallback every signal shares. A `query` that returns nothing is not run:
+   the settings turn the signal off, as a `surgeHold` of `"0"` does the
+   surge, and its values are those of no samples. Give its values a type of their own implementing
    `signalValues`, whose zero value holds nothing, and export the
    `InputsOption` that sets them (`WithOOMKills` does, through `setting`):
    it is how `recommendertest.StaticInputs` serves them, at one instant
@@ -512,8 +518,8 @@ average: the signal line and the OOM markers. To add a signal:
    rule and the contract in [Recording Rules](reference/recording-rules.md#signal-contracts),
    and the series in [Prerequisites](getting-started/prerequisites.md#prometheus)
    for users who bring their own Prometheus
-5. Test it at its own interface, next to `signal_usage_test.go` and
-   `signal_oom_test.go`: the query built from settings, the values collected
+5. Test it at its own interface, next to `signal_usage_test.go`,
+   `signal_surge_test.go` and `signal_oom_test.go`: the query built from settings, the values collected
    from `ShardSample`s, its failure policy, and its contribution and trace
    stage from a `stageContext` the test builds (`stageFor`), with no
    Request. Test what it does to a whole recommendation through `Compute`,
