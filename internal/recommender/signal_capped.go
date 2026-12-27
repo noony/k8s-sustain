@@ -1,10 +1,12 @@
 package recommender
 
 import (
+	"fmt"
 	"maps"
 	"math"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	sustainv1alpha1 "github.com/noony/k8s-sustain/api/v1alpha1"
@@ -35,6 +37,14 @@ type capped struct {
 	rule string
 	// sizeRule is rule's per-size form.
 	sizeRule string
+	// now holds, per pod and container, the limit a container is capped at
+	// while it is: what rule keeps the 24h max of, and what the surge watcher
+	// reads.
+	now string
+	// running holds, per identity and container, the highest limit of the
+	// resource among the identity's pods: what the surge watcher holds the
+	// target against.
+	running string
 	// cAdvisor and kubeStateMetrics are the raw series the rules compute
 	// from.
 	cAdvisor         []string
@@ -56,6 +66,10 @@ const (
 	// or a runtime sizing its heap to the limit, is capped at any limit:
 	// without a ceiling each raise would call for the next.
 	cappedCeiling = 2.0
+
+	// conditionCapped names the surge watcher's condition on a container
+	// capped at the limit its pods run with.
+	conditionCapped = "capped"
 )
 
 var limitMetrics = []string{"kube_pod_container_resource_limits", "kube_pod_init_container_resource_limits"}
@@ -65,6 +79,8 @@ var (
 		resource:         cpuResource,
 		rule:             promclient.MetricContainerCPUCappedLimit24hCores,
 		sizeRule:         promclient.MetricContainerCPUCappedLimitByNodeSize24hCores,
+		now:              promclient.MetricContainerCPUCappedLimitCores,
+		running:          promclient.MetricContainerCPULimitsByWorkloadCores,
 		cAdvisor:         []string{"container_cpu_usage_seconds_total"},
 		kubeStateMetrics: limitMetrics,
 	}
@@ -72,6 +88,8 @@ var (
 		resource: memoryResource,
 		rule:     promclient.MetricContainerMemoryCappedLimit24hBytes,
 		sizeRule: promclient.MetricContainerMemoryCappedLimitByNodeSize24hBytes,
+		now:      promclient.MetricContainerMemoryCappedLimitBytes,
+		running:  promclient.MetricContainerMemoryLimitsByWorkloadBytes,
 		cAdvisor: []string{"container_memory_working_set_bytes", "container_spec_memory_limit_bytes"},
 	}
 )
@@ -226,4 +244,34 @@ func (c capped) stage(sc stageContext, value float64, determined bool) sustainv1
 		facts[factDetermined] = strconv.FormatBool(determined)
 	}
 	return sustainv1alpha1.TraceStage{Stage: stageCapped, Value: c.resource.quantity(value), Facts: facts}
+}
+
+// atItsLimit is the condition the surge watcher starts a pass on: a
+// container capped now whose target is above the limit its pods run with, so
+// that a pass has a limit to raise. One whose pods already run with the
+// target, the raise made and not yet applied, is left out.
+//
+// The capped rule is per pod, so the condition takes its max per identity
+// and container itself. A filter keeps the left side's value, so the series
+// left are valued at the limit the container is capped at. That is its level:
+// a container is past the one a pass already saw only when it is capped at a
+// higher limit. One the ceiling holds, or whose Policy ignores caps, stays
+// capped at the same limit and starts one pass, not one a minute.
+func (c capped) atItsLimit() watched {
+	return watched{
+		name:     conditionCapped,
+		resource: c.resource,
+		expr: fmt.Sprintf("max by (%s) (%s) > %s / %s",
+			strings.Join(shardLabels, ", "), c.now, c.running, promFloat(limitBumpFactor)),
+		past: func(served, level float64) bool { return level > served },
+		contract: PromContract{
+			Signal:           c.name() + "Watch",
+			Rules:            []string{c.running},
+			PodRules:         []string{c.now},
+			Labels:           shardLabels,
+			Interval:         time.Minute,
+			CAdvisor:         c.cAdvisor,
+			KubeStateMetrics: slices.Concat(limitMetrics, podWorkloadMetrics),
+		},
+	}
 }

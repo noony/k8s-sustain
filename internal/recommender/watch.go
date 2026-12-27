@@ -32,7 +32,10 @@ type watched struct {
 }
 
 // watchedConditions is every condition the surge watcher asks for.
-var watchedConditions = []watched{cpuSurge.aboveRequest(), memorySurge.aboveRequest()}
+var watchedConditions = []watched{
+	cpuSurge.aboveRequest(), memorySurge.aboveRequest(),
+	cpuCapped.atItsLimit(), memoryCapped.atItsLimit(),
+}
 
 const (
 	labelWatchedResource  = "resource"
@@ -66,6 +69,7 @@ func WatchContracts() []PromContract {
 		out = append(out, PromContract{
 			Signal:           c.Signal,
 			Rules:            slices.Clone(c.Rules),
+			PodRules:         slices.Clone(c.PodRules),
 			Labels:           slices.Clone(c.Labels),
 			Interval:         c.Interval,
 			CAdvisor:         slices.Clone(c.CAdvisor),
@@ -82,9 +86,11 @@ type Reached struct {
 	// Resource is "cpu" or "memory".
 	Resource string
 	// Condition names the watched condition: "surge" for a level above the
-	// request the pods run with.
+	// request the pods run with, "capped" for a container capped at the
+	// limit its pods run with.
 	Condition string
-	// Level is what the container reached, in cores or bytes.
+	// Level is what the container reached, in cores or bytes: the level it
+	// held for a surge, the limit it is capped at for a cap.
 	Level float64
 
 	past func(served, level float64) bool

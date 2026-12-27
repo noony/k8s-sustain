@@ -1,19 +1,25 @@
 # Unit test for the surge watcher's query and for the rules it holds a level
-# against, k8s_sustain:container_cpu_requests_by_workload:cores and
-# k8s_sustain:container_memory_requests_by_workload:bytes.
+# against: k8s_sustain:container_cpu_requests_by_workload:cores,
+# k8s_sustain:container_memory_requests_by_workload:bytes,
+# k8s_sustain:container_cpu_limits_by_workload:cores and
+# k8s_sustain:container_memory_limits_by_workload:bytes.
 #
 # The watcher starts a Policy's pass for a container whose level is above the
 # request its pods run with by more than 20% and by more than 10m CPU or 15Mi
-# memory. The query below is the one it runs, to the character:
-# hack/signalcontract fails when it is not recommender.WatchQuery().
+# memory, and for a container capped at a limit that 1.2 times would lift
+# above the limit its pods run with. The query below is the one it runs, to
+# the character: hack/signalcontract fails when it is not
+# recommender.WatchQuery().
+#
+# 256Mi = 268435456, 308Mi = 322961408.
 rule_files:
   - rules-only.yaml
 
 evaluation_interval: 1m
 
 tests:
-  # The request the pods run with is the highest among them, init containers
-  # included.
+  # The request and the limit the pods run with are the highest among them,
+  # init containers included.
   - interval: 1m
     input_series:
       - series: 'kube_pod_owner{namespace="shop",pod="web-7d4-a",owner_kind="ReplicaSet",owner_name="web-7d4",owner_is_controller="true"}'
@@ -35,8 +41,34 @@ tests:
         values: '0.1x10'
       - series: 'kube_pod_init_container_resource_requests{namespace="shop",pod="web-7d4-a",container="migrate",resource="memory",unit="byte",node="node-1"}'
         values: '67108864x10'
+      - series: 'kube_pod_container_resource_limits{namespace="shop",pod="web-7d4-a",container="app",resource="cpu",unit="core",node="node-1"}'
+        values: '1x10'
+      - series: 'kube_pod_container_resource_limits{namespace="shop",pod="web-7d4-b",container="app",resource="cpu",unit="core",node="node-2"}'
+        values: '1.2x10'
+      - series: 'kube_pod_container_resource_limits{namespace="shop",pod="web-7d4-a",container="app",resource="memory",unit="byte",node="node-1"}'
+        values: '268435456x10'
+      - series: 'kube_pod_container_resource_limits{namespace="shop",pod="web-7d4-b",container="app",resource="memory",unit="byte",node="node-2"}'
+        values: '322961408x10'
+      - series: 'kube_pod_init_container_resource_limits{namespace="shop",pod="web-7d4-a",container="migrate",resource="cpu",unit="core",node="node-1"}'
+        values: '0.2x10'
+      - series: 'kube_pod_init_container_resource_limits{namespace="shop",pod="web-7d4-a",container="migrate",resource="memory",unit="byte",node="node-1"}'
+        values: '134217728x10'
 
     promql_expr_test:
+      - expr: k8s_sustain:container_cpu_limits_by_workload:cores
+        eval_time: 5m
+        exp_samples:
+          - labels: 'k8s_sustain:container_cpu_limits_by_workload:cores{container="app",namespace="shop",owner_kind="Deployment",owner_name="web"}'
+            value: 1.2
+          - labels: 'k8s_sustain:container_cpu_limits_by_workload:cores{container="migrate",namespace="shop",owner_kind="Deployment",owner_name="web"}'
+            value: 0.2
+      - expr: k8s_sustain:container_memory_limits_by_workload:bytes
+        eval_time: 5m
+        exp_samples:
+          - labels: 'k8s_sustain:container_memory_limits_by_workload:bytes{container="app",namespace="shop",owner_kind="Deployment",owner_name="web"}'
+            value: 322961408
+          - labels: 'k8s_sustain:container_memory_limits_by_workload:bytes{container="migrate",namespace="shop",owner_kind="Deployment",owner_name="web"}'
+            value: 134217728
       - expr: k8s_sustain:container_cpu_requests_by_workload:cores
         eval_time: 5m
         exp_samples:
@@ -100,12 +132,58 @@ tests:
         values: '3x10'
       - series: 'k8s_sustain:workload_max_pod_memory:bytes{namespace="shop",owner_kind="Deployment",owner_name="unrequested",container="app"}'
         values: '3221225472x10'
+      # capped: both pods capped at the limit of 1 core they run with.
+      - series: 'k8s_sustain:container_cpu_capped_limit:cores{namespace="shop",pod="capped-a",owner_kind="Deployment",owner_name="capped",container="app"}'
+        values: '1x10'
+      - series: 'k8s_sustain:container_cpu_capped_limit:cores{namespace="shop",pod="capped-b",owner_kind="Deployment",owner_name="capped",container="app"}'
+        values: '1x10'
+      - series: 'k8s_sustain:container_cpu_limits_by_workload:cores{namespace="shop",owner_kind="Deployment",owner_name="capped",container="app"}'
+        values: '1x10'
+      # raised: still read as capped at 1 core, but its pods already declare
+      # the 1.2 a pass raised them to: the target is met.
+      - series: 'k8s_sustain:container_cpu_capped_limit:cores{namespace="shop",pod="raised-a",owner_kind="Deployment",owner_name="raised",container="app"}'
+        values: '1x10'
+      - series: 'k8s_sustain:container_cpu_limits_by_workload:cores{namespace="shop",owner_kind="Deployment",owner_name="raised",container="app"}'
+        values: '1.2x10'
+      # refilled: one pod capped at the 1.2 it was raised to, the other still
+      # at 1. The level is the higher limit.
+      - series: 'k8s_sustain:container_cpu_capped_limit:cores{namespace="shop",pod="refilled-a",owner_kind="Deployment",owner_name="refilled",container="app"}'
+        values: '1x10'
+      - series: 'k8s_sustain:container_cpu_capped_limit:cores{namespace="shop",pod="refilled-b",owner_kind="Deployment",owner_name="refilled",container="app"}'
+        values: '1.2x10'
+      - series: 'k8s_sustain:container_cpu_limits_by_workload:cores{namespace="shop",owner_kind="Deployment",owner_name="refilled",container="app"}'
+        values: '1.2x10'
+      # near: a working set near the 256Mi limit its pod runs with.
+      - series: 'k8s_sustain:container_memory_capped_limit:bytes{namespace="shop",pod="near-0",owner_kind="StatefulSet",owner_name="near",container="db"}'
+        values: '268435456x10'
+      - series: 'k8s_sustain:container_memory_limits_by_workload:bytes{namespace="shop",owner_kind="StatefulSet",owner_name="near",container="db"}'
+        values: '268435456x10'
+      # lifted: capped at the 256Mi still applied to it, while its pod
+      # already declares the 308Mi a pass raised it to.
+      - series: 'k8s_sustain:container_memory_capped_limit:bytes{namespace="shop",pod="lifted-0",owner_kind="StatefulSet",owner_name="lifted",container="db"}'
+        values: '268435456x10'
+      - series: 'k8s_sustain:container_memory_limits_by_workload:bytes{namespace="shop",owner_kind="StatefulSet",owner_name="lifted",container="db"}'
+        values: '322961408x10'
+      # held: above its request and capped at its limit, on CPU: returned
+      # once per condition.
+      - series: 'k8s_sustain:workload_held_pod_cpu:cores{namespace="shop",owner_kind="Deployment",owner_name="held",container="app"}'
+        values: '1x10'
+      - series: 'k8s_sustain:container_cpu_requests_by_workload:cores{namespace="shop",owner_kind="Deployment",owner_name="held",container="app"}'
+        values: '0.5x10'
+      - series: 'k8s_sustain:container_cpu_capped_limit:cores{namespace="shop",pod="held-a",owner_kind="Deployment",owner_name="held",container="app"}'
+        values: '1x10'
+      - series: 'k8s_sustain:container_cpu_limits_by_workload:cores{namespace="shop",owner_kind="Deployment",owner_name="held",container="app"}'
+        values: '1x10'
 
     promql_expr_test:
       - expr: >-
           label_replace(label_replace((k8s_sustain:workload_held_pod_cpu:cores > 1.2 * k8s_sustain:container_cpu_requests_by_workload:cores) > k8s_sustain:container_cpu_requests_by_workload:cores + 0.01, "resource", "cpu", "", ""), "condition", "surge", "", "")
           or
           label_replace(label_replace((k8s_sustain:workload_max_pod_memory:bytes > 1.2 * k8s_sustain:container_memory_requests_by_workload:bytes) > k8s_sustain:container_memory_requests_by_workload:bytes + 15728640, "resource", "memory", "", ""), "condition", "surge", "", "")
+          or
+          label_replace(label_replace(max by (namespace, owner_kind, owner_name, container) (k8s_sustain:container_cpu_capped_limit:cores) > k8s_sustain:container_cpu_limits_by_workload:cores / 1.2, "resource", "cpu", "", ""), "condition", "capped", "", "")
+          or
+          label_replace(label_replace(max by (namespace, owner_kind, owner_name, container) (k8s_sustain:container_memory_capped_limit:bytes) > k8s_sustain:container_memory_limits_by_workload:bytes / 1.2, "resource", "memory", "", ""), "condition", "capped", "", "")
         eval_time: 5m
         exp_samples:
           - labels: 'k8s_sustain:workload_held_pod_cpu:cores{condition="surge",container="app",namespace="shop",owner_kind="Deployment",owner_name="cpu",resource="cpu"}'
@@ -116,3 +194,13 @@ tests:
             value: 2
           - labels: 'k8s_sustain:workload_max_pod_memory:bytes{condition="surge",container="db",namespace="shop",owner_kind="StatefulSet",owner_name="both",resource="memory"}'
             value: 2147483648
+          - labels: 'k8s_sustain:workload_held_pod_cpu:cores{condition="surge",container="app",namespace="shop",owner_kind="Deployment",owner_name="held",resource="cpu"}'
+            value: 1
+          - labels: '{condition="capped",container="app",namespace="shop",owner_kind="Deployment",owner_name="held",resource="cpu"}'
+            value: 1
+          - labels: '{condition="capped",container="app",namespace="shop",owner_kind="Deployment",owner_name="capped",resource="cpu"}'
+            value: 1
+          - labels: '{condition="capped",container="app",namespace="shop",owner_kind="Deployment",owner_name="refilled",resource="cpu"}'
+            value: 1.2
+          - labels: '{condition="capped",container="db",namespace="shop",owner_kind="StatefulSet",owner_name="near",resource="memory"}'
+            value: 268435456

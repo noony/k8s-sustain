@@ -19,7 +19,7 @@ Computing percentiles over multi-day windows from raw `container_cpu_usage_secon
 | `workload_max_started_pod_cpu:cores` | Busiest-replica CPU among the pods past their first 10 minutes (feeds the held rule) |
 | `workload_held_pod_cpu:cores` | The CPU level the busiest started replica held for 9 of the last 11 minutes: the CPU [surge](../concepts/recommendation-pipeline.md#surge)'s input, and what the [surge watcher](../concepts/architecture.md#surge-watcher) holds against the CPU request |
 | `container_*_requests_by_workload:*` | The requests an identity's pods run with (dashboard, and what the surge watcher holds a level against) |
-| `container_*_limits_by_workload:*` | The limits an identity's pods run with (dashboard) |
+| `container_*_limits_by_workload:*` | The limits an identity's pods run with (dashboard, and what the surge watcher holds a capped container's target against) |
 | `cluster_*_savings_*`, `policy_*_savings_*` | Savings aggregates (dashboard) |
 | `cluster_*_headroom_breakdown` | Used/idle/free split (dashboard) |
 | `container_oom_kills` | OOM kills, each recorded once when first seen: the one definition every OOM rule derives from, and the dashboard's chart markers |
@@ -61,12 +61,14 @@ Each [recommendation signal](../concepts/recommendation-pipeline.md#signals) dec
 
 ### The surge watcher's query {#surge-watcher-query}
 
-The [surge watcher](../concepts/architecture.md#surge-watcher) reads Prometheus too, with one instant query a minute for the whole cluster. It is built next to the surge signal (`recommender.WatchQuery`), and each of its two conditions declares a contract like a signal's:
+The [surge watcher](../concepts/architecture.md#surge-watcher) reads Prometheus too, with one instant query a minute for the whole cluster. It is built from the conditions the surge and capped signals declare (`recommender.WatchQuery`), one per resource each, and each of the four declares a contract like a signal's:
 
-| Condition | Rules it reads | Aggregated by | Interval | cAdvisor series | kube-state-metrics series |
-|---|---|---|---|---|---|
-| CPU level above the request | `workload_held_pod_cpu:cores`, `container_cpu_requests_by_workload:cores` | `namespace`, `owner_kind`, `owner_name`, `container` | 1m | `container_cpu_usage_seconds_total` | `kube_pod_owner`, `kube_job_owner`, `kube_replicaset_owner`, `kube_pod_annotations`, `kube_pod_container_resource_requests`, `kube_pod_init_container_resource_requests` |
-| Memory level above the request | `workload_max_pod_memory:bytes`, `container_memory_requests_by_workload:bytes` | the same | 1m | `container_memory_working_set_bytes` | the same six |
+| Condition | Rules it reads | Aggregated by | Interval | Rules it reads per pod | cAdvisor series | kube-state-metrics series |
+|---|---|---|---|---|---|---|
+| CPU level above the request | `workload_held_pod_cpu:cores`, `container_cpu_requests_by_workload:cores` | `namespace`, `owner_kind`, `owner_name`, `container` | 1m | none | `container_cpu_usage_seconds_total` | `kube_pod_owner`, `kube_job_owner`, `kube_replicaset_owner`, `kube_pod_annotations`, `kube_pod_container_resource_requests`, `kube_pod_init_container_resource_requests` |
+| Memory level above the request | `workload_max_pod_memory:bytes`, `container_memory_requests_by_workload:bytes` | the same | 1m | none | `container_memory_working_set_bytes` | the same six |
+| Capped at the CPU limit | `container_cpu_limits_by_workload:cores` | the same | 1m | `container_cpu_capped_limit:cores` | `container_cpu_usage_seconds_total` | `kube_pod_owner`, `kube_job_owner`, `kube_replicaset_owner`, `kube_pod_annotations`, `kube_pod_container_resource_limits`, `kube_pod_init_container_resource_limits` |
+| Capped at the memory limit | `container_memory_limits_by_workload:bytes` | the same | 1m | `container_memory_capped_limit:bytes` | `container_memory_working_set_bytes`, `container_spec_memory_limit_bytes` | the same six as the CPU limit's |
 
 ```promql
 label_replace(label_replace(
@@ -78,13 +80,27 @@ label_replace(label_replace(
   (k8s_sustain:workload_max_pod_memory:bytes > 1.2 * k8s_sustain:container_memory_requests_by_workload:bytes)
   > k8s_sustain:container_memory_requests_by_workload:bytes + 15728640,
   "resource", "memory", "", ""), "condition", "surge", "", "")
+or
+label_replace(label_replace(
+  max by (namespace, owner_kind, owner_name, container) (k8s_sustain:container_cpu_capped_limit:cores)
+  > k8s_sustain:container_cpu_limits_by_workload:cores / 1.2,
+  "resource", "cpu", "", ""), "condition", "capped", "", "")
+or
+label_replace(label_replace(
+  max by (namespace, owner_kind, owner_name, container) (k8s_sustain:container_memory_capped_limit:bytes)
+  > k8s_sustain:container_memory_limits_by_workload:bytes / 1.2,
+  "resource", "memory", "", ""), "condition", "capped", "", "")
 ```
 
-Each side keeps the containers whose level is above the request their pods run with by more than 20% and by more than 10m CPU or 15Mi memory, valued at the level. Both rules of a side aggregate by the same four labels, so they match one to one, and a container whose pods run without a request of the resource has no series to match. The two `label_replace` name the resource and the condition on every series: `or` matches on every label but the metric name, so without them a container above its request on both resources would lose its memory series to its CPU one. The watcher asks every minute because that is how often the rules are evaluated.
+Each of the first two sides keeps the containers whose level is above the request their pods run with by more than 20% and by more than 10m CPU or 15Mi memory, valued at the level. Both rules of a side aggregate by the same four labels, so they match one to one, and a container whose pods run without a request of the resource has no series to match.
+
+Each of the last two keeps the containers [capped](../concepts/recommendation-pipeline.md#capped) now at a limit that 1.2 times would lift above the limit their pods run with, valued at the limit they are capped at. The capped rule is per pod, so the query takes its max by the four labels itself: the highest limit among the identity's capped pods. A container whose pods already declare the raised limit is not returned: on CPU the rule still reads it as capped at the old limit for a minute, and on memory until the kubelet applies the new one.
+
+The two `label_replace` name the resource and the condition on every series: `or` matches on every label but the metric name, so without them a container above its request on both resources would lose its memory series to its CPU one, and a container capped at both limits one of its two series, which have no metric name. The watcher asks every minute because that is how often the rules are evaluated.
 
 The same test holds the chart to these contracts as to the signals', and fails when no promtool fixture evaluates this exact query with expected samples (`surge_watch_test.yaml`).
 
-`go test ./hack/signalcontract`, part of `make test`, checks the chart against every contract. Each rule a signal reads must be recorded in `prometheusRule.groups`, be one aggregation `by` exactly the declared labels over its whole expression (a per-size rule by those and `node_size`), and evaluate at the declared interval. It and every rule it reads in turn, such as `container_oom_kills` or `pod_workload`, must be evaluated with expected samples by a promtool fixture in `charts/k8s-sustain/tests/promtool/` (run by `make helm-promtool`). Following the rules they read down to raw series, those series must be exactly the declared ones, and each must be kept by its exporter's keep-list in the bundled Prometheus: the `metric_relabel_configs` of `prometheus.scrapeConfigs.kubernetes-nodes-cadvisor`, or of the `kube-state-metrics` job in `prometheus.extraScrapeConfigs`. A series read per container instance must come out of the cAdvisor job's `metric_relabel_configs` as two series for two instances of one container: the test applies them to two such samples, and fails on an action it cannot apply. A signal that needs a series the chart does not keep yet, such as cAdvisor's CFS throttling counters, fails the test until the keep-list keeps it. Expressions are read textually, without the PromQL parser, so a rule a signal reads has to stay a single `<aggregation> by (…) (…)`. A history rule is held to less: it must be recorded, and a promtool fixture must evaluate it alone with expected samples that each carry the four labels, which `make helm-promtool` holds to the rule's real output. The same test holds the controller's own node-size function to [`node_size`](#k8s_sustainnode_size): for every node of the rule's promtool fixture it must give the size the fixture expects of the rule, so the two name a node alike.
+`go test ./hack/signalcontract`, part of `make test`, checks the chart against every contract. Each rule a signal reads must be recorded in `prometheusRule.groups`, be one aggregation `by` exactly the declared labels over its whole expression (a per-size rule by those and `node_size`), and evaluate at the declared interval. It and every rule it reads in turn, such as `container_oom_kills` or `pod_workload`, must be evaluated with expected samples by a promtool fixture in `charts/k8s-sustain/tests/promtool/` (run by `make helm-promtool`). Following the rules they read down to raw series, those series must be exactly the declared ones, and each must be kept by its exporter's keep-list in the bundled Prometheus: the `metric_relabel_configs` of `prometheus.scrapeConfigs.kubernetes-nodes-cadvisor`, or of the `kube-state-metrics` job in `prometheus.extraScrapeConfigs`. A series read per container instance must come out of the cAdvisor job's `metric_relabel_configs` as two series for two instances of one container: the test applies them to two such samples, and fails on an action it cannot apply. A signal that needs a series the chart does not keep yet, such as cAdvisor's CFS throttling counters, fails the test until the keep-list keeps it. Expressions are read textually, without the PromQL parser, so a rule a signal reads has to stay a single `<aggregation> by (…) (…)`. A history rule is held to less: it must be recorded, and a promtool fixture must evaluate it alone with expected samples that each carry the four labels, which `make helm-promtool` holds to the rule's real output. A rule a watched condition reads per pod is held to the same. The same test holds the controller's own node-size function to [`node_size`](#k8s_sustainnode_size): for every node of the rule's promtool fixture it must give the size the fixture expects of the rule, so the two name a node alike.
 
 If you bring your own Prometheus, it must scrape every series in the table, and keep a label telling a container's instances apart on `container_spec_memory_limit_bytes`, such as cAdvisor's `id`, which kube-prometheus-stack keeps.
 
@@ -357,7 +373,7 @@ max by (namespace, container, owner_kind, owner_name) (
 )
 ```
 
-Per-container CPU limits with workload labels. Reflects the per-pod cgroup limit (the value the webhook injects on admission), which can differ from the static `Deployment.spec.template` value the operator deliberately never touches. Unions regular and init containers (see the CPU requests rule above).
+Per-container CPU limits with workload labels. Reflects the per-pod cgroup limit (the value the webhook injects on admission), which can differ from the static `Deployment.spec.template` value the operator deliberately never touches. Unions regular and init containers (see the CPU requests rule above). The surge watcher holds 1.2 times the limit a container is capped at against it: the highest limit among the identity's pods.
 
 ### `k8s_sustain:container_memory_limits_by_workload:bytes`
 
@@ -373,7 +389,7 @@ max by (namespace, container, owner_kind, owner_name) (
 )
 ```
 
-Per-container memory limits with workload labels. Same rationale as the CPU limits rule.
+Per-container memory limits with workload labels. Same rationale as the CPU limits rule, and the surge watcher reads it the same way.
 
 ### `k8s_sustain:cluster_cpu_savings_cores`
 

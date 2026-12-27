@@ -23,7 +23,8 @@ import (
 
 // levels is what Prometheus answers the watch query with at one tick: the
 // level of each container in a watched condition, keyed
-// "namespace/kind/name/container/resource".
+// "namespace/kind/name/container/resource" for a surge, and with "/capped"
+// after it for a container capped at its limit.
 type levels map[string]float64
 
 // prometheus answers the watch query with the levels it was last given, or
@@ -44,7 +45,10 @@ func (p *prometheus) QueryByLabels(context.Context, string, ...string) (map[stri
 	}
 	out := make(map[string]float64, len(p.levels))
 	for k, v := range p.levels {
-		out[strings.ReplaceAll(k, "/", "|")+"|surge"] = v
+		if strings.Count(k, "/") == 4 {
+			k += "/surge"
+		}
+		out[strings.ReplaceAll(k, "/", "|")] = v
 	}
 	return out, nil
 }
@@ -161,6 +165,44 @@ func TestWatcher_AContainerThatStaysAboveTriggersOnce(t *testing.T) {
 	if !slices.Equal(w.triggered, []string{"cpu"}) {
 		t.Errorf("counted %v, want one trigger for cpu", w.triggered)
 	}
+}
+
+// A container capped at its limit starts one pass of its Policy, however long
+// it stays capped there: one the raise's ceiling holds, or whose Policy
+// ignores caps, gets no higher limit from a pass. It starts another only when
+// it is capped at a higher limit, by however little, and none when it is
+// capped at a lower one. A container whose pods already run with the raised
+// limit is not in the answer at all: the query leaves it out.
+func TestWatcher_ACappedContainerTriggersOncePerLimit(t *testing.T) {
+	w := newWatch(t, recommendation("web", "p"))
+	at := func(cores float64) levels { return levels{"prod/Deployment/web/app/cpu/capped": cores} }
+
+	wantSent(t, "the first minute capped at 1 core", w.minute(at(1)), "p")
+	wantSent(t, "the next three hours capped there", w.minutes(180, at(1)))
+	wantSent(t, "no longer capped", w.minutes(5, levels{}))
+	wantSent(t, "capped at 1 core again", w.minutes(5, at(1)))
+	wantSent(t, "capped at the 1.2 it was raised to", w.minute(at(1.2)), "p")
+	wantSent(t, "the next hour capped there", w.minutes(60, at(1.2)))
+	wantSent(t, "capped at a lower limit", w.minutes(5, at(1)))
+	wantSent(t, "capped at 1.21", w.minute(at(1.21)), "p")
+
+	if !slices.Equal(w.triggered, []string{"cpu", "cpu", "cpu"}) {
+		t.Errorf("counted %v, want three triggers for cpu", w.triggered)
+	}
+}
+
+// A cap and a surge of one container are recorded apart: the level a surge
+// was served at says nothing of the limit the container is capped at, on the
+// same resource or not.
+func TestWatcher_ACapAndASurgeAreServedApart(t *testing.T) {
+	w := newWatch(t, recommendation("web", "p"))
+	surging := levels{"prod/Deployment/web/app/cpu": 2}
+	both := levels{"prod/Deployment/web/app/cpu": 2, "prod/Deployment/web/app/cpu/capped": 1}
+
+	wantSent(t, "above its request at 2 cores", w.minute(surging), "p")
+	wantSent(t, "still above", w.minutes(3, surging))
+	wantSent(t, "capped at 1 core too", w.minute(both), "p")
+	wantSent(t, "the next hour", w.minutes(60, both))
 }
 
 // A new level is more than 20% above the one the last sent pass saw: 19% more

@@ -106,8 +106,8 @@ var signals = []signal{cpuUsage, memoryUsage, cpuSurge, memorySurge, oomFloor{},
 // PromContract is what one signal needs from Prometheus. The chart must
 // provide it: hack/signalcontract fails when a rule is missing, aggregates by
 // other labels or evaluates at another interval, when it or a rule it computes
-// through has no promtool fixture, when a history rule's fixture shows it
-// losing one of Labels, when a raw metric it rests on is dropped by the
+// through has no promtool fixture, when a history rule's or a pod rule's
+// fixture shows it losing one of Labels, when a raw metric it rests on is dropped by the
 // bundled scrape keep-lists, and when the bundled cAdvisor scrape merges the
 // instances of a container in a metric read per instance.
 type PromContract struct {
@@ -128,6 +128,10 @@ type PromContract struct {
 	// reads. That read sums each by Labels, so a history rule must keep every
 	// one of them and may keep more; it is not held to one aggregation.
 	HistoryRules []string
+	// PodRules are the recording rules the query reads per pod and
+	// aggregates by Labels itself. Like a history rule, each must keep every
+	// one of Labels and may keep more; it is not held to one aggregation.
+	PodRules []string
 	// CAdvisor and KubeStateMetrics are the raw metrics Rules compute from,
 	// through every rule they read in turn.
 	CAdvisor         []string
@@ -152,6 +156,7 @@ func PromContracts() []PromContract {
 			Interval:            c.Interval,
 			NodeSizeRules:       slices.Clone(c.NodeSizeRules),
 			HistoryRules:        slices.Clone(c.HistoryRules),
+			PodRules:            slices.Clone(c.PodRules),
 			CAdvisor:            slices.Clone(c.CAdvisor),
 			KubeStateMetrics:    slices.Clone(c.KubeStateMetrics),
 			CAdvisorPerInstance: slices.Clone(c.CAdvisorPerInstance),

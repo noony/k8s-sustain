@@ -61,7 +61,7 @@ These four gauges are emitted per member object: `owner_kind` and `owner_name` a
 | `k8s_sustain_surge_triggers_total`       | counter | `resource` |
 | `k8s_sustain_surge_watch_failures_total` | counter | — |
 
-- `surge_triggers_total` — Policy passes the [surge watcher](../concepts/architecture.md#surge-watcher) started ahead of `--reconcile-interval`, by the resource (`cpu`, `memory`) a container rose on. A pass started for rises on both resources counts once under each. A trigger held back by the 2 minutes between two sends of a Policy, or dropped because the trigger channel was full, is not counted. A rate that stays high means containers keep reaching new levels a pass does not answer: look at the Policies the controller logs with `Surge trigger sent`.
+- `surge_triggers_total` — Policy passes the [surge watcher](../concepts/architecture.md#surge-watcher) started ahead of `--reconcile-interval`, by the resource (`cpu`, `memory`) a container rose on or was [capped](../concepts/recommendation-pipeline.md#capped) on. A pass started for both resources counts once under each. A trigger held back by the 2 minutes between two sends of a Policy, or dropped because the trigger channel was full, is not counted. A rate that stays high means containers keep reaching new levels a pass does not answer: look at the Policies the controller logs with `Surge trigger sent`.
 - `surge_watch_failures_total` — ticks of the watcher that could not read Prometheus. It asks again a minute later, and the regular passes run meanwhile.
 
 Both are process-wide: they carry no `policy` label and are never deleted.

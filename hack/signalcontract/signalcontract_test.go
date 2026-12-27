@@ -336,26 +336,30 @@ func check(c chart, contracts []recommender.PromContract) []string {
 		reads(k.Rules, labels)
 		reads(k.NodeSizeRules, sizeLabels)
 
-		for _, name := range k.HistoryRules {
-			if len(c.rules[name]) == 0 {
-				report("signal %s's history reads %s, which prometheusRule.groups in %s does not record", k.Signal, name, valuesFile)
-				allRecorded = false
-				continue
+		aggregates := func(names []string, reader string) {
+			for _, name := range names {
+				if len(c.rules[name]) == 0 {
+					report("signal %s's %s reads %s, which prometheusRule.groups in %s does not record", k.Signal, reader, name, valuesFile)
+					allRecorded = false
+					continue
+				}
+				if !c.fixtured[name] {
+					report("signal %s's %s reads %s, which no promtool fixture in %s evaluates with expected samples",
+						k.Signal, reader, name, fixturesDir)
+					continue
+				}
+				c.checkKeptLabels(k.Signal, reader, name, labels, report)
 			}
-			if !c.fixtured[name] {
-				report("signal %s's history reads %s, which no promtool fixture in %s evaluates with expected samples",
-					k.Signal, name, fixturesDir)
-				continue
-			}
-			c.checkHistoryLabels(k.Signal, name, labels, report)
 		}
+		aggregates(k.HistoryRules, "history")
+		aggregates(k.PodRules, "query")
 
 		declared := map[string]bool{}
 		for _, m := range slices.Concat(k.CAdvisor, k.KubeStateMetrics) {
 			declared[m] = true
 		}
 		if allRecorded {
-			read := slices.Concat(k.Rules, k.NodeSizeRules, k.HistoryRules)
+			read := slices.Concat(k.Rules, k.NodeSizeRules, k.HistoryRules, k.PodRules)
 			recorded, raw := c.through(read)
 			for _, name := range slices.Sorted(maps.Keys(recorded)) {
 				if !slices.Contains(read, name) && !c.fixtured[name] {
@@ -406,22 +410,23 @@ func check(c chart, contracts []recommender.PromContract) []string {
 	return problems
 }
 
-// checkHistoryLabels reports a history rule whose series may lack one of
-// labels, the ones the history read sums it by. A history rule need not be one
-// aggregation, so the labels it keeps are read from the samples a promtool
-// fixture expects of it alone, which make helm-promtool holds to the rule.
-func (c chart) checkHistoryLabels(signal, name string, labels []string, report func(string, ...any)) {
+// checkKeptLabels reports a rule whose series may lack one of labels, the
+// ones reader, a signal's history read or a query reading the rule per pod,
+// aggregates it by. Such a rule need not be one aggregation, so the labels it
+// keeps are read from the samples a promtool fixture expects of it alone,
+// which make helm-promtool holds to the rule.
+func (c chart) checkKeptLabels(signal, reader, name string, labels []string, report func(string, ...any)) {
 	samples := c.sampleLabels[name]
 	if len(samples) == 0 {
-		report("signal %s's history reads %s, which no promtool fixture evaluates alone with expected samples, so the labels it keeps are unchecked",
-			signal, name)
+		report("signal %s's %s reads %s, which no promtool fixture evaluates alone with expected samples, so the labels it keeps are unchecked",
+			signal, reader, name)
 		return
 	}
 	for _, got := range samples {
 		for _, l := range labels {
 			if !slices.Contains(got, l) {
-				report("signal %s's history sums %s by (%s), but a sample a promtool fixture expects of it has no %s label",
-					signal, name, strings.Join(labels, ", "), l)
+				report("signal %s's %s aggregates %s by (%s), but a sample a promtool fixture expects of it has no %s label",
+					signal, reader, name, strings.Join(labels, ", "), l)
 				return
 			}
 		}
@@ -429,7 +434,8 @@ func (c chart) checkHistoryLabels(signal, name string, labels []string, report f
 }
 
 // The chart provides every signal's contract: its rules, aggregated by its
-// labels at its interval, its history rules, keeping those labels, computed
+// labels at its interval, its history rules and the rules its query reads
+// per pod, keeping those labels, computed
 // from the raw metrics it declares, all of them kept by their exporter's
 // keep-list, those read per container instance kept apart per instance, and
 // every rule they compute through, theirs included, covered by a promtool
@@ -658,13 +664,72 @@ func TestCheckReportsEachHistoryBreach(t *testing.T) {
 			func(c *chart, _ *recommender.PromContract) {
 				c.sampleLabels[killRule] = [][]string{{"container", "namespace", "owner_kind", "pod"}}
 			},
-			"history sums " + killRule + " by (container, namespace, owner_kind, owner_name), but a sample a promtool fixture expects of it has no owner_name label",
+			"history aggregates " + killRule + " by (container, namespace, owner_kind, owner_name), but a sample a promtool fixture expects of it has no owner_name label",
 		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			c := loadChart(t)
 			k := oom
+			tc.edit(&c, &k)
+
+			problems := check(c, []recommender.PromContract{k})
+
+			if len(problems) != 1 || !strings.Contains(problems[0], tc.want) {
+				t.Errorf("problems = %q, want one containing %q", problems, tc.want)
+			}
+		})
+	}
+}
+
+// Each way a chart can fail a rule a query reads per pod is reported on its
+// own, starting from the contract of the surge watcher's condition on a
+// container capped at its CPU limit, which aggregates the capped rule by the
+// identity and the container itself.
+func TestCheckReportsEachPodRuleBreach(t *testing.T) {
+	var capped recommender.PromContract
+	for _, k := range recommender.WatchContracts() {
+		if k.Signal == "cpuCappedWatch" {
+			capped = k
+		}
+	}
+	cappedRule := promclient.MetricContainerCPUCappedLimitCores
+	if !slices.Equal(capped.PodRules, []string{cappedRule}) {
+		t.Fatalf("cpuCappedWatch contract = %+v, want the capped rule as its one pod rule", capped)
+	}
+
+	cases := []struct {
+		name string
+		edit func(*chart, *recommender.PromContract)
+		want string
+	}{
+		{
+			"a pod rule the chart does not record",
+			func(_ *chart, k *recommender.PromContract) { k.PodRules = []string{throttleRule} },
+			"query reads " + throttleRule + ", which prometheusRule.groups in " + valuesFile + " does not record",
+		},
+		{
+			"a pod rule no promtool fixture evaluates alone",
+			func(c *chart, _ *recommender.PromContract) { delete(c.sampleLabels, cappedRule) },
+			"which no promtool fixture evaluates alone with expected samples, so the labels it keeps are unchecked",
+		},
+		{
+			"a pod rule losing a label the query aggregates by",
+			func(c *chart, _ *recommender.PromContract) {
+				c.sampleLabels[cappedRule] = [][]string{{"container", "namespace", "pod"}}
+			},
+			"query aggregates " + cappedRule + " by (container, namespace, owner_kind, owner_name), but a sample a promtool fixture expects of it has no owner_kind label",
+		},
+		{
+			"a raw series the pod rule computes from and the contract leaves out",
+			func(_ *chart, k *recommender.PromContract) { k.CAdvisor = nil },
+			"rules compute from container_cpu_usage_seconds_total, which its PromContract does not declare",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			c := loadChart(t)
+			k := capped
 			tc.edit(&c, &k)
 
 			problems := check(c, []recommender.PromContract{k})
