@@ -56,6 +56,27 @@ describe('RecommendationTrace', () => {
     expect(got['OOM floor']).toBeUndefined()
   })
 
+  it('names the surge next to the percentile, with its hold and whether it set the request', () => {
+    const got = cells({
+      cpu: {
+        request: [
+          { stage: 'percentile', value: '123400u' },
+          { stage: 'surge', value: '400m', facts: { hold: '24h', determined: 'true' } },
+          { stage: 'headroom', value: '440m' },
+        ],
+      },
+      memory: {
+        request: [
+          { stage: 'percentile', value: '104857600' },
+          { stage: 'headroom', value: '110Mi' },
+        ],
+      },
+    })
+
+    expect(Object.keys(got)).toEqual(['Usage percentile', 'Level held (surge)', 'With headroom'])
+    expect(got['Level held (surge)']).toEqual(['400m · determined: true · hold: 24h', '–'])
+  })
+
   it('names the fit to the largest node the pod can land on and shows what it judged', () => {
     const got = cells({
       cpu: {

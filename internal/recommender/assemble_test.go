@@ -477,7 +477,7 @@ func TestWithDefaults(t *testing.T) {
 			name: "unset",
 			want: sustainv1alpha1.ResourceConfig{
 				Window:   "168h",
-				Requests: sustainv1alpha1.ResourceRequestsConfig{Percentile: ptr.To[int32](95), Headroom: ptr.To[int32](0)},
+				Requests: sustainv1alpha1.ResourceRequestsConfig{Percentile: ptr.To[int32](95), Headroom: ptr.To[int32](0), SurgeHold: "24h"},
 				Limits:   sustainv1alpha1.ResourceLimitsConfig{KeepLimit: true},
 			},
 		},
@@ -485,17 +485,17 @@ func TestWithDefaults(t *testing.T) {
 			name: "set values and a limit strategy are kept",
 			in: sustainv1alpha1.ResourceConfig{
 				Window:   "24h",
-				Requests: sustainv1alpha1.ResourceRequestsConfig{Percentile: ptr.To[int32](99), Headroom: ptr.To[int32](10)},
+				Requests: sustainv1alpha1.ResourceRequestsConfig{Percentile: ptr.To[int32](99), Headroom: ptr.To[int32](10), SurgeHold: "0"},
 				Limits:   sustainv1alpha1.ResourceLimitsConfig{RequestsLimitsRatio: &ratio},
 			},
 			want: sustainv1alpha1.ResourceConfig{
 				Window:   "24h",
-				Requests: sustainv1alpha1.ResourceRequestsConfig{Percentile: ptr.To[int32](99), Headroom: ptr.To[int32](10)},
+				Requests: sustainv1alpha1.ResourceRequestsConfig{Percentile: ptr.To[int32](99), Headroom: ptr.To[int32](10), SurgeHold: "0"},
 				Limits:   sustainv1alpha1.ResourceLimitsConfig{RequestsLimitsRatio: &ratio},
 			},
 		},
 		{
-			name: "a kept request has no percentile or headroom",
+			name: "a kept request has no percentile, headroom or surge hold",
 			in:   sustainv1alpha1.ResourceConfig{Requests: sustainv1alpha1.ResourceRequestsConfig{KeepRequest: true}},
 			want: sustainv1alpha1.ResourceConfig{
 				Window:   "168h",

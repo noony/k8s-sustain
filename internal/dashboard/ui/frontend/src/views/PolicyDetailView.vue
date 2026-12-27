@@ -114,6 +114,10 @@ function rs() {
   return policy.value?.spec?.rightSizing?.resourcesConfigs || {}
 }
 
+function surgeHoldLabel(hold: string | undefined): string {
+  return hold === '0' ? 'Off' : hold || '24h'
+}
+
 function selector() {
   return policy.value?.spec?.selector || {}
 }
@@ -249,6 +253,10 @@ function renderYaml(p: typeof policy.value): string {
               ><span class="value">{{ rs().cpu?.requests?.percentile || 95 }}%</span>
             </div>
             <div class="rec-row">
+              <span class="label">Surge hold</span
+              ><span class="value">{{ surgeHoldLabel(rs().cpu?.requests?.surgeHold) }}</span>
+            </div>
+            <div class="rec-row">
               <span class="label">Headroom</span
               ><span class="value">{{ rs().cpu?.requests?.headroom || 0 }}%</span>
             </div>
@@ -280,6 +288,10 @@ function renderYaml(p: typeof policy.value): string {
             <div class="rec-row">
               <span class="label">Percentile</span
               ><span class="value">{{ rs().memory?.requests?.percentile || 95 }}%</span>
+            </div>
+            <div class="rec-row">
+              <span class="label">Surge hold</span
+              ><span class="value">{{ surgeHoldLabel(rs().memory?.requests?.surgeHold) }}</span>
             </div>
             <div class="rec-row">
               <span class="label">Headroom</span

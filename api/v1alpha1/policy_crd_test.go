@@ -185,3 +185,53 @@ func TestPolicyKeepIntegerCPURequiresACPULimitThatFollowsTheRequest(t *testing.T
 		})
 	}
 }
+
+// surgeHold is whole minutes or hours, "0" to turn the signal off or at least
+// 5m, for either resource, and is refused on a request the Policy keeps.
+func TestPolicySurgeHoldIsZeroOrAtLeastFiveMinutes(t *testing.T) {
+	crd := policyCRD(t)
+	validator, _, err := apiservervalidation.NewSchemaValidator(crd.Spec.Validation.OpenAPIV3Schema)
+	if err != nil {
+		t.Fatalf("schema validator: %v", err)
+	}
+	refusals := func(resource, requests string) []string {
+		doc := "apiVersion: k8s.sustain.io/v1alpha1\nkind: Policy\nmetadata: {name: p}\nspec: {rightSizing: {resourcesConfigs: {" +
+			resource + ": {requests: " + requests + "}}}}"
+		var obj map[string]any
+		if err := yaml.Unmarshal([]byte(doc), &obj); err != nil {
+			t.Fatalf("parse Policy: %v", err)
+		}
+		var out []string
+		for _, e := range append(apiservervalidation.ValidateCustomResource(nil, obj, validator), validatePolicy(t, crd, doc)...) {
+			out = append(out, e.Error())
+		}
+		return out
+	}
+	for _, resource := range []string{"cpu", "memory"} {
+		for _, hold := range []string{`"0"`, "5m", "9m", "10m", "90m", "1h", "24h", "168h"} {
+			t.Run(resource+" accepts "+hold, func(t *testing.T) {
+				if errs := refusals(resource, "{surgeHold: "+hold+", percentile: 90}"); len(errs) > 0 {
+					t.Errorf("errors = %v, want none", errs)
+				}
+			})
+		}
+		for _, hold := range []string{"4m", "1m", "0m", "0h", "05m", "1d", "30s", `"24"`, `""`, "1h30m", "1000000h"} {
+			t.Run(resource+" rejects "+hold, func(t *testing.T) {
+				if errs := refusals(resource, "{surgeHold: "+hold+"}"); len(errs) == 0 {
+					t.Error("accepted")
+				}
+			})
+		}
+		for _, hold := range []string{"24h", `"0"`} {
+			t.Run(resource+" rejects "+hold+" on a kept request", func(t *testing.T) {
+				errs := refusals(resource, "{keepRequest: true, surgeHold: "+hold+"}")
+				if len(errs) != 1 || !strings.Contains(errs[0], "keepRequest cannot be combined with") {
+					t.Errorf("errors = %v, want keepRequest refused with a surgeHold", errs)
+				}
+			})
+		}
+	}
+	if errs := refusals("cpu", "{keepRequest: true}"); len(errs) > 0 {
+		t.Errorf("a kept request without a surgeHold: errors = %v, want none", errs)
+	}
+}

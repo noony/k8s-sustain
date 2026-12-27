@@ -53,7 +53,8 @@ const (
 
 // ResourceRequestsConfig configures how resource requests are computed.
 // +kubebuilder:validation:XValidation:rule="!has(self.minAllowed) || !has(self.maxAllowed) || quantity(self.minAllowed).compareTo(quantity(self.maxAllowed)) <= 0",message="minAllowed must be less than or equal to maxAllowed"
-// +kubebuilder:validation:XValidation:rule="!(has(self.keepRequest) && self.keepRequest) || (!has(self.headroom) && !has(self.percentile) && !has(self.minAllowed) && !has(self.maxAllowed))",message="keepRequest cannot be combined with headroom, percentile, minAllowed, or maxAllowed (they have no effect when the request is kept)"
+// +kubebuilder:validation:XValidation:rule="!(has(self.keepRequest) && self.keepRequest) || (!has(self.headroom) && !has(self.percentile) && !has(self.minAllowed) && !has(self.maxAllowed) && !has(self.surgeHold))",message="keepRequest cannot be combined with headroom, percentile, minAllowed, maxAllowed, or surgeHold (they have no effect when the request is kept)"
+// +kubebuilder:validation:XValidation:rule="!has(self.surgeHold) || self.surgeHold.matches('^(0|[5-9]m|[1-9][0-9]+m|[1-9][0-9]*h)$')",message="surgeHold must be 0 or at least 5m"
 type ResourceRequestsConfig struct {
 	// Headroom adds a safety buffer on top of the computed recommendation (percentage, 0-100).
 	// +optional
@@ -74,6 +75,11 @@ type ResourceRequestsConfig struct {
 	// +kubebuilder:validation:Minimum=1
 	// +kubebuilder:validation:Maximum=100
 	Percentile *int32 `json:"percentile,omitempty"`
+	// SurgeHold is how long the request keeps a level the busiest replica held, once read: for CPU the level held for 9 of the last 11 minutes by pods past their first 10 minutes, for memory its working set. Minutes or hours (e.g. "30m", "24h"), never read as longer than the window; defaults to 24h when unset, and "0" turns it off. A resource the workload's autoscaler targets on averageUtilization gets none.
+	// +optional
+	// +kubebuilder:validation:Pattern=`^(0|[1-9][0-9]*(m|h))$`
+	// +kubebuilder:validation:MaxLength=7
+	SurgeHold string `json:"surgeHold,omitempty"`
 }
 
 // ResourceLimitsConfig configures how resource limits are set relative to requests.

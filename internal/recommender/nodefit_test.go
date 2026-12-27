@@ -235,6 +235,29 @@ func TestNodeFit_NeverBelowWhatTheSignalsRead(t *testing.T) {
 	}
 }
 
+// A surge is part of what the signals read: a request it set is trimmed no
+// lower than it, and a node that does not hold it is no node to fit to.
+func TestNodeFit_TheFloorIncludesTheSurge(t *testing.T) {
+	id := &inventory.Identity{Key: fitKey, Containers: named("app")}
+	values := []recommender.InputsOption{
+		recommender.WithCPUUsage(promclient.ContainerValues{"app": 1}),
+		recommender.WithCPUSurge(promclient.ContainerValues{"app": 3.5}),
+		recommender.WithMemoryUsage(promclient.ContainerValues{"app": 1024 * mi}),
+	}
+
+	held := computeOn(t, largest("4", "8Gi"), headroom(20), id, values...)
+
+	wantQuantity(t, "cpu request", held.Recs["app"].CPURequest, "4")
+	if stages := stageNames(held.Traces["app"].CPU.Request); !slices.Contains(stages, "nodeFit") {
+		t.Errorf("cpu request stages = %v, want the node fit: 4200m does not fit 4 CPUs, the surge's 3500m does", stages)
+	}
+
+	tooSmall := computeOn(t, largest("3", "8Gi"), headroom(20), id, values...)
+
+	wantQuantity(t, "cpu request", tooSmall.Recs["app"].CPURequest, "4200m")
+	wantNoFit(t, tooSmall)
+}
+
 // A pod is fitted only to a node that holds its floors, of both resources:
 // trimmed to any other it still would not fit, so it keeps what it wants when
 // there is none, and a node that holds less of what it wants wins over one

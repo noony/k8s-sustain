@@ -56,6 +56,10 @@ func TestPromInputs_ReadsAPerSizeIdentityThroughItsPerSizeRules(t *testing.T) {
 			}, true
 		case "memory":
 			return []string{sizedSample("", "agent", "app", "", 800), sizedSample("", "agent", "app", "8c-32Gi", 100)}, true
+		case "cpuSurge":
+			return []string{sizedSample("", "agent", "app", "", 3), sizedSample("", "agent", "app", "64c-256Gi", 3)}, true
+		case "memorySurge":
+			return nil, true
 		default:
 			return []string{
 				sizedSample(promclient.MetricWorkloadOOM24h, "agent", "app", "", 3),
@@ -90,6 +94,7 @@ func TestPromInputs_ReadsAPerSizeIdentityThroughItsPerSizeRules(t *testing.T) {
 	wantAll := NewInputs(
 		WithCPUUsage(promclient.ContainerValues{"app": 2}),
 		WithMemoryUsage(promclient.ContainerValues{"app": 800}),
+		WithCPUSurge(promclient.ContainerValues{"app": 3}),
 		WithOOMKills(map[string]OOM{"app": {Kills: 3}}),
 	)
 	if !reflect.DeepEqual(agent.Inputs, wantAll) {
@@ -101,7 +106,7 @@ func TestPromInputs_ReadsAPerSizeIdentityThroughItsPerSizeRules(t *testing.T) {
 			WithMemoryUsage(promclient.ContainerValues{"app": 100}),
 			WithOOMKills(map[string]OOM{"app": {Kills: 1, LimitBytes: 96 * mib}}),
 		),
-		"64c-256Gi": NewInputs(WithCPUUsage(promclient.ContainerValues{"app": 2, "sidecar": 0.1})),
+		"64c-256Gi": NewInputs(WithCPUUsage(promclient.ContainerValues{"app": 2, "sidecar": 0.1}), WithCPUSurge(promclient.ContainerValues{"app": 3})),
 		"4c-16Gi":   NewInputs(WithOOMKills(map[string]OOM{"app": {PeakBytes: 50 * mib, HasPeak: true}})),
 	}
 	if !reflect.DeepEqual(agent.BySize, wantBySize) {

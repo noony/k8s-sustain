@@ -113,11 +113,11 @@ func (c *coordinated) stage() sustainv1alpha1.TraceStage {
 }
 
 // coordinate shapes a clamped request for the autoscaler targeting the
-// workload: the overhead for the autoscaler's utilization target on res, then
-// for CPU the replica correction when the Policy sets a ReplicaBudgetAnchor,
-// then the min/max clamp again so explicit operator caps survive
-// coordination. Nil when coordination is off or no autoscaler targets the
-// workload.
+// workload: the overhead for the autoscaler's utilization target on res, as
+// sc holds it, then for CPU the replica correction when the Policy sets a
+// ReplicaBudgetAnchor, then the min/max clamp again so explicit operator caps
+// survive coordination. Nil when coordination is off or no autoscaler targets
+// the workload.
 //
 // Memory receives only the overhead because memory consumption doesn't track
 // requests the way CPU does, so replica-budget bumping on memory wouldn't
@@ -125,21 +125,21 @@ func (c *coordinated) stage() sustainv1alpha1.TraceStage {
 func coordinate(
 	clamped resource.Quantity,
 	res resourceKind,
+	sc stageContext,
 	cfg sustainv1alpha1.AutoscalerCoordination,
 	info autoscaler.Info,
-	req sustainv1alpha1.ResourceRequestsConfig,
 ) *coordinated {
 	if !cfg.Enabled || info.Kind == autoscaler.KindNone {
 		return nil
 	}
 	c := &coordinated{}
-	c.scaled, c.overhead = applyOverhead(clamped, info.ConfiguredTargets[string(res)])
+	c.scaled, c.overhead = applyOverhead(clamped, sc.autoscalerTarget)
 	if res == cpuResource && cfg.ReplicaBudgetAnchor != nil {
 		var replica float64
 		c.scaled, replica = applyReplicaCorrection(c.scaled, *cfg.ReplicaBudgetAnchor, info.CurrentReplicas, info.MinReplicas, info.MaxReplicas)
 		c.replica = &replica
 	}
-	c.value = clamp(c.scaled, req.MinAllowed, req.MaxAllowed)
+	c.value = clamp(c.scaled, sc.config.Requests.MinAllowed, sc.config.Requests.MaxAllowed)
 	return c
 }
 

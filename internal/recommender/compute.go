@@ -339,8 +339,9 @@ func requestSide(res resourceKind, i int, req Request) (_ *sizing, justified boo
 	cfg := res.config(req.resources)
 	sc := stageContext{
 		inputs: req.inputs, config: cfg, container: req.containers[i], now: req.now,
-		bound:          req.bounds.Of(corev1.ResourceName(res)),
-		limitUndefined: i < len(req.limitsUndefined) && slices.Contains(req.limitsUndefined[i], res),
+		bound:            req.bounds.Of(corev1.ResourceName(res)),
+		limitUndefined:   i < len(req.limitsUndefined) && slices.Contains(req.limitsUndefined[i], res),
+		autoscalerTarget: req.autoInfo.ConfiguredTargets[string(res)],
 	}
 	contributions := contributionsTo(sc, res, base, adjuster)
 	value, winner := requestOf(contributions)
@@ -351,7 +352,7 @@ func requestSide(res resourceKind, i int, req Request) (_ *sizing, justified boo
 
 	headroom := res.withHeadroom(value, cfg.Requests.Headroom)
 	clamped := clamp(headroom, cfg.Requests.MinAllowed, cfg.Requests.MaxAllowed)
-	co := coordinate(clamped, res, req.coordination, req.autoInfo, cfg.Requests)
+	co := coordinate(clamped, res, sc, req.coordination, req.autoInfo)
 	// Judged on the final request: a clamp on either side of coordination
 	// means an operator bound, not the winning signal, set it.
 	if bounded := clamped.Cmp(headroom) != 0 || (co != nil && co.value.Cmp(co.scaled) != 0); bounded {

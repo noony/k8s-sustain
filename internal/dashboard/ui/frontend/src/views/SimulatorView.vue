@@ -143,14 +143,21 @@ function setBound(r: Resource, key: 'minAllowed' | 'maxAllowed', v: string) {
   form[r][key] = v
   edit(resourceSetting(r)[key], v || null)
 }
-// A kept request takes no percentile, headroom or bounds; letting it go
-// again hands them back to the Policy.
+// A kept request takes no percentile, headroom, bounds or surge hold; letting
+// it go again hands them back to the Policy.
 function setKeepRequest(r: Resource, keep: boolean) {
   form[r].keepRequest = keep
   edit(
     resourceSetting(r).requests,
     keep
-      ? { keepRequest: true, percentile: null, headroom: null, minAllowed: null, maxAllowed: null }
+      ? {
+          keepRequest: true,
+          percentile: null,
+          headroom: null,
+          minAllowed: null,
+          maxAllowed: null,
+          surgeHold: null,
+        }
       : { keepRequest: false },
   )
 }

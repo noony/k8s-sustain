@@ -16,10 +16,6 @@ import (
 const (
 	stageOOMFloor = "oomFloor"
 
-	// factDetermined says the floor set the final request: it beat the
-	// percentile and no min/max clamp, before or after coordination, replaced
-	// it.
-	factDetermined = "determined"
 	// factAnchor names the observation the floor rests on: anchorPeak or
 	// anchorKilledAtLimit.
 	factAnchor          = "anchor"

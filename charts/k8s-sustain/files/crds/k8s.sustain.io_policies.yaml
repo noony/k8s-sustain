@@ -208,6 +208,19 @@ spec:
                                 maximum: 100
                                 minimum: 1
                                 type: integer
+                              surgeHold:
+                                description: 'SurgeHold is how long the request keeps
+                                  a level the busiest replica held, once read: for
+                                  CPU the level held for 9 of the last 11 minutes
+                                  by pods past their first 10 minutes, for memory
+                                  its working set. Minutes or hours (e.g. "30m", "24h"),
+                                  never read as longer than the window; defaults to
+                                  24h when unset, and "0" turns it off. A resource
+                                  the workload''s autoscaler targets on averageUtilization
+                                  gets none.'
+                                maxLength: 7
+                                pattern: ^(0|[1-9][0-9]*(m|h))$
+                                type: string
                             type: object
                             x-kubernetes-validations:
                             - message: minAllowed must be less than or equal to maxAllowed
@@ -215,11 +228,14 @@ spec:
                                 || quantity(self.minAllowed).compareTo(quantity(self.maxAllowed))
                                 <= 0'
                             - message: keepRequest cannot be combined with headroom,
-                                percentile, minAllowed, or maxAllowed (they have no
-                                effect when the request is kept)
+                                percentile, minAllowed, maxAllowed, or surgeHold (they
+                                have no effect when the request is kept)
                               rule: '!(has(self.keepRequest) && self.keepRequest)
                                 || (!has(self.headroom) && !has(self.percentile) &&
-                                !has(self.minAllowed) && !has(self.maxAllowed))'
+                                !has(self.minAllowed) && !has(self.maxAllowed) &&
+                                !has(self.surgeHold))'
+                            - message: surgeHold must be 0 or at least 5m
+                              rule: '!has(self.surgeHold) || self.surgeHold.matches(''^(0|[5-9]m|[1-9][0-9]+m|[1-9][0-9]*h)$'')'
                           upsizeThreshold:
                             description: UpsizeThreshold keeps a pod from being evicted
                               for a request increase smaller than max(percent% of
@@ -349,6 +365,19 @@ spec:
                                 maximum: 100
                                 minimum: 1
                                 type: integer
+                              surgeHold:
+                                description: 'SurgeHold is how long the request keeps
+                                  a level the busiest replica held, once read: for
+                                  CPU the level held for 9 of the last 11 minutes
+                                  by pods past their first 10 minutes, for memory
+                                  its working set. Minutes or hours (e.g. "30m", "24h"),
+                                  never read as longer than the window; defaults to
+                                  24h when unset, and "0" turns it off. A resource
+                                  the workload''s autoscaler targets on averageUtilization
+                                  gets none.'
+                                maxLength: 7
+                                pattern: ^(0|[1-9][0-9]*(m|h))$
+                                type: string
                             type: object
                             x-kubernetes-validations:
                             - message: minAllowed must be less than or equal to maxAllowed
@@ -356,11 +385,14 @@ spec:
                                 || quantity(self.minAllowed).compareTo(quantity(self.maxAllowed))
                                 <= 0'
                             - message: keepRequest cannot be combined with headroom,
-                                percentile, minAllowed, or maxAllowed (they have no
-                                effect when the request is kept)
+                                percentile, minAllowed, maxAllowed, or surgeHold (they
+                                have no effect when the request is kept)
                               rule: '!(has(self.keepRequest) && self.keepRequest)
                                 || (!has(self.headroom) && !has(self.percentile) &&
-                                !has(self.minAllowed) && !has(self.maxAllowed))'
+                                !has(self.minAllowed) && !has(self.maxAllowed) &&
+                                !has(self.surgeHold))'
+                            - message: surgeHold must be 0 or at least 5m
+                              rule: '!has(self.surgeHold) || self.surgeHold.matches(''^(0|[5-9]m|[1-9][0-9]+m|[1-9][0-9]*h)$'')'
                           upsizeThreshold:
                             description: UpsizeThreshold keeps a pod from being evicted
                               for a request increase smaller than max(percent% of

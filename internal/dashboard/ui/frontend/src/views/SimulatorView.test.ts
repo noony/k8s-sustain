@@ -307,6 +307,7 @@ describe('SimulatorView', () => {
             headroom: null,
             minAllowed: null,
             maxAllowed: null,
+            surgeHold: null,
           },
         },
       },

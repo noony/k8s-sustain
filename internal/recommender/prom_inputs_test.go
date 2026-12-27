@@ -43,6 +43,10 @@ func parseShardQuery(q string) shardQuery {
 		sq.signal = "kills"
 	case strings.Contains(q, "__name__"):
 		sq.signal = "oom"
+	case strings.Contains(q, "max_over_time("+promclient.MetricWorkloadHeldPodCPUCores):
+		sq.signal = "cpuSurge"
+	case strings.Contains(q, "max_over_time("+promclient.MetricWorkloadMaxPodMemoryBytes):
+		sq.signal = "memorySurge"
 	case strings.Contains(q, "workload_max_pod_cpu"):
 		sq.signal = "cpu"
 	case strings.Contains(q, "workload_max_pod_memory"):
@@ -176,6 +180,10 @@ func TestPromInputs_BatchesIdentitiesIntoOneShardPerSignal(t *testing.T) {
 			return []string{sample("cpu", "api", "app", 0.5), sample("cpu", "web", "app", 1.5)}, true
 		case "memory":
 			return []string{sample("mem", "api", "app", 100), sample("mem", "web", "app", 200)}, true
+		case "cpuSurge":
+			return []string{sample("", "api", "app", 0.8)}, true
+		case "memorySurge":
+			return []string{sample("", "api", "app", 150), sample("", "web", "app", 250)}, true
 		default:
 			return []string{sample("k8s_sustain:workload_oom_24h", "api", "app", 3)}, true
 		}
@@ -183,7 +191,7 @@ func TestPromInputs_BatchesIdentitiesIntoOneShardPerSignal(t *testing.T) {
 
 	got := NewPromInputs(c, 1_000_000).FetchInputs(context.Background(), now, promInputsCfg(), reqsFor(1, "api", "web"))
 
-	for _, signal := range []string{"cpu", "memory", "oom"} {
+	for _, signal := range []string{"cpu", "memory", "cpuSurge", "memorySurge", "oom"} {
 		if n := prom.count(signal, 2); n != 1 {
 			t.Errorf("%s: %d two-identity queries, want exactly 1 (shards: %v)", signal, n, prom.shardsFor(signal))
 		}
@@ -203,12 +211,15 @@ func TestPromInputs_BatchesIdentitiesIntoOneShardPerSignal(t *testing.T) {
 	wantAPI := NewInputs(
 		WithCPUUsage(promclient.ContainerValues{"app": 0.5}),
 		WithMemoryUsage(promclient.ContainerValues{"app": 100}),
+		WithCPUSurge(promclient.ContainerValues{"app": 0.8}),
+		WithMemorySurge(promclient.ContainerValues{"app": 150}),
 		WithOOMKills(map[string]OOM{"app": {Kills: 3}}),
 	)
 	if !reflect.DeepEqual(api.Inputs, wantAPI) {
 		t.Errorf("api = %+v, want %+v", api.Inputs, wantAPI)
 	}
-	wantWeb := NewInputs(WithCPUUsage(promclient.ContainerValues{"app": 1.5}), WithMemoryUsage(promclient.ContainerValues{"app": 200}))
+	wantWeb := NewInputs(WithCPUUsage(promclient.ContainerValues{"app": 1.5}), WithMemoryUsage(promclient.ContainerValues{"app": 200}),
+		WithMemorySurge(promclient.ContainerValues{"app": 250}))
 	if !reflect.DeepEqual(web.Inputs, wantWeb) {
 		t.Errorf("web = %+v, want %+v without OOM kills", web.Inputs, wantWeb)
 	}
@@ -323,11 +334,10 @@ func TestPromInputs_FailedShardFallsBackToOneIdentityShards(t *testing.T) {
 	}
 }
 
-// CPU and memory are the recommendation's primary inputs: an identity whose
-// query fails even alone gets an error, and its healthy shard-mate is
-// unaffected.
+// Usage and surge are required: an identity whose query fails even alone gets
+// an error, and its healthy shard-mate is unaffected.
 func TestPromInputs_RequiredSignalFailureIsThatIdentitysError(t *testing.T) {
-	for _, signal := range []string{"cpu", "memory"} {
+	for _, signal := range []string{"cpu", "memory", "cpuSurge", "memorySurge"} {
 		t.Run(signal, func(t *testing.T) {
 			_, c := startFakeShardProm(t, func(q shardQuery) ([]string, bool) {
 				if q.signal == signal && (len(q.names) > 1 || q.names[0] == "bad") {
@@ -350,6 +360,37 @@ func TestPromInputs_RequiredSignalFailureIsThatIdentitysError(t *testing.T) {
 				t.Errorf("good = %+v, want inputs despite its shard-mate failing", r)
 			}
 		})
+	}
+}
+
+// A signal the settings turn off for a resource has no query: nothing is sent
+// to Prometheus for it, and the identity gets that signal's values from no
+// samples beside the others'.
+func TestPromInputs_ASignalTurnedOffIsNotQueried(t *testing.T) {
+	prom, c := startFakeShardProm(t, func(q shardQuery) ([]string, bool) {
+		if q.signal == "oom" {
+			return nil, true
+		}
+		return []string{sample("", "api", "app", 2)}, true
+	})
+	cfg := promInputsCfg()
+	cfg.CPU.Requests.SurgeHold = "0"
+
+	got := NewPromInputs(c, 1_000_000).FetchInputs(context.Background(), now, cfg, reqsFor(1, "api"))
+
+	if n := len(prom.shardsFor("cpuSurge")); n != 0 {
+		t.Errorf("%d CPU surge queries, want none under a hold of 0", n)
+	}
+	if n := len(prom.shardsFor("memorySurge")); n != 1 {
+		t.Errorf("%d memory surge queries, want 1", n)
+	}
+	want := NewInputs(
+		WithCPUUsage(promclient.ContainerValues{"app": 2}),
+		WithMemoryUsage(promclient.ContainerValues{"app": 2}),
+		WithMemorySurge(promclient.ContainerValues{"app": 2}),
+	)
+	if r := got[prodID("api")]; r.Err != nil || !reflect.DeepEqual(r.Inputs, want) {
+		t.Errorf("api = %+v, want %+v and no error", r, want)
 	}
 }
 

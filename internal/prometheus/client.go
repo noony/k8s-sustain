@@ -38,6 +38,12 @@ func QuantileOverTime(quantile float64, rule, selector, window string) string {
 	return fmt.Sprintf("quantile_over_time(%.2f, %s%s[%s])", quantile, rule, selector, window)
 }
 
+// MaxOverTime renders the highest value of rule over window for selector,
+// read as a plain range vector like QuantileOverTime.
+func MaxOverTime(rule, selector, window string) string {
+	return fmt.Sprintf("max_over_time(%s%s[%s])", rule, selector, window)
+}
+
 // recordQueryFailure counts a failed query against the breaker. ctx must be
 // the per-call WithTimeout child. A collateral abort from an errgroup sibling
 // (a non-context cause) is not counted; the sibling already counted its own.
