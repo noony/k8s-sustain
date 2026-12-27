@@ -35,10 +35,16 @@ const stageLabels: Record<string, string> = {
   guard: 'Limit raised to the request',
 }
 
-// The one stage that runs on both sides under the same name.
-const limitRangeLabels = {
-  request: 'Request within the LimitRange',
-  limit: 'Limit within the LimitRange',
+// The stages that run on either side under the same name.
+const sidedLabels: Record<string, { request: string; limit: string }> = {
+  limitRange: {
+    request: 'Request within the LimitRange',
+    limit: 'Limit within the LimitRange',
+  },
+  capped: {
+    request: 'Request raised for a capped limit',
+    limit: 'Limit raised above the cap',
+  },
 }
 
 function cell(st: TraceStage | undefined, fmt: Format): string | undefined {
@@ -70,7 +76,7 @@ function mergeOrder(...lists: string[][]): string[] {
 }
 
 function label(name: string, key: 'request' | 'limit'): string {
-  if (name === 'limitRange') return limitRangeLabels[key]
+  if (sidedLabels[name]) return sidedLabels[name][key]
   if (name === 'nodeFit' && props.nodeSize) return `Fit to the ${props.nodeSize} nodes`
   return stageLabels[name] ?? name
 }

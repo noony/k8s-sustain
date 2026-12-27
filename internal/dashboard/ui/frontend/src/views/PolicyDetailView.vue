@@ -118,6 +118,10 @@ function surgeHoldLabel(hold: string | undefined): string {
   return hold === '0' ? 'Off' : hold || '24h'
 }
 
+function whenCappedLabel(when: string | undefined): string {
+  return when === 'Ignore' ? 'Ignore' : 'Raise the limit'
+}
+
 function selector() {
   return policy.value?.spec?.selector || {}
 }
@@ -276,6 +280,10 @@ function renderYaml(p: typeof policy.value): string {
               <span class="label">Limits</span
               ><span class="value">{{ limitsLabel(rs().cpu?.limits) }}</span>
             </div>
+            <div class="rec-row">
+              <span class="label">When capped</span
+              ><span class="value">{{ whenCappedLabel(rs().cpu?.limits?.whenCapped) }}</span>
+            </div>
           </div>
         </div>
         <div>
@@ -312,6 +320,10 @@ function renderYaml(p: typeof policy.value): string {
             <div class="rec-row">
               <span class="label">Limits</span
               ><span class="value">{{ limitsLabel(rs().memory?.limits) }}</span>
+            </div>
+            <div class="rec-row">
+              <span class="label">When capped</span
+              ><span class="value">{{ whenCappedLabel(rs().memory?.limits?.whenCapped) }}</span>
             </div>
           </div>
         </div>

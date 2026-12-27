@@ -46,6 +46,7 @@ var invalidOverrides = []struct {
 		"resourcesConfigs.{r}.limits:at most one of equalsToRequest, keepLimit, keepLimitRequestRatio, noLimit, requestsLimitsRatio may be set",
 		`{"limits":{"noLimit":true}}`,
 	},
+	{"resourcesConfigs.{r}.limits.whenCapped:enum", `{"limits":{"whenCapped":"Lower"}}`},
 	{"resourcesConfigs.{r}.downsizeThreshold.percent:minimum", `{"downsizeThreshold":{"percent":-1}}`},
 	{"resourcesConfigs.{r}.downsizeThreshold.percent:maximum", `{"downsizeThreshold":{"percent":101}}`},
 	{"resourcesConfigs.{r}.downsizeThreshold.minDecrease:quantity", `{"downsizeThreshold":{"minDecrease":"a lot"}}`},

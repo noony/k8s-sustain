@@ -119,6 +119,11 @@ type limitStrategy struct {
 	name   string
 	chosen func(sustainv1alpha1.ResourceLimitsConfig) bool
 	limit  func(limitBasis) (limit, map[string]string)
+	// follows is the ratio by which the strategy's limit follows the request,
+	// and false where it does not; nil for a strategy whose limit never does,
+	// keeping the container's own or setting none. A limit that follows the
+	// request cannot be raised alone: what raises it raises the request.
+	follows func(limitBasis) (float64, bool)
 }
 
 // limitStrategies is every limit strategy. A Policy chooses at most one, so
@@ -142,6 +147,7 @@ var limitStrategies = []limitStrategy{
 			q := b.request.DeepCopy()
 			return limit{value: &q, set: true}, nil
 		},
+		follows: func(limitBasis) (float64, bool) { return 1, true },
 	},
 	{
 		name:   stageRequestsLimitsRatio,
@@ -149,6 +155,7 @@ var limitStrategies = []limitStrategy{
 		limit: func(b limitBasis) (limit, map[string]string) {
 			return ratioLimit(b.request, *b.cfg.RequestsLimitsRatio)
 		},
+		follows: func(b limitBasis) (float64, bool) { return *b.cfg.RequestsLimitsRatio, true },
 	},
 	{
 		name:   stageKeepLimitRequestRatio,
@@ -160,6 +167,7 @@ var limitStrategies = []limitStrategy{
 			}
 			return ratioLimit(b.request, ratio)
 		},
+		follows: ownRatio,
 	},
 }
 
@@ -186,6 +194,18 @@ func ownRatio(b limitBasis) (float64, bool) {
 		return 0, false
 	}
 	return float64(own.MilliValue()) / float64(req.MilliValue()), true
+}
+
+// limitFollows is the ratio by which the limit of res follows its request
+// under the limit strategy of the Policy sc holds, false where the limit does
+// not follow the request.
+func (sc stageContext) limitFollows(res resourceKind) (float64, bool) {
+	cfg := sc.config.Limits
+	s := strategyOf(cfg)
+	if s.follows == nil {
+		return 0, false
+	}
+	return s.follows(limitBasis{res: res, current: sc.container.Resources, cfg: cfg})
 }
 
 func ratioLimit(request resource.Quantity, ratio float64) (limit, map[string]string) {

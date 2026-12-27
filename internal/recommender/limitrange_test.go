@@ -260,6 +260,18 @@ func sizingOf(name corev1.ResourceName, requests sustainv1alpha1.ResourceRequest
 	return spec
 }
 
+// cappedOf is the highest limit of name the container app was capped at, and
+// no input when v is zero.
+func cappedOf(name corev1.ResourceName, v float64) recommender.InputsOption {
+	if v == 0 {
+		return func(*recommender.WorkloadInputs) {}
+	}
+	if name == corev1.ResourceMemory {
+		return recommender.WithMemoryCapped(promclient.ContainerValues{"app": v})
+	}
+	return recommender.WithCPUCapped(promclient.ContainerValues{"app": v})
+}
+
 func usageOf(name corev1.ResourceName, v float64) recommender.InputsOption {
 	if name == corev1.ResourceMemory {
 		return recommender.WithMemoryUsage(promclient.ContainerValues{"app": v})
@@ -313,7 +325,10 @@ func TestLimitRange_BoundsTheRecommendation(t *testing.T) {
 		limits   sustainv1alpha1.ResourceLimitsConfig
 		usage    float64
 		oom      *recommender.OOM
-		nodes    recommender.Capacity
+		// capped is the highest limit the container was capped at, zero for
+		// none.
+		capped float64
+		nodes  recommender.Capacity
 
 		wantRequest string
 		// wantLimit is the limit the Recommendation sets, removed when it
@@ -497,6 +512,30 @@ func TestLimitRange_BoundsTheRecommendation(t *testing.T) {
 			wantRequest: "256Mi", wantLimit: "256Mi", wantRequestFacts: map[string]string{"max": "256Mi"},
 		},
 		{
+			name: "keepLimit: a limit raised for a cap is capped at the max", resource: cpu,
+			ranges:   []corev1.LimitRange{stored(ranged(cpu, "", "1100m", "", "", ""))},
+			declared: declaring(cpu, "500m", "1"), limits: keepLimit, usage: 0.3, capped: 1,
+			wantRequest: "300m", wantLimit: "1100m", wantLimitFacts: map[string]string{"max": "1100m"},
+		},
+		{
+			name: "keepLimit: a limit raised for a cap stays within the ratio", resource: cpu,
+			ranges:   []corev1.LimitRange{stored(ranged(cpu, "", "", "3", "", ""))},
+			declared: declaring(cpu, "500m", "1"), limits: keepLimit, usage: 0.35, capped: 1,
+			wantRequest: "350m", wantLimit: "1050m", wantLimitFacts: map[string]string{"ratio": "3"},
+		},
+		{
+			name: "keepLimit: a defaulted limit is raised for a cap", resource: memory,
+			ranges: []corev1.LimitRange{stored(ranged(memory, "", "", "", "", "256Mi"))},
+			limits: keepLimit, usage: 100 * mi, capped: 256 * mi,
+			wantRequest: "100Mi", wantLimit: "308Mi",
+		},
+		{
+			name: "equalsToRequest: a request raised for a cap is capped at the max", resource: cpu,
+			ranges:   []corev1.LimitRange{stored(ranged(cpu, "", "1", "", "", ""))},
+			declared: declaring(cpu, "1", "1"), limits: equalsToRequest, usage: 0.7, capped: 1,
+			wantRequest: "1", wantLimit: "1", wantRequestFacts: map[string]string{"max": "1"},
+		},
+		{
 			name: "the node fit's floor above the max: the max wins", resource: cpu,
 			ranges:   []corev1.LimitRange{stored(ranged(cpu, "", "2", "", "", ""))},
 			requests: sustainv1alpha1.ResourceRequestsConfig{Headroom: ptr.To[int32](20)},
@@ -508,7 +547,7 @@ func TestLimitRange_BoundsTheRecommendation(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			declared := corev1.Container{Name: "app", Resources: tc.declared}
 			id := &inventory.Identity{Key: fitKey, Containers: []corev1.Container{declared}}
-			values := []recommender.InputsOption{usageOf(tc.resource, tc.usage)}
+			values := []recommender.InputsOption{usageOf(tc.resource, tc.usage), cappedOf(tc.resource, tc.capped)}
 			if tc.oom != nil {
 				values = append(values, recommender.WithOOMKills(map[string]recommender.OOM{"app": *tc.oom}))
 			}
@@ -550,9 +589,9 @@ func TestLimitRange_BoundsTheRecommendation(t *testing.T) {
 	}
 }
 
-// Whatever a namespace's LimitRanges ask, whatever the container declares and
-// whatever its usage, a pod the Recommendation of every limit strategy is
-// injected into passes admission. A namespace is swept with one LimitRange,
+// Whatever a namespace's LimitRanges ask, whatever the container declares,
+// whatever its usage and whatever limit it was capped at, a pod the
+// Recommendation of every limit strategy is injected into passes admission. A namespace is swept with one LimitRange,
 // then with a second one defaulting other values, in every order the
 // apiserver may list them: the order decides which defaults a container gets.
 func TestLimitRange_EveryStrategyPassesAdmission(t *testing.T) {
@@ -570,6 +609,8 @@ func TestLimitRange_EveryStrategyPassesAdmission(t *testing.T) {
 		otherDefaultRequest, otherLimit string
 		declared                        []corev1.ResourceRequirements
 		usages                          []float64
+		// The limits the container was capped at, zero for none.
+		capped []float64
 	}{
 		{
 			name: corev1.ResourceCPU, min: "200m", max: "2", defaultRequest: "300m", limit: "1",
@@ -580,6 +621,7 @@ func TestLimitRange_EveryStrategyPassesAdmission(t *testing.T) {
 				declaring(corev1.ResourceCPU, "500m", ""), declaring(corev1.ResourceCPU, "", "1"),
 			},
 			usages: []float64{0.05, 0.333, 1.2, 5},
+			capped: []float64{0, 0.5, 3},
 		},
 		{
 			name: corev1.ResourceMemory, min: "200Mi", max: "2Gi", defaultRequest: "300Mi", limit: "1Gi",
@@ -590,6 +632,7 @@ func TestLimitRange_EveryStrategyPassesAdmission(t *testing.T) {
 				declaring(corev1.ResourceMemory, "500Mi", ""), declaring(corev1.ResourceMemory, "", "1000M"),
 			},
 			usages: []float64{50 * mi, 333.3 * mi, 1200 * mi, 5000 * mi},
+			capped: []float64{0, 500 * mi, 3072 * mi},
 		},
 	}
 	optional := func(q string) []string { return []string{"", q} }
@@ -610,19 +653,22 @@ func TestLimitRange_EveryStrategyPassesAdmission(t *testing.T) {
 								for strategy, limits := range strategies {
 									for _, resources := range r.declared {
 										for _, usage := range r.usages {
-											declared := corev1.Container{Name: "app", Resources: resources}
-											id := &inventory.Identity{Key: fitKey, Containers: []corev1.Container{declared}}
-											req, _ := assembleIn(t, recommendertest.StaticCapacity{}, bounds,
-												sizingOf(r.name, sustainv1alpha1.ResourceRequestsConfig{}, limits), id, usageOf(r.name, usage))
+											for _, capped := range r.capped {
+												declared := corev1.Container{Name: "app", Resources: resources}
+												id := &inventory.Identity{Key: fitKey, Containers: []corev1.Container{declared}}
+												req, _ := assembleIn(t, recommendertest.StaticCapacity{}, bounds,
+													sizingOf(r.name, sustainv1alpha1.ResourceRequestsConfig{}, limits), id,
+													usageOf(r.name, usage), cappedOf(r.name, capped))
 
-											rec := recommender.Compute(req).Recs["app"]
+												rec := recommender.Compute(req).Recs["app"]
 
-											combinations++
-											if c, why := refusal(ranges, declared, rec); len(why) > 0 {
-												refused++
-												t.Errorf("%s of %s: min %q max %q ratio %q default request %q default limit %q, a second LimitRange %v, declaring %s, using %v: refused with %s: %v",
-													strategy, r.name, minQ, maxQ, ratio, defaultRequest, defaultLimit, second,
-													renderResources(resources), usage, renderResources(c.Resources), why)
+												combinations++
+												if c, why := refusal(ranges, declared, rec); len(why) > 0 {
+													refused++
+													t.Errorf("%s of %s: min %q max %q ratio %q default request %q default limit %q, a second LimitRange %v, declaring %s, using %v, capped at %v: refused with %s: %v",
+														strategy, r.name, minQ, maxQ, ratio, defaultRequest, defaultLimit, second,
+														renderResources(resources), usage, capped, renderResources(c.Resources), why)
+												}
 											}
 										}
 									}

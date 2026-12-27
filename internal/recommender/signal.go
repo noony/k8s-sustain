@@ -101,7 +101,7 @@ type stageContext struct {
 }
 
 // signals is every signal, in the order their stages run within a role.
-var signals = []signal{cpuUsage, memoryUsage, cpuSurge, memorySurge, oomFloor{}}
+var signals = []signal{cpuUsage, memoryUsage, cpuSurge, memorySurge, oomFloor{}, cpuCapped, memoryCapped}
 
 // PromContract is what one signal needs from Prometheus. The chart must
 // provide it: hack/signalcontract fails when a rule is missing, aggregates by

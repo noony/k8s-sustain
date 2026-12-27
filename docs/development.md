@@ -393,11 +393,12 @@ Nothing guards the rest, since none of it is a table a test can read:
 A [signal](concepts/recommendation-pipeline.md#signals) is one module of
 `internal/recommender` (`signal_usage.go` holds the CPU and memory usage
 signals, `signal_surge.go` the CPU and memory surges, `signal_oom.go` the OOM
-floor) implementing the `signal` interface in
+floor, `signal_capped.go` the CPU and memory caps) implementing the `signal` interface in
 `signal.go`: its query and shard cost, what its history reads besides
 (`historyQuery`), its Prometheus contract (`contract`),
 how it collects samples into its values (`collect`), its failure policy, where
-its stage runs (`slot`: base, adjuster or limit adjuster, CPU or memory), its
+its stage runs (`slots`: base, adjuster or limit adjuster, CPU or memory; one
+slot, or one on each side of the chain), its
 contribution to a container's request or limit, and its trace stage. Its
 values are a type of its own behind the `signalValues` interface
 (`inputs.go`): the containers they give something to recommend from
@@ -423,7 +424,10 @@ declares, completed with its namespace's defaults, not a live pod's), what its
 namespace's LimitRanges ask of the resource, the instant the Request computes
 as of, the `averageUtilization` target the identity's autoscaler has on the
 resource (0 for none: the surge contributes nothing under one, and
-coordination reads it there too), and on the limit side the final request. Each role combines its contributions its
+coordination reads it there too), on the limit side the final request, and
+for an adjuster the value it starts from (`start`: what the base signals set
+on the request side, the limit the strategy set on the limit side, nil where
+there is none). Each role combines its contributions its
 own way: base contributions by taking the highest, a tie going to the first in
 `signals` order (`requestOf`); an adjuster's only when it is above the value
 so far; a limit adjuster's only when, rounded up to a whole millicore or MiB,
@@ -484,7 +488,17 @@ average: the signal line and the OOM markers. To add a signal:
    stages run in list order, which settles a tie between base signals. A base
    signal or adjuster shapes the request; a limit adjuster may only raise the
    limit the strategy set, never remove it or give one to a container
-   without, and the guard still raises a limit left below the request
+   without, and the guard still raises a limit left below the request.
+   A signal whose stage belongs on the request side under some limit
+   strategies and on the limit side under others names a slot on each side,
+   as the capped signals do. It is still fetched once; its `contribute` and
+   `stage` tell the sides apart by the context's final request, set only on
+   the limit side, and it reads how the limit follows the request from
+   `stageContext.limitFollows`, never from a strategy's name. A stage that
+   bounds its own raise does so from `start`: the chain knows nothing of any
+   signal's ceiling. A contribution that is what a container may need rather
+   than what it was seen to use sets `yields`, which keeps it out of the
+   floor the node fit and the rounding to integer CPU never go below
 3. Its trace stage is a `TraceStage` it builds itself: its name, the value it
    contributed and any facts as key/values. The trace is a list, so a new
    stage needs no CRD, `api.ts` or dashboard change (the dashboard shows an

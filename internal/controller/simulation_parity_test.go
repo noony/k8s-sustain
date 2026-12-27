@@ -54,8 +54,8 @@ var (
 var parityInstant = time.Date(2026, 10, 5, 12, 0, 0, 0, time.UTC)
 
 // parityDeployment is Deployment name opting into Policy p, created at
-// created, running container main at 500m and 128Mi; ownerName, when set,
-// groups it under that identity.
+// created, running container main at 500m and 128Mi under a CPU limit of 4;
+// ownerName, when set, groups it under that identity.
 func parityDeployment(name, ownerName string, created time.Time) *appsv1.Deployment {
 	d := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{
 		Namespace: "default", Name: name, UID: types.UID(name + "-uid"),
@@ -69,6 +69,7 @@ func parityDeployment(name, ownerName string, created time.Time) *appsv1.Deploym
 	}
 	d.Spec.Template.Spec.Containers = []corev1.Container{{Name: "main", Resources: corev1.ResourceRequirements{
 		Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("500m"), corev1.ResourceMemory: resource.MustParse("128Mi")},
+		Limits:   corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("4")},
 	}}}
 	return d
 }
@@ -269,7 +270,8 @@ func simulate(t *testing.T, srv *dashboard.Server, name string) simulation {
 // its members' node selector admits, smaller than its memory request and
 // than another node of the cluster, and bound by its namespace's
 // LimitRange, with a memory surge above its percentile and a CPU surge its
-// HPA's CPU target leaves out, and for an identity Too young at that instant.
+// HPA's CPU target leaves out, capped at the CPU limit it keeps, and for an
+// identity Too young at that instant.
 // Every fetch either side makes is as of that instant,
 // under the settings and for the containers the controller's is, and the last
 // instant of a Simulation's history computes the stored Recommendation.
@@ -284,6 +286,7 @@ func TestSimulationRecommendsWhatTheControllerStores(t *testing.T) {
 				recommender.WithMemoryUsage(promclient.ContainerValues{"main": 64 << 20, "migrate": 32 << 20}),
 				recommender.WithCPUSurge(promclient.ContainerValues{"main": 5}),
 				recommender.WithMemorySurge(promclient.ContainerValues{"main": 66 << 20}),
+				recommender.WithCPUCapped(promclient.ContainerValues{"main": 4}),
 			}
 			inputs := recommendertest.NewStaticInputs().
 				Set(webKey, webValues...).
@@ -373,6 +376,10 @@ func TestSimulationRecommendsWhatTheControllerStores(t *testing.T) {
 			}
 			if cpu := stored.Trace["main"].CPU; cpu == nil || slices.Contains(stageNamesOf(cpu.Request), "surge") {
 				t.Errorf("stored main cpu trace = %+v, want no surge: web-green's HPA scales on CPU", cpu)
+			}
+			if cpu := stored.Trace["main"].CPU; want["main"].CPULimit != "4800m" || cpu == nil || !slices.Equal(stageNamesOf(cpu.Limit), []string{"keepLimit", "capped"}) {
+				t.Errorf("stored main %+v, cpu trace %+v; want the limit of 4 it keeps and was capped at raised to 4800m, the HPA's CPU target or not",
+					want["main"], cpu)
 			}
 			if sim.Outcome != stored.Outcome || !maps.Equal(sim.Containers, want) || !equality.Semantic.DeepEqual(sim.Trace, stored.Trace) {
 				t.Errorf("simulation = %s %+v, want the stored %s %+v with its trace", sim.Outcome, sim.Containers, stored.Outcome, want)

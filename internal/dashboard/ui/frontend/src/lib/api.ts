@@ -150,7 +150,9 @@ export interface ResourceConfig {
     maxAllowed?: string
     keepRequest?: boolean
   }
-  limits?: ResourceLimitsConfig
+  // whenCapped is no limit strategy, so it stays out of ResourceLimitsConfig,
+  // whose keys are the strategies.
+  limits?: ResourceLimitsConfig & { whenCapped?: 'Raise' | 'Ignore' }
 }
 
 export interface ContainerInfo {

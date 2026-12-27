@@ -205,6 +205,9 @@ func resourceViolations(path string, c sustainv1alpha1.ResourceConfig) []setting
 	if strategies > 1 {
 		broken(".limits", "at most one of equalsToRequest, keepLimit, keepLimitRequestRatio, noLimit, requestsLimitsRatio may be set")
 	}
+	if w := l.WhenCapped; w != "" && w != sustainv1alpha1.WhenCappedRaise && w != sustainv1alpha1.WhenCappedIgnore {
+		broken(".limits.whenCapped", "%q must be Raise or Ignore", w)
+	}
 	if d := c.DownsizeThreshold; d != nil && d.Percent != nil && (*d.Percent < 0 || *d.Percent > 100) {
 		broken(".downsizeThreshold.percent", "%d must be between 0 and 100", *d.Percent)
 	}
