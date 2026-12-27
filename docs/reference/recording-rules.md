@@ -15,7 +15,9 @@ Computing percentiles over multi-day windows from raw `container_cpu_usage_secon
 | `pod_workload`, `pod_owner_kind_internal` | Pod → workload mapping (foundational); the second is a helper for the owner-name override |
 | `container_cpu_usage:rate1m`, `container_memory_working_set:bytes` | Per-container usage (foundational) |
 | `container_cpu_usage_by_workload:rate1m`, `container_memory_by_workload:bytes` | Per-container usage with workload labels (feeds the max-pod rules) |
-| `workload_max_pod_cpu:cores`, `workload_max_pod_memory:bytes` | Busiest-replica per-pod usage — the recommender's percentile input, at an instant and over a Simulation's chart range |
+| `workload_max_pod_cpu:cores`, `workload_max_pod_memory:bytes` | Busiest-replica per-pod usage — the recommender's percentile input, at an instant and over a Simulation's chart range; the memory rule is the memory surge's input too |
+| `workload_max_started_pod_cpu:cores` | Busiest-replica CPU among the pods past their first 10 minutes (feeds the held rule) |
+| `workload_held_pod_cpu:cores` | The CPU level the busiest started replica held for 9 of the last 11 minutes: the CPU [surge](../concepts/recommendation-pipeline.md#surge)'s input |
 | `container_*_requests_by_workload:*`, `container_*_limits_by_workload:*` | Configured requests and limits (dashboard) |
 | `cluster_*_savings_*`, `policy_*_savings_*` | Savings aggregates (dashboard) |
 | `cluster_*_headroom_breakdown` | Used/idle/free split (dashboard) |
@@ -27,6 +29,7 @@ Computing percentiles over multi-day windows from raw `container_cpu_usage_secon
 | `workload_*_usage:*` | Per-workload usage totals (dashboard trend) |
 | `node_size`, `pod_node_size` | Node → [node size](../concepts/recommendation-pipeline.md#variants), and DaemonSet pod → the size of its node (foundational for the per-size rules) |
 | `workload_max_pod_cpu_by_node_size:cores`, `workload_max_pod_memory_by_node_size:bytes` | Busiest pod of a DaemonSet among those on nodes of one size: the percentile input of that size's variant |
+| `workload_max_started_pod_cpu_by_node_size:cores`, `workload_held_pod_cpu_by_node_size:cores` | The started and held rules of a DaemonSet per node size: the CPU surge input of that size's variant |
 | `container_oom_kills_by_node_size`, `container_oom_kill_limit_by_node_size:bytes` | A DaemonSet's OOM kills and their killed-at limits, each under the size of the node it happened on |
 | `workload_oom_by_node_size_24h`, `container_peak_memory_by_node_size_24h:bytes`, `container_oom_limit_by_node_size_24h:bytes` | The OOM floor's inputs for a DaemonSet's variants |
 
@@ -38,12 +41,14 @@ Each [recommendation signal](../concepts/recommendation-pipeline.md#signals) dec
 |---|---|---|---|---|---|---|---|
 | CPU usage | `workload_max_pod_cpu:cores` | `namespace`, `owner_kind`, `owner_name`, `container` | 1m | `workload_max_pod_cpu_by_node_size:cores` | none | `container_cpu_usage_seconds_total` | `kube_pod_owner`, `kube_job_owner`, `kube_replicaset_owner`, `kube_pod_annotations`, `kube_pod_info`, `kube_node_status_capacity` |
 | Memory usage | `workload_max_pod_memory:bytes` | the same | 1m | `workload_max_pod_memory_by_node_size:bytes` | none | `container_memory_working_set_bytes` | the same six |
+| CPU surge | `workload_held_pod_cpu:cores` | the same | 1m | `workload_held_pod_cpu_by_node_size:cores` | none | `container_cpu_usage_seconds_total` | the same six |
+| Memory surge | `workload_max_pod_memory:bytes` | the same | 1m | `workload_max_pod_memory_by_node_size:bytes` | none | `container_memory_working_set_bytes` | the same six |
 | OOM floor | `workload_oom_24h`, `container_peak_memory_24h:bytes`, `container_oom_limit_24h:bytes` | the same | none assumed | `workload_oom_by_node_size_24h`, `container_peak_memory_by_node_size_24h:bytes`, `container_oom_limit_by_node_size_24h:bytes` | `container_oom_kills` | `container_memory_max_usage_bytes`, `container_memory_peak_working_set_bytes`, `container_memory_working_set_bytes`, `container_spec_memory_limit_bytes` | `kube_pod_container_status_restarts_total`, `kube_pod_container_status_last_terminated_reason`, `kube_pod_container_status_terminated_reason`, `kube_pod_restart_policy` and the same six |
 
 - **Labels.** A query reads a whole shard of identities at once and attributes each series by these four labels. A series missing one is dropped; a rule keeping one more, such as `pod`, would hand a container several series, and the usage signals keep only one of them.
 - **Per-size rules.** Each is the per-size form of the rule beside it: the same computation over a DaemonSet's pods on nodes of one [node size](../concepts/recommendation-pipeline.md#variants), aggregated by the four labels and `node_size`, at the same interval. A signal reads them, in the same query, only for DaemonSets whose Policy sizes them per node size, and a shard of such DaemonSets counts one more set of samples per node size in the cluster against the sample budget. A history read never reads them.
 - **History rules.** A rule only a signal's history read reads: the OOM floor's history counts, per step, the kills [`container_oom_kills`](#k8s_sustaincontainer_oom_kills) recorded, for the OOM markers of the Simulator and the workload detail page. The read sums it by the four labels, so it must keep them all; it keeps `pod` too.
-- **Interval.** The usage signals read their rule as a plain range vector, so its 1m interval is the percentile's sample resolution and what the shard sample budget counts. The OOM floor reads its rules as an instant vector, one sample per rule, whatever their interval.
+- **Interval.** The usage signals read their rule as a plain range vector, so its 1m interval is the percentile's sample resolution and what the shard sample budget counts. The surge signals read theirs the same way, as `max_over_time(…[hold])`: a container costs one sample per minute of the hold, 1,440 at the default 24h, and nothing where `surgeHold` is `"0"`. The OOM floor reads its rules as an instant vector, one sample per rule, whatever their interval.
 - **Series.** Of the six kube-state-metrics series shared by every signal, four are what `pod_workload` maps a pod to its identity from; `kube_pod_annotations` carries the owner-name override. `kube_pod_info` and `kube_node_status_capacity` are what [`pod_node_size`](#k8s_sustainpod_node_size) maps a DaemonSet's pod to the size of its node from: without them the per-size rules record nothing, every DaemonSet keeps its one Recommendation over all nodes, and nothing else changes. The OOM floor's other four are what [`container_oom_kills`](#k8s_sustaincontainer_oom_kills) detects a kill from.
 - **Per container instance.** The OOM floor reads `container_spec_memory_limit_bytes` per container instance: a restarted container runs in a new cgroup, and [`container_oom_kill_limit:bytes`](#k8s_sustaincontainer_oom_kill_limitbytes) tells the instance a kill ended from the one replacing it only while each is a series of its own. cAdvisor names an instance in its `id` label (the cgroup path) and its `name` label (the runtime's container ID); the bundled scrape drops both from every metric to save series, and keeps the last segment of `id` as `cgroup` for this one metric.
 
@@ -636,7 +641,66 @@ max by (namespace, owner_kind, owner_name, container) (
 )
 ```
 
-Busiest-replica memory working set, per container, per workload. Same rationale and percentile usage as `workload_max_pod_cpu:cores` above.
+Busiest-replica memory working set, per container, per workload. Same rationale and percentile usage as `workload_max_pod_cpu:cores` above. The memory [surge](../concepts/recommendation-pipeline.md#surge) reads its max over the hold: a working set is a level already, the one a container reaches at its start included.
+
+### `k8s_sustain:workload_max_started_pod_cpu:cores`
+
+```promql
+max by (namespace, owner_kind, owner_name, container) (
+  k8s_sustain:container_cpu_usage_by_workload:rate1m
+  and on(namespace, pod, container)
+  last_over_time(k8s_sustain:container_cpu_usage_by_workload:rate1m[5m] offset 10m)
+)
+```
+
+[`workload_max_pod_cpu:cores`](#k8s_sustainworkload_max_pod_cpucores) over the pods past their start only: those whose container already had a CPU rate recorded 10 minutes earlier. A pod's first minutes are start-up work, not load. Counted, a rollout would read as a rise that stays, and a workload deployed every day would stay sized for its start.
+
+- A pod counts from 10 minutes after its first recorded rate, about 11 minutes after its container starts.
+- The age comes from the rate rule itself, so no pod start time has to be scraped.
+- The 10 minutes are read as a range of 5 minutes ending there, not as `offset 10m` on an instant selector: a rate missing for a minute leaves a stale marker, which an instant selector reads as no series and a range skips. A gap of up to 4 minutes, 10 minutes back, drops no pod.
+- An identity whose pods are all younger has no sample: a rollout that replaces every pod within 10 minutes leaves none until the first new pod is past its start, and pods that live under 10 minutes (short Jobs) never have one.
+- A container restarted inside its pod, and a pod that keeps its name when it is replaced (a StatefulSet's), carry on the same series: their start is not left out.
+
+Nothing reads this rule but the held rule below.
+
+### `k8s_sustain:workload_held_pod_cpu:cores`
+
+```promql
+max by (namespace, owner_kind, owner_name, container) (
+  (
+    quantile_over_time(0.2, k8s_sustain:workload_max_started_pod_cpu:cores[10m30s])
+    and
+    count_over_time(k8s_sustain:workload_max_started_pod_cpu:cores[10m30s]) == 11
+  )
+  or
+  (
+    quantile_over_time(0.1, k8s_sustain:workload_max_started_pod_cpu:cores[10m30s])
+    and
+    count_over_time(k8s_sustain:workload_max_started_pod_cpu:cores[10m30s]) == 10
+  )
+  or
+  (
+    min_over_time(k8s_sustain:workload_max_started_pod_cpu:cores[10m30s])
+    and
+    count_over_time(k8s_sustain:workload_max_started_pod_cpu:cores[10m30s]) == 9
+  )
+)
+```
+
+The CPU level the busiest started replica has held: the third-lowest of the last eleven one-minute values of the rule above, what it was at or above for 9 of the last 11 minutes. The CPU [surge](../concepts/recommendation-pipeline.md#surge) reads its max over the Policy's `surgeHold`.
+
+| What the busiest started replica does | What the rule reads |
+|---|---|
+| A spike of up to 8 minutes (a cron, a cache warm-up, a collection burst) | Nothing more than before it |
+| A step that stays, or a spike of 9 minutes or more | The new level, from its ninth minute |
+| A ramp | The level of 8 minutes earlier |
+| Up to 2 minutes of dip, or of missing samples | The level held around them |
+
+The rule must stay after `workload_max_started_pod_cpu:cores` in its group. A rule evaluated earlier in the same evaluation has a sample at the evaluation's own timestamp, so `[10m30s]` holds eleven samples when none is missing, never ten or twelve, and the quantile at 0.2 of eleven samples is rank 2: the third-lowest itself, not a value interpolated between two.
+
+A missing minute counts as a minute not held, which is why the expression has one branch per number of samples. Over ten samples the quantile at 0.2 would interpolate towards a spike of 8 minutes (and read 80% of it), and over nine it would return it; a level read once is then kept for the whole hold. So ten samples read the quantile at 0.1, between their two lowest, and nine read their lowest. Under nine samples there is no reading: an identity whose first pod has just passed its start would otherwise give its first minute as a level held.
+
+Together with the rule above, a rise on running pods is read 9 minutes after it, and one that comes with a rollout about 19 minutes after a pod starts. Add up to a minute for the two rule groups, which are not evaluated at the same second.
 
 ### `k8s_sustain:node_size`
 
@@ -701,6 +765,48 @@ max by (namespace, owner_kind, owner_name, container, node_size) (
 ```
 
 [`workload_max_pod_memory:bytes`](#k8s_sustainworkload_max_pod_memorybytes) per node size.
+
+### `k8s_sustain:workload_max_started_pod_cpu_by_node_size:cores`
+
+```promql
+max by (namespace, owner_kind, owner_name, container, node_size) (
+  (
+    k8s_sustain:container_cpu_usage_by_workload:rate1m
+    and on(namespace, pod, container)
+    last_over_time(k8s_sustain:container_cpu_usage_by_workload:rate1m[5m] offset 10m)
+  )
+  * on(namespace, pod) group_left(node_size)
+  k8s_sustain:pod_node_size
+)
+```
+
+[`workload_max_started_pod_cpu:cores`](#k8s_sustainworkload_max_started_pod_cpucores) per node size: the busiest pod of a DaemonSet among those past their start on nodes of one size.
+
+### `k8s_sustain:workload_held_pod_cpu_by_node_size:cores`
+
+```promql
+max by (namespace, owner_kind, owner_name, container, node_size) (
+  (
+    quantile_over_time(0.2, k8s_sustain:workload_max_started_pod_cpu_by_node_size:cores[10m30s])
+    and
+    count_over_time(k8s_sustain:workload_max_started_pod_cpu_by_node_size:cores[10m30s]) == 11
+  )
+  or
+  (
+    quantile_over_time(0.1, k8s_sustain:workload_max_started_pod_cpu_by_node_size:cores[10m30s])
+    and
+    count_over_time(k8s_sustain:workload_max_started_pod_cpu_by_node_size:cores[10m30s]) == 10
+  )
+  or
+  (
+    min_over_time(k8s_sustain:workload_max_started_pod_cpu_by_node_size:cores[10m30s])
+    and
+    count_over_time(k8s_sustain:workload_max_started_pod_cpu_by_node_size:cores[10m30s]) == 9
+  )
+)
+```
+
+[`workload_held_pod_cpu:cores`](#k8s_sustainworkload_held_pod_cpucores) per node size, over the per-size started rule above, which it must stay after in its group. The CPU surge reads it, over the same hold, for that size's variant.
 
 ### `k8s_sustain:container_oom_kills_by_node_size`
 

@@ -1,0 +1,126 @@
+# Unit test for k8s_sustain:workload_max_started_pod_cpu_by_node_size:cores
+# and k8s_sustain:workload_held_pod_cpu_by_node_size:cores, the CPU surge
+# signal's input for a DaemonSet's variants.
+#
+# Each is the all-nodes rule of the same name over the DaemonSet's pods on
+# nodes of one size, under its labels plus `node_size`; a workload of another
+# kind has no per-size series.
+#
+# Readings are rounded to a millicore, as in workload_held_pod_cpu_test.yaml.
+rule_files:
+  - rules-only.yaml
+
+evaluation_interval: 1m
+
+# promtool evaluates the groups of one instant in no fixed order unless told,
+# and these tests read the rules to the minute: a rule group evaluated before
+# the group it reads sees that group's previous evaluation.
+group_eval_order:
+  - k8s_sustain.workload_mapping
+  - k8s_sustain.cpu_rates
+  - k8s_sustain.workload_max_pod
+
+tests:
+  - interval: 20s
+    input_series:
+      - series: 'kube_node_status_capacity{node="small-a",resource="cpu"}'
+        values: '8x120'
+      - series: 'kube_node_status_capacity{node="small-a",resource="memory"}'
+        values: '33339683635x120'
+      - series: 'kube_node_status_capacity{node="small-b",resource="cpu"}'
+        values: '8x120'
+      - series: 'kube_node_status_capacity{node="small-b",resource="memory"}'
+        values: '33715493478x120'
+      - series: 'kube_node_status_capacity{node="large",resource="cpu"}'
+        values: '64x120'
+      - series: 'kube_node_status_capacity{node="large",resource="memory"}'
+        values: '270582939648x120'
+
+      # DaemonSet agent: a quarter of a core on small-a and a core on large
+      # from the start; its pod on small-b starts at minute 15, at two cores.
+      - series: 'kube_pod_owner{namespace="kube-system",pod="agent-a",owner_kind="DaemonSet",owner_name="agent",owner_is_controller="true"}'
+        values: '1x120'
+      - series: 'kube_pod_info{namespace="kube-system",pod="agent-a",node="small-a"}'
+        values: '1x120'
+      - series: 'container_cpu_usage_seconds_total{namespace="kube-system",pod="agent-a",container="agent",image="agent:v1",node="small-a"}'
+        values: '0+5x120'
+      - series: 'kube_pod_owner{namespace="kube-system",pod="agent-l",owner_kind="DaemonSet",owner_name="agent",owner_is_controller="true"}'
+        values: '1x120'
+      - series: 'kube_pod_info{namespace="kube-system",pod="agent-l",node="large"}'
+        values: '1x120'
+      - series: 'container_cpu_usage_seconds_total{namespace="kube-system",pod="agent-l",container="agent",image="agent:v1",node="large"}'
+        values: '0+20x120'
+      - series: 'kube_pod_owner{namespace="kube-system",pod="agent-b",owner_kind="DaemonSet",owner_name="agent",owner_is_controller="true"}'
+        values: '1x120'
+      - series: 'kube_pod_info{namespace="kube-system",pod="agent-b",node="small-b"}'
+        values: '1x120'
+      - series: 'container_cpu_usage_seconds_total{namespace="kube-system",pod="agent-b",container="agent",image="agent:v1",node="small-b"}'
+        values: '_x45 0+40x75'
+
+      # A Deployment's pod on the large node.
+      - series: 'kube_pod_owner{namespace="shop",pod="web-7d4-a",owner_kind="ReplicaSet",owner_name="web-7d4",owner_is_controller="true"}'
+        values: '1x120'
+      - series: 'kube_replicaset_owner{namespace="shop",replicaset="web-7d4",owner_kind="Deployment",owner_name="web",owner_is_controller="true"}'
+        values: '1x120'
+      - series: 'kube_pod_info{namespace="shop",pod="web-7d4-a",node="large"}'
+        values: '1x120'
+      - series: 'container_cpu_usage_seconds_total{namespace="shop",pod="web-7d4-a",container="app",image="app:v1",node="large"}'
+        values: '0+10x120'
+
+    promql_expr_test:
+      - expr: k8s_sustain:workload_max_started_pod_cpu_by_node_size:cores
+        eval_time: 10m
+        exp_samples: []
+      - expr: round(k8s_sustain:workload_max_started_pod_cpu_by_node_size:cores, 0.001)
+        eval_time: 11m
+        exp_samples:
+          - labels: '{container="agent",namespace="kube-system",owner_kind="DaemonSet",owner_name="agent",node_size="8c-31Gi"}'
+            value: 0.25
+          - labels: '{container="agent",namespace="kube-system",owner_kind="DaemonSet",owner_name="agent",node_size="64c-252Gi"}'
+            value: 1
+      # The pod starting on small-b is the busiest of its size, and not a
+      # started one until 10 minutes after its first rate, at minute 26.
+      - expr: round(k8s_sustain:workload_max_pod_cpu_by_node_size:cores{node_size="8c-31Gi"}, 0.001)
+        eval_time: 21m
+        exp_samples:
+          - labels: '{container="agent",namespace="kube-system",owner_kind="DaemonSet",owner_name="agent",node_size="8c-31Gi"}'
+            value: 2
+      - expr: round(k8s_sustain:workload_max_started_pod_cpu_by_node_size:cores{node_size="8c-31Gi"}, 0.001)
+        eval_time: 25m
+        exp_samples:
+          - labels: '{container="agent",namespace="kube-system",owner_kind="DaemonSet",owner_name="agent",node_size="8c-31Gi"}'
+            value: 0.25
+      - expr: round(k8s_sustain:workload_max_started_pod_cpu_by_node_size:cores{node_size="8c-31Gi"}, 0.001)
+        eval_time: 26m
+        exp_samples:
+          - labels: '{container="agent",namespace="kube-system",owner_kind="DaemonSet",owner_name="agent",node_size="8c-31Gi"}'
+            value: 2
+
+      # Each size has held its own level, from its ninth sample.
+      - expr: k8s_sustain:workload_held_pod_cpu_by_node_size:cores
+        eval_time: 18m
+        exp_samples: []
+      - expr: round(k8s_sustain:workload_held_pod_cpu_by_node_size:cores, 0.001)
+        eval_time: 21m
+        exp_samples:
+          - labels: '{container="agent",namespace="kube-system",owner_kind="DaemonSet",owner_name="agent",node_size="8c-31Gi"}'
+            value: 0.25
+          - labels: '{container="agent",namespace="kube-system",owner_kind="DaemonSet",owner_name="agent",node_size="64c-252Gi"}'
+            value: 1
+      # Two cores are read on the small nodes once held for nine minutes.
+      - expr: round(k8s_sustain:workload_held_pod_cpu_by_node_size:cores{node_size="8c-31Gi"}, 0.001)
+        eval_time: 33m
+        exp_samples:
+          - labels: '{container="agent",namespace="kube-system",owner_kind="DaemonSet",owner_name="agent",node_size="8c-31Gi"}'
+            value: 0.25
+      - expr: round(k8s_sustain:workload_held_pod_cpu_by_node_size:cores{node_size="8c-31Gi"}, 0.001)
+        eval_time: 34m
+        exp_samples:
+          - labels: '{container="agent",namespace="kube-system",owner_kind="DaemonSet",owner_name="agent",node_size="8c-31Gi"}'
+            value: 2
+      # The all-nodes rule is the level held on any node.
+      - expr: round(k8s_sustain:workload_held_pod_cpu:cores{owner_kind="DaemonSet"}, 0.001)
+        eval_time: 21m
+        exp_samples:
+          - labels: '{container="agent",namespace="kube-system",owner_kind="DaemonSet",owner_name="agent"}'
+            value: 1

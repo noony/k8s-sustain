@@ -1,0 +1,238 @@
+# Unit test for k8s_sustain:workload_held_pod_cpu:cores, the CPU surge
+# signal's input: the level the busiest started replica was at or above for 9
+# of the last 11 minutes.
+#
+# The first test feeds the rule it reads,
+# k8s_sustain:workload_max_started_pod_cpu:cores, one value a minute, so each
+# case holds exactly the samples it names: `_` is a minute the rule above
+# recorded nothing for. The second test runs the whole chain from cAdvisor's
+# counter.
+#
+# Readings are rounded to a millicore: where the Go compiler fuses a multiply
+# and an add (arm64), quantile_over_time's rank 0.2 x 10 is 1e-16 above 2, and
+# as much of the next sample is in the reading.
+rule_files:
+  - rules-only.yaml
+
+evaluation_interval: 1m
+
+# promtool evaluates the groups of one instant in no fixed order unless told,
+# and these tests read the rules to the minute: a rule group evaluated before
+# the group it reads sees that group's previous evaluation.
+group_eval_order:
+  - k8s_sustain.workload_mapping
+  - k8s_sustain.cpu_rates
+  - k8s_sustain.workload_max_pod
+
+tests:
+  - interval: 1m
+    input_series:
+      # A spike of 8 minutes (minutes 20 to 27) is never read.
+      - series: 'k8s_sustain:workload_max_started_pod_cpu:cores{namespace="shop",owner_kind="Deployment",owner_name="spike8",container="app"}'
+        values: '0.25x19 2x7 0.25x20'
+      # A spike of 9 minutes (minutes 20 to 28) is read from its ninth
+      # minute, for as long as 9 of the last 11 minutes are in it.
+      - series: 'k8s_sustain:workload_max_started_pod_cpu:cores{namespace="shop",owner_kind="Deployment",owner_name="spike9",container="app"}'
+        values: '0.25x19 2x8 0.25x20'
+      # A step at minute 20 that stays is read at its ninth minute.
+      - series: 'k8s_sustain:workload_max_started_pod_cpu:cores{namespace="shop",owner_kind="Deployment",owner_name="step",container="app"}'
+        values: '0.25x19 2x30'
+      # Two minutes of dip (minutes 30 and 31, then 50 and 51) do not lower
+      # the level, a third (minute 52) does.
+      - series: 'k8s_sustain:workload_max_started_pod_cpu:cores{namespace="shop",owner_kind="Deployment",owner_name="dip",container="app"}'
+        values: '2x29 0.25x1 2x17 0.25x2 2x10'
+      # A ramp of a quarter core a minute is read 8 minutes late: the level
+      # nine samples have reached.
+      - series: 'k8s_sustain:workload_max_started_pod_cpu:cores{namespace="shop",owner_kind="Deployment",owner_name="ramp",container="app"}'
+        values: '0+0.25x50'
+      # A spike of 8 minutes with the minute before it missing: ten samples,
+      # eight of them in the spike.
+      - series: 'k8s_sustain:workload_max_started_pod_cpu:cores{namespace="shop",owner_kind="Deployment",owner_name="gap1",container="app"}'
+        values: '0.25x18 _ 2x7 0.25x20'
+      # The same with the two minutes before it missing: nine samples, eight
+      # of them in the spike.
+      - series: 'k8s_sustain:workload_max_started_pod_cpu:cores{namespace="shop",owner_kind="Deployment",owner_name="gap2",container="app"}'
+        values: '0.25x17 _x2 2x7 0.25x20'
+      # An identity whose first sample is at minute 20.
+      - series: 'k8s_sustain:workload_max_started_pod_cpu:cores{namespace="shop",owner_kind="Deployment",owner_name="new",container="app"}'
+        values: '_x20 0.5x30'
+      # A container whose last sample is at minute 25.
+      - series: 'k8s_sustain:workload_max_started_pod_cpu:cores{namespace="shop",owner_kind="Deployment",owner_name="ended",container="app"}'
+        values: '0.5x25 stale'
+
+    promql_expr_test:
+      - expr: round(k8s_sustain:workload_held_pod_cpu:cores{owner_name="spike8"}, 0.001)
+        eval_time: 27m
+        exp_samples:
+          - labels: '{container="app",namespace="shop",owner_kind="Deployment",owner_name="spike8"}'
+            value: 0.25
+      - expr: round(max_over_time(k8s_sustain:workload_held_pod_cpu:cores{owner_name="spike8"}[40m]), 0.001)
+        eval_time: 40m
+        exp_samples:
+          - labels: '{container="app",namespace="shop",owner_kind="Deployment",owner_name="spike8"}'
+            value: 0.25
+
+      - expr: round(k8s_sustain:workload_held_pod_cpu:cores{owner_name="spike9"}, 0.001)
+        eval_time: 27m
+        exp_samples:
+          - labels: '{container="app",namespace="shop",owner_kind="Deployment",owner_name="spike9"}'
+            value: 0.25
+      - expr: round(k8s_sustain:workload_held_pod_cpu:cores{owner_name="spike9"}, 0.001)
+        eval_time: 28m
+        exp_samples:
+          - labels: '{container="app",namespace="shop",owner_kind="Deployment",owner_name="spike9"}'
+            value: 2
+      - expr: round(k8s_sustain:workload_held_pod_cpu:cores{owner_name="spike9"}, 0.001)
+        eval_time: 30m
+        exp_samples:
+          - labels: '{container="app",namespace="shop",owner_kind="Deployment",owner_name="spike9"}'
+            value: 2
+      - expr: round(k8s_sustain:workload_held_pod_cpu:cores{owner_name="spike9"}, 0.001)
+        eval_time: 31m
+        exp_samples:
+          - labels: '{container="app",namespace="shop",owner_kind="Deployment",owner_name="spike9"}'
+            value: 0.25
+
+      - expr: round(k8s_sustain:workload_held_pod_cpu:cores{owner_name="step"}, 0.001)
+        eval_time: 27m
+        exp_samples:
+          - labels: '{container="app",namespace="shop",owner_kind="Deployment",owner_name="step"}'
+            value: 0.25
+      - expr: round(k8s_sustain:workload_held_pod_cpu:cores{owner_name="step"}, 0.001)
+        eval_time: 28m
+        exp_samples:
+          - labels: '{container="app",namespace="shop",owner_kind="Deployment",owner_name="step"}'
+            value: 2
+
+      - expr: round(k8s_sustain:workload_held_pod_cpu:cores{owner_name="dip"}, 0.001)
+        eval_time: 31m
+        exp_samples:
+          - labels: '{container="app",namespace="shop",owner_kind="Deployment",owner_name="dip"}'
+            value: 2
+      - expr: round(k8s_sustain:workload_held_pod_cpu:cores{owner_name="dip"}, 0.001)
+        eval_time: 51m
+        exp_samples:
+          - labels: '{container="app",namespace="shop",owner_kind="Deployment",owner_name="dip"}'
+            value: 2
+      - expr: round(k8s_sustain:workload_held_pod_cpu:cores{owner_name="dip"}, 0.001)
+        eval_time: 52m
+        exp_samples:
+          - labels: '{container="app",namespace="shop",owner_kind="Deployment",owner_name="dip"}'
+            value: 0.25
+
+      - expr: round(k8s_sustain:workload_held_pod_cpu:cores{owner_name="ramp"}, 0.001)
+        eval_time: 30m
+        exp_samples:
+          - labels: '{container="app",namespace="shop",owner_kind="Deployment",owner_name="ramp"}'
+            value: 5.5
+
+      # Ten samples: the quantile at 0.2 would read 1.65 here.
+      - expr: count_over_time(k8s_sustain:workload_max_started_pod_cpu:cores{owner_name="gap1"}[10m30s])
+        eval_time: 27m
+        exp_samples:
+          - labels: '{container="app",namespace="shop",owner_kind="Deployment",owner_name="gap1"}'
+            value: 10
+      - expr: round(k8s_sustain:workload_held_pod_cpu:cores{owner_name="gap1"}, 0.001)
+        eval_time: 27m
+        exp_samples:
+          - labels: '{container="app",namespace="shop",owner_kind="Deployment",owner_name="gap1"}'
+            value: 0.25
+      # Nine samples: the quantile at 0.2 would read 2 here.
+      - expr: count_over_time(k8s_sustain:workload_max_started_pod_cpu:cores{owner_name="gap2"}[10m30s])
+        eval_time: 27m
+        exp_samples:
+          - labels: '{container="app",namespace="shop",owner_kind="Deployment",owner_name="gap2"}'
+            value: 9
+      - expr: round(k8s_sustain:workload_held_pod_cpu:cores{owner_name="gap2"}, 0.001)
+        eval_time: 27m
+        exp_samples:
+          - labels: '{container="app",namespace="shop",owner_kind="Deployment",owner_name="gap2"}'
+            value: 0.25
+      - expr: round(max_over_time(k8s_sustain:workload_held_pod_cpu:cores{owner_name=~"gap1|gap2"}[40m]), 0.001)
+        eval_time: 40m
+        exp_samples:
+          - labels: '{container="app",namespace="shop",owner_kind="Deployment",owner_name="gap1"}'
+            value: 0.25
+          - labels: '{container="app",namespace="shop",owner_kind="Deployment",owner_name="gap2"}'
+            value: 0.25
+
+      # Eight samples give no reading, the ninth does.
+      - expr: k8s_sustain:workload_held_pod_cpu:cores{owner_name="new"}
+        eval_time: 27m
+        exp_samples: []
+      - expr: round(k8s_sustain:workload_held_pod_cpu:cores{owner_name="new"}, 0.001)
+        eval_time: 28m
+        exp_samples:
+          - labels: '{container="app",namespace="shop",owner_kind="Deployment",owner_name="new"}'
+            value: 0.5
+
+      # The level is read for two more minutes, over ten samples then nine,
+      # never above what was held, then not at all.
+      - expr: round(k8s_sustain:workload_held_pod_cpu:cores{owner_name="ended"}, 0.001)
+        eval_time: 26m
+        exp_samples:
+          - labels: '{container="app",namespace="shop",owner_kind="Deployment",owner_name="ended"}'
+            value: 0.5
+      - expr: round(k8s_sustain:workload_held_pod_cpu:cores{owner_name="ended"}, 0.001)
+        eval_time: 27m
+        exp_samples:
+          - labels: '{container="app",namespace="shop",owner_kind="Deployment",owner_name="ended"}'
+            value: 0.5
+      - expr: k8s_sustain:workload_held_pod_cpu:cores{owner_name="ended"}
+        eval_time: 28m
+        exp_samples: []
+
+  # The whole chain, from cAdvisor's counter scraped every 20s: one pod at
+  # half a core from its start, at a core and a half from minute 25.
+  - interval: 20s
+    input_series:
+      - series: 'kube_pod_owner{namespace="shop",pod="web-7d4-a",owner_kind="ReplicaSet",owner_name="web-7d4",owner_is_controller="true"}'
+        values: '1x120'
+      - series: 'kube_replicaset_owner{namespace="shop",replicaset="web-7d4",owner_kind="Deployment",owner_name="web",owner_is_controller="true"}'
+        values: '1x120'
+      - series: 'container_cpu_usage_seconds_total{namespace="shop",pod="web-7d4-a",container="app",image="app:v1",node="node-1"}'
+        values: '0+10x75 780+30x45'
+
+    promql_expr_test:
+      # The pod's first rate is recorded at minute 1: it is past its start
+      # at minute 11, and has held a level for nine minutes at minute 19.
+      - expr: k8s_sustain:workload_max_started_pod_cpu:cores
+        eval_time: 10m
+        exp_samples: []
+      - expr: round(k8s_sustain:workload_max_started_pod_cpu:cores, 0.001)
+        eval_time: 11m
+        exp_samples:
+          - labels: '{container="app",namespace="shop",owner_kind="Deployment",owner_name="web"}'
+            value: 0.5
+      - expr: k8s_sustain:workload_held_pod_cpu:cores
+        eval_time: 18m
+        exp_samples: []
+      - expr: round(k8s_sustain:workload_held_pod_cpu:cores, 0.001)
+        eval_time: 19m
+        exp_samples:
+          - labels: '{container="app",namespace="shop",owner_kind="Deployment",owner_name="web"}'
+            value: 0.5
+      # The held rule reads eleven samples of the rule evaluated just before
+      # it, the evaluation's own included.
+      - expr: count_over_time(k8s_sustain:workload_max_started_pod_cpu:cores[10m30s])
+        eval_time: 21m
+        exp_samples:
+          - labels: '{container="app",namespace="shop",owner_kind="Deployment",owner_name="web"}'
+            value: 11
+      - expr: count_over_time(k8s_sustain:workload_max_started_pod_cpu:cores[10m30s])
+        eval_time: 30m
+        exp_samples:
+          - labels: '{container="app",namespace="shop",owner_kind="Deployment",owner_name="web"}'
+            value: 11
+      # The rate is at a core and a half from the evaluation of minute 27:
+      # eight such samples at minute 34, nine at minute 35.
+      - expr: round(k8s_sustain:workload_held_pod_cpu:cores, 0.001)
+        eval_time: 33m
+        exp_samples:
+          - labels: '{container="app",namespace="shop",owner_kind="Deployment",owner_name="web"}'
+            value: 0.5
+      - expr: round(k8s_sustain:workload_held_pod_cpu:cores, 0.001)
+        eval_time: 35m
+        exp_samples:
+          - labels: '{container="app",namespace="shop",owner_kind="Deployment",owner_name="web"}'
+            value: 1.5
