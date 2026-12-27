@@ -54,6 +54,18 @@ These four gauges are emitted per member object: `owner_kind` and `owner_name` a
 - `oom_floor_applied_total` — memory recommendations whose final request the OOM floor (`max(peak_24h, oom_time_limit × 1.20)` plus headroom, after an OOM in the last 24h) determined: it beat the percentile and no min/max clamp, before or after autoscaler coordination, replaced it. Read from the `determined` fact of the `oomFloor` stage in the [trace](../concepts/recommendation-pipeline.md#trace).
 - `oom_observed_total`, `oom_reaction_latency_seconds`, `oom_cache_entries` — from the [Pod OOM watcher](../concepts/architecture.md#pod-oom-watcher): deduped OOM kills of pods a Policy governs, delay from `TerminatedAt` to the responding recommendation, and current cache size.
 
+### Surge watcher
+
+| Name | Type | Labels |
+|------|------|--------|
+| `k8s_sustain_surge_triggers_total`       | counter | `resource` |
+| `k8s_sustain_surge_watch_failures_total` | counter | — |
+
+- `surge_triggers_total` — Policy passes the [surge watcher](../concepts/architecture.md#surge-watcher) started ahead of `--reconcile-interval`, by the resource (`cpu`, `memory`) a container rose on. A pass started for rises on both resources counts once under each. A trigger held back by the 2 minutes between two sends of a Policy, or dropped because the trigger channel was full, is not counted. A rate that stays high means containers keep reaching new levels a pass does not answer: look at the Policies the controller logs with `Surge trigger sent`.
+- `surge_watch_failures_total` — ticks of the watcher that could not read Prometheus. It asks again a minute later, and the regular passes run meanwhile.
+
+Both are process-wide: they carry no `policy` label and are never deleted.
+
 ### Drift, retry, autoscaler
 
 | Name | Type | Labels |
@@ -100,7 +112,7 @@ Each reconcile of a Policy publishes the series it describes and deletes those i
 - `oom_observed_total` is counted by the OOM watcher as a kill happens, between reconciles. It joins the identity's series under the Policy the watcher found governing the pod, and is deleted with them if the next reconcile of that Policy to finish does not include the identity, or finds that Policy deleted. That reconcile can be one already running when the kill happened, whose view of the cluster predates it: the kill of an identity it did not see yet (a workload just created or opted in) is then dropped, even though the reconcile the kill triggers includes the identity.
 - **Deleting a Policy** removes every series with its `policy` label and the series of every identity no other Policy includes: through its `k8s.sustain.io/cleanup` finalizer, together with its `WorkloadRecommendation`s, or, when the finalizer was removed by hand, at the reconcile its deletion triggers. Recreating a Policy under the same name restarts its counters from zero.
 
-`wlr_refresh_total` (labelled by namespace and kind only) and `oom_cache_entries` are never deleted. A restarted controller publishes a Policy's series again at its first reconcile.
+`wlr_refresh_total` (labelled by namespace and kind only), `oom_cache_entries` and the two [surge watcher](#surge-watcher) counters are never deleted. A restarted controller publishes a Policy's series again at its first reconcile.
 
 #### `k8s_sustain_wlr_refresh_total`
 

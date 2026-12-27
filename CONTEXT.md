@@ -54,7 +54,7 @@ An observed input that contributes one stage to a Recommendation: the CPU and me
 _Avoid_: metric, input (when one source is meant)
 
 **Surge**:
-A rise of an identity's usage that stays: the level its busiest replica has held (CPU for 9 of the last 11 minutes among pods past their first 10 minutes, memory at once), kept as a signal that sets the request for the hold, a day unless the Policy says otherwise. A resource the identity's autoscaler scales on has none.
+A rise of an identity's usage that stays: the level its busiest replica has held (CPU for 9 of the last 11 minutes among pods past their first 10 minutes, memory at once), kept as a signal that sets the request for the hold, a day unless the Policy says otherwise. A resource the identity's autoscaler scales on has none. Where pods are resized in place, a container whose level is more than a fifth above the request its pods run with starts its Policy's pass within about a minute, once per level it reaches, instead of waiting for the reconcile interval.
 _Avoid_: burst, spike (a spike is what a surge is not)
 
 **Trace**:

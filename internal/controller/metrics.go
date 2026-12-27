@@ -148,6 +148,16 @@ var (
 		[]string{"namespace", "owner_kind", "outcome"},
 	)
 
+	surgeTriggersTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "k8s_sustain_surge_triggers_total",
+		Help: "Policy passes the surge watcher started ahead of the reconcile interval, by the resource a container rose on. A pass started for rises on both resources counts once under each.",
+	}, []string{"resource"})
+
+	surgeWatchFailuresTotal = prometheus.NewCounter(prometheus.CounterOpts{
+		Name: "k8s_sustain_surge_watch_failures_total",
+		Help: "Ticks of the surge watcher that could not read Prometheus. The watcher asks again a minute later, and the regular passes run meanwhile.",
+	})
+
 	groupAutoscalerMismatchTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "k8s_sustain_group_autoscaler_mismatch_total",
 		Help: "Owner-name groups whose members disagree on autoscaler presence or kind, counted once per " +
@@ -185,12 +195,26 @@ func init() {
 		policyBatchFailuresTotal,
 		wlrRefreshTotal,
 		groupAutoscalerMismatchTotal,
+		surgeTriggersTotal,
+		surgeWatchFailuresTotal,
 	)
 }
 
 // SetOOMCacheEntries sets the current cache size gauge.
 func SetOOMCacheEntries(n int) {
 	oomCacheEntries.Set(float64(n))
+}
+
+// CountSurgeTrigger counts one pass the surge watcher started for a rise on
+// resource.
+func CountSurgeTrigger(resource string) {
+	surgeTriggersTotal.WithLabelValues(resource).Inc()
+}
+
+// CountSurgeWatchFailure counts one tick of the surge watcher that could not
+// read Prometheus.
+func CountSurgeWatchFailure() {
+	surgeWatchFailuresTotal.Inc()
 }
 
 // WorkloadRecommendation refresh outcomes for EmitWLRRefresh.
