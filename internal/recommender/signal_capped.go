@@ -67,6 +67,12 @@ const (
 	// without a ceiling each raise would call for the next.
 	cappedCeiling = 2.0
 
+	// cappedStep is how far a limit must be above another to be a new level
+	// for the surge watcher: under a raise, so that each raise is one, and
+	// above the millicore the guard adds when the usage of a container at
+	// its limit reads just over it.
+	cappedStep = 1 + (limitBumpFactor-1)/2
+
 	// conditionCapped names the surge watcher's condition on a container
 	// capped at the limit its pods run with.
 	conditionCapped = "capped"
@@ -255,15 +261,16 @@ func (c capped) stage(sc stageContext, value float64, determined bool) sustainv1
 // and container itself. A filter keeps the left side's value, so the series
 // left are valued at the limit the container is capped at. That is its level:
 // a container is past the one a pass already saw only when it is capped at a
-// higher limit. One the ceiling holds, or whose Policy ignores caps, stays
-// capped at the same limit and starts one pass, not one a minute.
+// limit more than cappedStep above it. One the ceiling holds, or whose Policy
+// ignores caps, stays capped at the same limit and starts one pass, not one a
+// minute.
 func (c capped) atItsLimit() watched {
 	return watched{
 		name:     conditionCapped,
 		resource: c.resource,
 		expr: fmt.Sprintf("max by (%s) (%s) > %s / %s",
 			strings.Join(shardLabels, ", "), c.now, c.running, promFloat(limitBumpFactor)),
-		past: func(served, level float64) bool { return level > served },
+		past: func(served, level float64) bool { return level > cappedStep*served },
 		contract: PromContract{
 			Signal:           c.name() + "Watch",
 			Rules:            []string{c.running},

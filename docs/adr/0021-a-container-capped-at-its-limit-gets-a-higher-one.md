@@ -43,7 +43,7 @@ Around these:
 - **Best effort**, as the OOM floor: an identity is computed without a signal that cannot be read. A cap justifies no request on its own and excuses no identity's age.
 - **An autoscaled resource's request is not raised**, for the reason it gets no surge (0020). A limit the container keeps still is.
 - **The raise yields to the node.** It is what the container may need, not what it was seen to use, so it stays out of the floor the node fit and the rounding to integer CPU never go below (0014): a pod is still fitted to a node that holds what it uses.
-- **The surge watcher starts the pass** for a container capped now whose target is above the limit its pods run with. Its level is the limit it is capped at, so it starts another pass only when capped at a higher limit.
+- **The surge watcher starts the pass** for a container capped now whose target is above the limit its pods run with. Its level is the limit it is capped at, so it starts another pass only when capped at a limit more than 10% higher, which every raise is and a limit the guard moved by a millicore is not.
 - **The trace** gains a `capped` stage on the side it ran, with the facts `cappedAtLimit` and, when the ceiling held it, `bounded: ceiling`. A DaemonSet's variants each read the caps of their node size (0016).
 
 ## Consequences

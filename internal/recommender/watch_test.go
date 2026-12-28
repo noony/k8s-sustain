@@ -165,15 +165,17 @@ func TestReached_ASurgeIsPastALevelMoreThanAFifthBelowIt(t *testing.T) {
 }
 
 // A capped container is past the level a pass saw only when it is capped at
-// a higher limit: one that stays capped at the limit a pass already saw, held
-// by the ceiling or ignored by its Policy, starts no other.
-func TestReached_ACapIsPastALowerLimitOnly(t *testing.T) {
+// a limit more than 10% above it, which every raise is: one that stays capped
+// at the limit a pass already saw, held by the ceiling or ignored by its
+// Policy, starts no other, nor does one whose limit the guard moved by a
+// millicore.
+func TestReached_ACapIsPastALimitMoreThanATenthLower(t *testing.T) {
 	answer := &watchAnswer{series: map[string]float64{"prod|Deployment|web|app|cpu|capped": 1.2}}
 	got, err := ReadWatch(context.Background(), answer)
 	if err != nil || len(got) != 1 {
 		t.Fatalf("ReadWatch = %v, %v, want one container", got, err)
 	}
-	for served, want := range map[float64]bool{1: true, 1.19: true, 1.2: false, 1.44: false} {
+	for served, want := range map[float64]bool{1: true, 1.09: true, 1.1: false, 1.199: false, 1.2: false, 1.44: false} {
 		if past := got[0].Past(served); past != want {
 			t.Errorf("capped at 1.2, past %v = %v, want %v", served, past, want)
 		}

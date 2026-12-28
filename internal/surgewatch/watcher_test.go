@@ -170,9 +170,10 @@ func TestWatcher_AContainerThatStaysAboveTriggersOnce(t *testing.T) {
 // A container capped at its limit starts one pass of its Policy, however long
 // it stays capped there: one the raise's ceiling holds, or whose Policy
 // ignores caps, gets no higher limit from a pass. It starts another only when
-// it is capped at a higher limit, by however little, and none when it is
-// capped at a lower one. A container whose pods already run with the raised
-// limit is not in the answer at all: the query leaves it out.
+// it is capped at a limit more than 10% higher, as after a raise, and none
+// when the limit moved by less or is a lower one. A container whose pods
+// already run with the raised limit is not in the answer at all: the query
+// leaves it out.
 func TestWatcher_ACappedContainerTriggersOncePerLimit(t *testing.T) {
 	w := newWatch(t, recommendation("web", "p"))
 	at := func(cores float64) levels { return levels{"prod/Deployment/web/app/cpu/capped": cores} }
@@ -184,7 +185,9 @@ func TestWatcher_ACappedContainerTriggersOncePerLimit(t *testing.T) {
 	wantSent(t, "capped at the 1.2 it was raised to", w.minute(at(1.2)), "p")
 	wantSent(t, "the next hour capped there", w.minutes(60, at(1.2)))
 	wantSent(t, "capped at a lower limit", w.minutes(5, at(1)))
-	wantSent(t, "capped at 1.21", w.minute(at(1.21)), "p")
+	wantSent(t, "capped a millicore higher", w.minutes(5, at(1.201)))
+	wantSent(t, "capped at 1.3, less than a tenth higher", w.minutes(5, at(1.3)))
+	wantSent(t, "capped at 1.33", w.minute(at(1.33)), "p")
 
 	if !slices.Equal(w.triggered, []string{"cpu", "cpu", "cpu"}) {
 		t.Errorf("counted %v, want three triggers for cpu", w.triggered)
