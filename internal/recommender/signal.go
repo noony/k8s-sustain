@@ -14,13 +14,14 @@ import (
 )
 
 // A signal is an observed input that contributes one stage to a
-// Recommendation, on the request side or the limit side. It owns everything about that input: the Policy settings it
-// reads, the PromQL that reads it for a shard of identities and what that
-// costs, how samples become its values, of a type of its own, whether an
-// identity can be recommended without them, whether they excuse an identity's
-// age, its stage and trace entry, and what it needs from Prometheus.
-// PromInputs fetches every signal in signals and Compute runs their stages,
-// so adding a signal is adding its module and listing it.
+// Recommendation, on the request side or the limit side. It owns everything
+// about that input: the Policy settings it reads, the PromQL that reads it
+// for a shard of identities and what that costs, how samples become its
+// values, of a type of its own, whether an identity can be recommended
+// without them, whether they excuse an identity's age, its stage and trace
+// entry, and what it needs from Prometheus. PromInputs fetches every signal
+// in signals and Compute runs their stages, so adding a signal is adding its
+// module and listing it.
 type signal interface {
 	// name labels the signal in errors and logs.
 	name() string
@@ -107,9 +108,9 @@ var signals = []signal{cpuUsage, memoryUsage, cpuSurge, memorySurge, oomFloor{},
 // provide it: hack/signalcontract fails when a rule is missing, aggregates by
 // other labels or evaluates at another interval, when it or a rule it computes
 // through has no promtool fixture, when a history rule's or a pod rule's
-// fixture shows it losing one of Labels, when a raw metric it rests on is dropped by the
-// bundled scrape keep-lists, and when the bundled cAdvisor scrape merges the
-// instances of a container in a metric read per instance.
+// fixture shows it losing one of Labels, when a raw metric it rests on is
+// dropped by the bundled scrape keep-lists, and when the bundled cAdvisor
+// scrape merges the instances of a container in a metric read per instance.
 type PromContract struct {
 	Signal string
 	// Rules are the recording rules the signal's query reads.
