@@ -17,8 +17,9 @@
 # The CPU request has no headroom so that nothing else raises the kept limit:
 # with headroom, a request read at the limit lands above it and the guard
 # lifts the limit to the request, at every pass. For the same reason busy's
-# limit can end a few millicores above 400m, when its usage reads above its
-# limit.
+# limit does not rest at 400m: its usage reads a fraction of a millicore above
+# its limit, the request rounds up to the next one and the guard follows,
+# about a millicore every few minutes over this 10-minute window.
 #
 # Needs in-place pod resize (Kubernetes >= 1.33): a change to limits alone
 # never evicts a pod, so without it the raise waits for the pod's replacement.
