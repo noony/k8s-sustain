@@ -150,7 +150,7 @@ var (
 
 	surgeTriggersTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "k8s_sustain_surge_triggers_total",
-		Help: "Policy passes the surge watcher started ahead of the reconcile interval, by the resource a container rose on. A pass started for rises on both resources counts once under each.",
+		Help: "Policy passes the surge watcher started ahead of the reconcile interval, by the resource a container rose on or was capped on. A pass started for both resources counts once under each.",
 	}, []string{"resource"})
 
 	surgeWatchFailuresTotal = prometheus.NewCounter(prometheus.CounterOpts{
@@ -205,8 +205,8 @@ func SetOOMCacheEntries(n int) {
 	oomCacheEntries.Set(float64(n))
 }
 
-// CountSurgeTrigger counts one pass the surge watcher started for a rise on
-// resource.
+// CountSurgeTrigger counts one pass the surge watcher started for a rise or
+// a cap on resource.
 func CountSurgeTrigger(resource string) {
 	surgeTriggersTotal.WithLabelValues(resource).Inc()
 }

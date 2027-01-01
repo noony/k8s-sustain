@@ -85,6 +85,11 @@ and busy-loops a tunable fraction of one core, controlled by env vars:
 - `LOAD_PHASES` — `"duty:secs,duty:secs,..."` schedule, used by `stepped`
   to alternate between low and high load and by `surge` to rise once.
 
+A few scenarios ship a generator of their own: the OOM ones a quiet baseline
+then a burst, [`cpu-at-limit`](#cpu-at-limit) processes that burn a fixed CPU
+time each second, [`memory-near-limit`](#memory-near-limit) an allocation
+that grows a MiB at a time.
+
 This replaces `polinux/stress` because Kubernetes requires
 `requests.cpu <= limits.cpu`, so we cannot cgroup-throttle `stress`'s
 full-core workers below the request — the partial-load Python loop lets
@@ -191,6 +196,84 @@ make test-kind-up RECONCILE=5m SURGE_TRIGGER=false   # every rise waits for the 
 
 With the trigger on, the controller logs `Surge trigger sent` with the Policy
 and counts the pass in `k8s_sustain_surge_triggers_total`.
+
+### `cpu-at-limit`
+
+One Deployment with two containers, under a Policy that keeps the CPU limit
+(`keepLimit`) and gives the CPU request no headroom. It shows a limit raised
+for a [capped](../concepts/recommendation-pipeline.md#capped) container, and
+only for one.
+
+| Container | Load | Expected |
+|---|---|---|
+| `busy` | always runnable, under a `200m` limit: it uses its whole limit, whatever it is | limit `240m`, `288m`, `346m`, then `400m` and no further; the request follows usage, ~`200m` then each limit in turn |
+| `threaded` | four processes that each burn 60ms of CPU at the top of every second, ~`240m`, under a `500m` limit | throttled in about half of its periods, never capped: limit `500m`, request ~`240m` |
+
+The first step comes about 10 minutes after the pod starts, once the workload
+is old enough to be recommended, and the next ones about 5 minutes apart:
+each needs the container at its new limit for 4 of 5 minutes. `busy`'s limit
+stops at twice the `200m` it declares. It can end a few millicores above
+`400m` when its usage reads above its limit: the request then lands above the
+limit and the guard lifts the limit to it.
+
+The scenario needs [in-place resize](../concepts/in-place-updates.md): a
+change to limits alone never evicts a pod.
+
+```bash
+# keepLimit 200m, then capped: cappedAtLimit is the limit before it, and
+# bounded: ceiling once it reads 400m
+kubectl get wlrec -n scenario-cpu-at-limit deployment-stress \
+  -o jsonpath='{.status.trace.busy.cpu.limit}'
+
+# keepLimit 500m alone
+kubectl get wlrec -n scenario-cpu-at-limit deployment-stress \
+  -o jsonpath='{.status.trace.threaded.cpu.limit}'
+
+# nr_throttled grows by 4 or 5 a second
+kubectl exec -n scenario-cpu-at-limit deploy/stress -c threaded -- cat /sys/fs/cgroup/cpu.stat
+```
+
+The [surge watcher](../concepts/architecture.md#surge-watcher) starts a pass
+each time `busy` is capped at a new limit. The last one, at `400m`, raises
+nothing, and none follows it. As for [`surge`](#surge), install with
+`RECONCILE=5m` to see it.
+
+### `memory-near-limit`
+
+One Deployment under a Policy that keeps the memory limit (`keepLimit`) and
+gives the memory request no headroom. The container holds 100MiB, then 1MiB
+more every minute up to 150MiB, about 8Mi of interpreter on top, under a
+`128Mi` limit: left alone it is killed about 20 minutes after it starts.
+
+**Expected**, in minutes after the pod starts:
+
+- About minute 8 the working set passes 90% of `128Mi`: the container is
+  [capped](../concepts/recommendation-pipeline.md#capped).
+- About minute 10, once the workload is old enough to be recommended, the
+  limit is raised to ~`154Mi`.
+- About minute 30 the working set passes 90% of ~`154Mi`, and the limit is
+  raised to ~`184Mi` within a minute or two.
+- From minute 50 the working set stays at ~`158Mi`, 86% of the limit: nothing
+  more is raised.
+- The container is never killed: `RESTARTS` stays `0`.
+
+The scenario needs [in-place resize](../concepts/in-place-updates.md):
+without it the raise waits for the pod's replacement, and the kill comes
+first.
+
+```bash
+kubectl get pods -n scenario-memory-near-limit
+
+# keepLimit 128Mi, then capped with cappedAtLimit 128Mi (later ~154Mi)
+kubectl get wlrec -n scenario-memory-near-limit deployment-stress \
+  -o jsonpath='{.status.trace.stress.memory.limit}'
+
+kubectl get pod -n scenario-memory-near-limit -l app=stress \
+  -o jsonpath='{.items[0].spec.containers[0].resources}{"\n"}'
+
+# how much the generator holds
+kubectl logs -n scenario-memory-near-limit deploy/stress --tail=1
+```
 
 ### `hpa`
 
@@ -547,6 +630,9 @@ The `oom-kill` workload under a Policy that keeps the memory limit
 raised after the first kill (about 133Mi), so the container stops being
 killed once the limit follows the request. The OOM floor lifts the memory
 request above the limit the container keeps, so the limit has to follow it.
+The working set then stays under 90% of the raised limit, so the container is
+not [capped](../concepts/recommendation-pipeline.md#capped) at it and the
+guard alone sets the limit.
 
 **Expected:**
 
@@ -867,7 +953,10 @@ One Deployment in a namespace whose LimitRange caps a container at `200m` /
 `512Mi`, allows a limit of at most twice its request, and defaults limits of
 `200m` / `256Mi`. The container declares requests of `100m` / `128Mi` and no
 limit, and keeps a whole core busy, throttled at its `200m` limit. The policy
-sets `noLimit` on CPU and a memory limit of three times the request.
+sets `noLimit` on CPU and a memory limit of three times the request. The
+container is [capped](../concepts/recommendation-pipeline.md#capped) at that
+limit all along and nothing is raised for it: the Policy sets no CPU limit to
+raise, and the one the namespace defaults is its `max`.
 
 **Expected:**
 

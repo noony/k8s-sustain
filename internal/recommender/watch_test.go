@@ -26,8 +26,10 @@ func (a *watchAnswer) QueryByLabels(_ context.Context, query string, labels ...s
 
 // The watch query holds each resource's level against the request the pods
 // run with: more than 20% above it and more than the least increase a Policy
-// acts on by default, 10m CPU or 15Mi memory. Each condition's series name
-// their resource and condition.
+// acts on by default, 10m CPU or 15Mi memory. It holds the limit each
+// container is capped at, the highest among its pods, against the limit the
+// pods run with: capped while 1.2 times it is above that limit. Each
+// condition's series name their resource and condition.
 func TestWatchQuery(t *testing.T) {
 	const want = `label_replace(label_replace(` +
 		`(k8s_sustain:workload_held_pod_cpu:cores > 1.2 * k8s_sustain:container_cpu_requests_by_workload:cores)` +
@@ -37,7 +39,17 @@ func TestWatchQuery(t *testing.T) {
 		`label_replace(label_replace(` +
 		`(k8s_sustain:workload_max_pod_memory:bytes > 1.2 * k8s_sustain:container_memory_requests_by_workload:bytes)` +
 		` > k8s_sustain:container_memory_requests_by_workload:bytes + 15728640` +
-		`, "resource", "memory", "", ""), "condition", "surge", "", "")`
+		`, "resource", "memory", "", ""), "condition", "surge", "", "")` +
+		` or ` +
+		`label_replace(label_replace(` +
+		`max by (namespace, owner_kind, owner_name, container) (k8s_sustain:container_cpu_capped_limit:cores)` +
+		` > k8s_sustain:container_cpu_limits_by_workload:cores / 1.2` +
+		`, "resource", "cpu", "", ""), "condition", "capped", "", "")` +
+		` or ` +
+		`label_replace(label_replace(` +
+		`max by (namespace, owner_kind, owner_name, container) (k8s_sustain:container_memory_capped_limit:bytes)` +
+		` > k8s_sustain:container_memory_limits_by_workload:bytes / 1.2` +
+		`, "resource", "memory", "", ""), "condition", "capped", "", "")`
 
 	if got := WatchQuery(); got != want {
 		t.Errorf("got  %s\nwant %s", got, want)
@@ -56,7 +68,7 @@ func TestWatch_ContractsDeclareTheRulesTheQueryReads(t *testing.T) {
 	var declared []string
 	for i, w := range watchedConditions {
 		c := contracts[i]
-		if want := slices.Sorted(slices.Values(c.Rules)); !slices.Equal(rulesIn(w.expr), want) {
+		if want := slices.Sorted(slices.Values(slices.Concat(c.Rules, c.PodRules))); !slices.Equal(rulesIn(w.expr), want) {
 			t.Errorf("%s reads %v, its contract declares %v", c.Signal, rulesIn(w.expr), want)
 		}
 		if !slices.Equal(c.Labels, shardLabels) {
@@ -67,7 +79,7 @@ func TestWatch_ContractsDeclareTheRulesTheQueryReads(t *testing.T) {
 			t.Errorf("two watched conditions answer as %v", key)
 		}
 		seen[key] = true
-		declared = append(declared, c.Rules...)
+		declared = append(declared, slices.Concat(c.Rules, c.PodRules)...)
 	}
 	slices.Sort(declared)
 	if got := rulesIn(WatchQuery()); !slices.Equal(got, slices.Compact(declared)) {
@@ -88,6 +100,8 @@ func TestReadWatch(t *testing.T) {
 		"prod|Deployment|api|proxy|disk|surge":   3,
 		"prod|Deployment|api|cpu|surge":          3,
 		"batch|CronJob|report|main|memory|surge": 1 << 30,
+		"prod|Deployment|web|app|cpu|capped":     1,
+		"prod|Deployment|web|app|memory|capped":  256 << 20,
 	}}
 
 	got, err := ReadWatch(context.Background(), answer)
@@ -112,7 +126,9 @@ func TestReadWatch(t *testing.T) {
 	want := []row{
 		{promclient.WorkloadIdentity{Namespace: "batch", OwnerKind: "CronJob", OwnerName: "report"}, "main", "memory", "surge", 1 << 30},
 		{prodID("api"), "proxy", "cpu", "surge", 0.2},
+		{prodID("web"), "app", "cpu", "capped", 1},
 		{prodID("web"), "app", "cpu", "surge", 0.7},
+		{prodID("web"), "app", "memory", "capped", 256 << 20},
 		{prodID("web"), "app", "memory", "surge", 512 << 20},
 	}
 	if !slices.Equal(rows, want) {
@@ -145,5 +161,23 @@ func TestReached_ASurgeIsPastALevelMoreThanAFifthBelowIt(t *testing.T) {
 	}
 	if (Reached{Level: 5}).Past(1) {
 		t.Error("a container of no declared condition is past a level")
+	}
+}
+
+// A capped container is past the level a pass saw only when it is capped at
+// a limit more than 10% above it, which every raise is: one that stays capped
+// at the limit a pass already saw, held by the ceiling or ignored by its
+// Policy, starts no other, nor does one whose limit the guard moved by a
+// millicore.
+func TestReached_ACapIsPastALimitMoreThanATenthLower(t *testing.T) {
+	answer := &watchAnswer{series: map[string]float64{"prod|Deployment|web|app|cpu|capped": 1.2}}
+	got, err := ReadWatch(context.Background(), answer)
+	if err != nil || len(got) != 1 {
+		t.Fatalf("ReadWatch = %v, %v, want one container", got, err)
+	}
+	for served, want := range map[float64]bool{1: true, 1.09: true, 1.1: false, 1.199: false, 1.2: false, 1.44: false} {
+		if past := got[0].Past(served); past != want {
+			t.Errorf("capped at 1.2, past %v = %v, want %v", served, past, want)
+		}
 	}
 }

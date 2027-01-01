@@ -478,7 +478,7 @@ func TestWithDefaults(t *testing.T) {
 			want: sustainv1alpha1.ResourceConfig{
 				Window:   "168h",
 				Requests: sustainv1alpha1.ResourceRequestsConfig{Percentile: ptr.To[int32](95), Headroom: ptr.To[int32](0), SurgeHold: "24h"},
-				Limits:   sustainv1alpha1.ResourceLimitsConfig{KeepLimit: true},
+				Limits:   sustainv1alpha1.ResourceLimitsConfig{KeepLimit: true, WhenCapped: sustainv1alpha1.WhenCappedRaise},
 			},
 		},
 		{
@@ -486,12 +486,12 @@ func TestWithDefaults(t *testing.T) {
 			in: sustainv1alpha1.ResourceConfig{
 				Window:   "24h",
 				Requests: sustainv1alpha1.ResourceRequestsConfig{Percentile: ptr.To[int32](99), Headroom: ptr.To[int32](10), SurgeHold: "0"},
-				Limits:   sustainv1alpha1.ResourceLimitsConfig{RequestsLimitsRatio: &ratio},
+				Limits:   sustainv1alpha1.ResourceLimitsConfig{RequestsLimitsRatio: &ratio, WhenCapped: sustainv1alpha1.WhenCappedIgnore},
 			},
 			want: sustainv1alpha1.ResourceConfig{
 				Window:   "24h",
 				Requests: sustainv1alpha1.ResourceRequestsConfig{Percentile: ptr.To[int32](99), Headroom: ptr.To[int32](10), SurgeHold: "0"},
-				Limits:   sustainv1alpha1.ResourceLimitsConfig{RequestsLimitsRatio: &ratio},
+				Limits:   sustainv1alpha1.ResourceLimitsConfig{RequestsLimitsRatio: &ratio, WhenCapped: sustainv1alpha1.WhenCappedIgnore},
 			},
 		},
 		{
@@ -500,7 +500,7 @@ func TestWithDefaults(t *testing.T) {
 			want: sustainv1alpha1.ResourceConfig{
 				Window:   "168h",
 				Requests: sustainv1alpha1.ResourceRequestsConfig{KeepRequest: true},
-				Limits:   sustainv1alpha1.ResourceLimitsConfig{KeepLimit: true},
+				Limits:   sustainv1alpha1.ResourceLimitsConfig{KeepLimit: true, WhenCapped: sustainv1alpha1.WhenCappedRaise},
 			},
 		},
 	}

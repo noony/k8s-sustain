@@ -53,6 +53,7 @@ spec:
           maxAllowed: 4000m
         limits:
           keepLimitRequestRatio: true
+          whenCapped: Raise     # Ignore leaves a capped container's limit alone
         downsizeThreshold:
           percent: 5
           minDecrease: 10m
@@ -253,7 +254,7 @@ Configures recommendations for CPU and memory independently.
 
 #### `cpu.limits` / `memory.limits`
 
-At most one of the following fields may be set (enforced by CRD validation). If none is set, the existing limit is kept, as with `keepLimit`.
+At most one of the following strategies may be set (enforced by CRD validation). If none is set, the existing limit is kept, as with `keepLimit`.
 
 | Field | Type | Description |
 |-------|------|-------------|
@@ -262,6 +263,14 @@ At most one of the following fields may be set (enforced by CRD validation). If 
 | `equalsToRequest` | bool | Set the limit equal to the new request (Guaranteed QoS) |
 | `noLimit` | bool | Remove the limit entirely. Where a [LimitRange](../concepts/recommendation-pipeline.md#limitranges) in the workload's namespace sets a `max` or a `maxLimitRequestRatio` for the resource, or defaults a limit, the limit cannot be removed: it is set to the most permissive value the namespace admits instead |
 | `requestsLimitsRatio` | float64 | Set limit = request × ratio (e.g. `1.5` sets limit to 150% of request). Must be `>= 1`. |
+
+One more field sits beside the strategy:
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `whenCapped` | string | `Raise` | What a container [capped](../concepts/recommendation-pipeline.md#capped) at its limit of the resource gets: one whose CPU usage is at 95% of the limit or more in 4 of the last 5 minutes, or whose working set is at 90% of its memory limit or more. `Raise` lifts the limit to at least 1.2 times the highest limit the container was capped at in the last 24 h, never contributing more than twice what it starts from: a limit the container keeps stops at twice the one it declares, and a limit derived from the request is bounded by `requests.maxAllowed`. `Ignore` leaves the limit to the strategy. |
+
+How `Raise` gets the limit there depends on the strategy: a limit the container keeps (`keepLimit`, or `keepLimitRequestRatio` with no ratio to keep) is raised alone, the request left to usage; a limit derived from the request (`equalsToRequest`, `requestsLimitsRatio`, `keepLimitRequestRatio`) is raised through the request, which is floored at the target divided by the ratio; under `noLimit` there is nothing to raise. A container throttled below its limit is not capped, and a resource whose `keepRequest` is set is not sized at all. The raise ends 24 h after the container was last capped.
 
 Whatever the strategy, a limit never ends below the request: the API server rejects such a pod and such a resize, so a kept limit the new request outgrows (a surge, an OOM floor, headroom, `minAllowed` or autoscaler coordination can each push it there) is raised to the request. The request is never lowered to fit the limit. The `WorkloadRecommendation`'s trace records the raise as its `guard` stage. The webhook and the in-place resize hold the same line when they write a container: when the limit it would end up with is below its request — a limit kept from a pod whose running limit differs from its template, or a limit decrease applied while the [downsize threshold](#downsize-threshold) withholds the request's — they raise that limit to the request.
 

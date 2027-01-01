@@ -12,8 +12,9 @@ const (
 
 	// factFrom is the request before the stage rounded it.
 	factFrom = "from"
-	// factBounded names what stopped the stage rounding up, recorded when it
-	// rounded down or left the request as it was.
+	// factBounded names what held a stage's value under what it was going
+	// for: here what stopped the stage rounding up, recorded when it rounded
+	// down or left the request as it was.
 	factBounded = "bounded"
 
 	boundedByMaxAllowed = "maxAllowed"

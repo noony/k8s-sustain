@@ -14,13 +14,14 @@ import (
 )
 
 // A signal is an observed input that contributes one stage to a
-// Recommendation. It owns everything about that input: the Policy settings it
-// reads, the PromQL that reads it for a shard of identities and what that
-// costs, how samples become its values, of a type of its own, whether an
-// identity can be recommended without them, whether they excuse an identity's
-// age, its stage and trace entry, and what it needs from Prometheus.
-// PromInputs fetches every signal in signals and Compute runs their stages,
-// so adding a signal is adding its module and listing it.
+// Recommendation, on the request side or the limit side. It owns everything
+// about that input: the Policy settings it reads, the PromQL that reads it
+// for a shard of identities and what that costs, how samples become its
+// values, of a type of its own, whether an identity can be recommended
+// without them, whether they excuse an identity's age, its stage and trace
+// entry, and what it needs from Prometheus. PromInputs fetches every signal
+// in signals and Compute runs their stages, so adding a signal is adding its
+// module and listing it.
 type signal interface {
 	// name labels the signal in errors and logs.
 	name() string
@@ -52,11 +53,14 @@ type signal interface {
 	// declares, history and per-size rules included, named as its query
 	// returns it.
 	collect(samples []promclient.ShardSample) signalValues
-	// slot is where the signal's stage runs.
-	slot() slot
+	// slots are where the signal's stage runs: one slot, or one on each side
+	// of the chain for a signal that shapes the request or the limit, as the
+	// Policy's limit strategy lets it. The signal is fetched once either way.
+	slots() []slot
 	// contribute is the signal's value for the request of the container sc
 	// sizes, before headroom, or for its limit, and false when it has none
-	// for that container.
+	// for that container. A signal with a slot on each side tells them apart
+	// by sc.request.
 	contribute(sc stageContext) (contribution, bool)
 	// stage is the signal's trace entry for the value it contributed to the
 	// container sc sizes. determined says that value reached the final
@@ -89,18 +93,24 @@ type stageContext struct {
 	// autoscalerTarget is the averageUtilization, in percent, the identity's
 	// autoscaler targets on the resource: zero when none scales on it.
 	autoscalerTarget int32
+	// start is the value an adjuster raises, in cores or bytes: on the request
+	// side what the base signals set, before headroom, and on the limit side
+	// the limit the Policy's limit strategy set. Nil where there is none to
+	// raise, no base signal having contributed or the strategy having set no
+	// limit, and while the base signals contribute.
+	start *float64
 }
 
 // signals is every signal, in the order their stages run within a role.
-var signals = []signal{cpuUsage, memoryUsage, cpuSurge, memorySurge, oomFloor{}}
+var signals = []signal{cpuUsage, memoryUsage, cpuSurge, memorySurge, oomFloor{}, cpuCapped, memoryCapped}
 
 // PromContract is what one signal needs from Prometheus. The chart must
 // provide it: hack/signalcontract fails when a rule is missing, aggregates by
 // other labels or evaluates at another interval, when it or a rule it computes
-// through has no promtool fixture, when a history rule's fixture shows it
-// losing one of Labels, when a raw metric it rests on is dropped by the
-// bundled scrape keep-lists, and when the bundled cAdvisor scrape merges the
-// instances of a container in a metric read per instance.
+// through has no promtool fixture, when a history rule's or a pod rule's
+// fixture shows it losing one of Labels, when a raw metric it rests on is
+// dropped by the bundled scrape keep-lists, and when the bundled cAdvisor
+// scrape merges the instances of a container in a metric read per instance.
 type PromContract struct {
 	Signal string
 	// Rules are the recording rules the signal's query reads.
@@ -119,6 +129,10 @@ type PromContract struct {
 	// reads. That read sums each by Labels, so a history rule must keep every
 	// one of them and may keep more; it is not held to one aggregation.
 	HistoryRules []string
+	// PodRules are the recording rules the query reads per pod and
+	// aggregates by Labels itself. Like a history rule, each must keep every
+	// one of Labels and may keep more; it is not held to one aggregation.
+	PodRules []string
 	// CAdvisor and KubeStateMetrics are the raw metrics Rules compute from,
 	// through every rule they read in turn.
 	CAdvisor         []string
@@ -143,6 +157,7 @@ func PromContracts() []PromContract {
 			Interval:            c.Interval,
 			NodeSizeRules:       slices.Clone(c.NodeSizeRules),
 			HistoryRules:        slices.Clone(c.HistoryRules),
+			PodRules:            slices.Clone(c.PodRules),
 			CAdvisor:            slices.Clone(c.CAdvisor),
 			KubeStateMetrics:    slices.Clone(c.KubeStateMetrics),
 			CAdvisorPerInstance: slices.Clone(c.CAdvisorPerInstance),
@@ -190,7 +205,7 @@ type slot struct {
 func inSlot(sl slot) []signal {
 	var out []signal
 	for _, s := range signals {
-		if s.slot() == sl {
+		if slices.Contains(s.slots(), sl) {
 			out = append(out, s)
 		}
 	}
@@ -207,6 +222,12 @@ type contribution struct {
 	// anchors says the value justifies a request even with no usage behind
 	// it. A limit adjuster's never does.
 	anchors bool
+	// yields says the value is what the container may need, not what it was
+	// seen to use: it raises the request and stays out of the floor the node
+	// fit and the rounding to integer CPU never lower it below
+	// (docs/adr/0014), so a pod is still fitted to a node that holds what it
+	// uses.
+	yields bool
 }
 
 // observedContainers lists, sorted, every container any signal's values give

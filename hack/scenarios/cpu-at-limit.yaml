@@ -1,0 +1,175 @@
+# scenario: cpu-at-limit
+# expected: a CPU limit the Policy keeps is raised for the container capped at
+# it, in steps of 1.2, and stops at twice the limit the container declares.
+# One Deployment, two containers, both with a kept CPU limit:
+#
+#   busy      always runnable, so it uses its whole limit whatever it is.
+#             Limit 200m -> 240m -> 288m -> 346m -> 400m, then no further:
+#             the first step about 10 minutes after the pod starts, once the
+#             workload is old enough to be recommended, the next ones about
+#             5 minutes apart. The request follows usage: ~200m, then each
+#             limit in turn.
+#   threaded  four processes that each burn 60ms of CPU at the top of every
+#             second: ~240m, under a 500m limit. It is throttled in about
+#             half of its periods and never capped: its limit stays 500m, its
+#             request ~240m.
+#
+# The CPU request has no headroom so that nothing else raises the kept limit:
+# with headroom, a request read at the limit lands above it and the guard
+# lifts the limit to the request, at every pass. For the same reason busy's
+# limit does not rest at 400m: its usage reads a fraction of a millicore above
+# its limit, the request rounds up to the next one and the guard follows,
+# about a millicore every few minutes over this 10-minute window.
+#
+# Needs in-place pod resize (Kubernetes >= 1.33): a change to limits alone
+# never evicts a pod, so without it the raise waits for the pod's replacement.
+#
+# Verification:
+#   kubectl get wlrec -n scenario-cpu-at-limit deployment-stress \
+#     -o jsonpath='{.status.trace.busy.cpu.limit}'
+#   # → keepLimit 200m, then capped with cappedAtLimit the limit before it,
+#   #   and bounded: ceiling once it reads 400m
+#   kubectl get wlrec -n scenario-cpu-at-limit deployment-stress \
+#     -o jsonpath='{.status.trace.threaded.cpu.limit}'
+#   # → keepLimit 500m alone
+#   kubectl exec -n scenario-cpu-at-limit deploy/stress -c threaded -- cat /sys/fs/cgroup/cpu.stat
+#   # → nr_throttled grows by 4 or 5 a second
+
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: scenario-cpu-at-limit
+  labels:
+    k8s-sustain.io/scenario: cpu-at-limit
+---
+apiVersion: k8s.sustain.io/v1alpha1
+kind: Policy
+metadata:
+  name: scenario-cpu-at-limit
+spec:
+  selector:
+    namespaces: [scenario-cpu-at-limit]
+  rightSizing:
+    update:
+      types:
+        deployment: Ongoing
+    resourcesConfigs:
+      cpu:
+        window: __WINDOW__
+        requests:
+          percentile: 95
+        limits:
+          keepLimit: true
+      memory:
+        window: __WINDOW__
+        requests:
+          percentile: 95
+          headroom: 15
+        limits:
+          requestsLimitsRatio: 1.5
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: loadgen
+  namespace: scenario-cpu-at-limit
+data:
+  loadgen.py: |
+    import os, time
+    duty = float(os.environ.get('LOAD_DUTY', '0.2'))
+    mem_mb = int(os.environ.get('LOAD_MEM_MB', '50'))
+    buf = bytearray(mem_mb * 1024 * 1024)
+    for i in range(0, len(buf), 4096):
+        buf[i] = 1
+    period = 0.1
+    on = period * duty
+    off = period - on
+    while True:
+        s = time.monotonic()
+        while time.monotonic() - s < on:
+            pass
+        if off > 0:
+            time.sleep(off)
+  # Each worker burns a fixed amount of CPU time, not of wall time, so being
+  # throttled delays a burst without shrinking it: usage stays
+  # workers x burst / cycle however low the limit is, as long as the bursts
+  # fit in the cycle.
+  bursts.py: |
+    import os, time
+    workers = int(os.environ.get('LOAD_WORKERS', '4'))
+    burst_ms = float(os.environ.get('LOAD_BURST_MS', '60'))
+    cycle_s = float(os.environ.get('LOAD_CYCLE_S', '1'))
+    for _ in range(workers - 1):
+        if os.fork() == 0:
+            break
+    while True:
+        time.sleep(cycle_s - time.time() % cycle_s)
+        end = time.process_time() + burst_ms / 1000
+        while time.process_time() < end:
+            pass
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: stress
+  namespace: scenario-cpu-at-limit
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: stress
+  template:
+    metadata:
+      labels:
+        app: stress
+      annotations:
+        k8s.sustain.io/policy: scenario-cpu-at-limit
+    spec:
+      terminationGracePeriodSeconds: 5
+      containers:
+      - name: busy
+        image: python:3.12-alpine
+        command: ["python3", "/loadgen/loadgen.py"]
+        env:
+          - name: LOAD_DUTY
+            # Always runnable: a partial duty is timed on the wall clock and
+            # gets less than the limit once throttled.
+            value: "1.0"
+          - name: LOAD_MEM_MB
+            value: "50"
+        volumeMounts:
+          - name: loadgen
+            mountPath: /loadgen
+        resources:
+          requests:
+            cpu: 100m
+            memory: 64Mi
+          limits:
+            cpu: 200m
+            memory: 128Mi
+      - name: threaded
+        image: python:3.12-alpine
+        command: ["python3", "/loadgen/bursts.py"]
+        env:
+          - name: LOAD_WORKERS
+            value: "4"
+          - name: LOAD_BURST_MS
+            # 4 x 60ms a second is ~240m. Against the 50ms a 500m limit
+            # allows per 100ms period, each burst takes five periods.
+            value: "60"
+          - name: LOAD_CYCLE_S
+            value: "1"
+        volumeMounts:
+          - name: loadgen
+            mountPath: /loadgen
+        resources:
+          requests:
+            cpu: 100m
+            memory: 64Mi
+          limits:
+            cpu: 500m
+            memory: 128Mi
+      volumes:
+        - name: loadgen
+          configMap:
+            name: loadgen

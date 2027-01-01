@@ -1,0 +1,149 @@
+# Unit test for the per-size forms of the capped rules, the capped signals'
+# input for a DaemonSet's variants:
+# k8s_sustain:container_cpu_capped_limit_by_node_size:cores,
+# k8s_sustain:container_memory_capped_limit_by_node_size:bytes and their 24h
+# max, k8s_sustain:container_cpu_capped_limit_by_node_size_24h:cores and
+# k8s_sustain:container_memory_capped_limit_by_node_size_24h:bytes.
+#
+# Each capped-at limit of a DaemonSet's pod is recorded under the size of the
+# node the pod runs on while it is capped, so a pod replaced since still
+# counts for its size; a workload of another kind has no per-size series.
+#
+# 256Mi = 268435456, 512Mi = 536870912.
+rule_files:
+  - rules-only.yaml
+
+evaluation_interval: 1m
+
+group_eval_order:
+  - k8s_sustain.workload_mapping
+  - k8s_sustain.cpu_rates
+  - k8s_sustain.memory_rates
+  - k8s_sustain.capped
+
+tests:
+  - interval: 1m
+    input_series:
+      - series: 'kube_node_status_capacity{node="small-a",resource="cpu"}'
+        values: '8x60'
+      - series: 'kube_node_status_capacity{node="small-a",resource="memory"}'
+        values: '33339683635x60'
+      - series: 'kube_node_status_capacity{node="large",resource="cpu"}'
+        values: '64x60'
+      - series: 'kube_node_status_capacity{node="large",resource="memory"}'
+        values: '270582939648x60'
+
+      # DaemonSet agent. Its pod on the small node is held at its half-core
+      # limit and near its 256Mi limit until it is replaced at minute 20, by a
+      # pod that is neither. Its pod on the large node is held at one core
+      # from minute 10 and stays far from its 512Mi.
+      - series: 'kube_pod_owner{namespace="kube-system",pod="agent-a",owner_kind="DaemonSet",owner_name="agent",owner_is_controller="true"}'
+        values: '1x19 stale'
+      - series: 'kube_pod_info{namespace="kube-system",pod="agent-a",node="small-a"}'
+        values: '1x19 stale'
+      - series: 'k8s_sustain:container_cpu_usage_by_workload:rate1m{namespace="kube-system",pod="agent-a",container="agent",owner_kind="DaemonSet",owner_name="agent"}'
+        values: '0.5x19 stale'
+      - series: 'kube_pod_container_resource_limits{namespace="kube-system",pod="agent-a",container="agent",resource="cpu",unit="core",node="small-a"}'
+        values: '0.5x19 stale'
+      - series: 'k8s_sustain:container_memory_by_workload:bytes{namespace="kube-system",pod="agent-a",container="agent",owner_kind="DaemonSet",owner_name="agent"}'
+        values: '262144000x19 stale'
+      - series: 'container_spec_memory_limit_bytes{namespace="kube-system",pod="agent-a",container="agent",cgroup="k1",image="agent:v1",node="small-a"}'
+        values: '268435456x19 stale'
+
+      - series: 'kube_pod_owner{namespace="kube-system",pod="agent-b",owner_kind="DaemonSet",owner_name="agent",owner_is_controller="true"}'
+        values: '_x20 1x40'
+      - series: 'kube_pod_info{namespace="kube-system",pod="agent-b",node="small-a"}'
+        values: '_x20 1x40'
+      - series: 'k8s_sustain:container_cpu_usage_by_workload:rate1m{namespace="kube-system",pod="agent-b",container="agent",owner_kind="DaemonSet",owner_name="agent"}'
+        values: '_x20 0.1x40'
+      - series: 'kube_pod_container_resource_limits{namespace="kube-system",pod="agent-b",container="agent",resource="cpu",unit="core",node="small-a"}'
+        values: '_x20 0.6x40'
+      - series: 'k8s_sustain:container_memory_by_workload:bytes{namespace="kube-system",pod="agent-b",container="agent",owner_kind="DaemonSet",owner_name="agent"}'
+        values: '_x20 104857600x40'
+      - series: 'container_spec_memory_limit_bytes{namespace="kube-system",pod="agent-b",container="agent",cgroup="k1",image="agent:v1",node="small-a"}'
+        values: '_x20 322961408x40'
+
+      - series: 'kube_pod_owner{namespace="kube-system",pod="agent-l",owner_kind="DaemonSet",owner_name="agent",owner_is_controller="true"}'
+        values: '1x60'
+      - series: 'kube_pod_info{namespace="kube-system",pod="agent-l",node="large"}'
+        values: '1x60'
+      - series: 'k8s_sustain:container_cpu_usage_by_workload:rate1m{namespace="kube-system",pod="agent-l",container="agent",owner_kind="DaemonSet",owner_name="agent"}'
+        values: '0.2x9 1x50'
+      - series: 'kube_pod_container_resource_limits{namespace="kube-system",pod="agent-l",container="agent",resource="cpu",unit="core",node="large"}'
+        values: '1x60'
+      - series: 'k8s_sustain:container_memory_by_workload:bytes{namespace="kube-system",pod="agent-l",container="agent",owner_kind="DaemonSet",owner_name="agent"}'
+        values: '104857600x60'
+      - series: 'container_spec_memory_limit_bytes{namespace="kube-system",pod="agent-l",container="agent",cgroup="k1",image="agent:v1",node="large"}'
+        values: '536870912x60'
+
+      # A Deployment's pod on the large node, capped on both resources.
+      - series: 'kube_pod_owner{namespace="shop",pod="web-7d4-a",owner_kind="ReplicaSet",owner_name="web-7d4",owner_is_controller="true"}'
+        values: '1x60'
+      - series: 'kube_replicaset_owner{namespace="shop",replicaset="web-7d4",owner_kind="Deployment",owner_name="web",owner_is_controller="true"}'
+        values: '1x60'
+      - series: 'kube_pod_info{namespace="shop",pod="web-7d4-a",node="large"}'
+        values: '1x60'
+      - series: 'k8s_sustain:container_cpu_usage_by_workload:rate1m{namespace="shop",pod="web-7d4-a",container="app",owner_kind="Deployment",owner_name="web"}'
+        values: '2x60'
+      - series: 'kube_pod_container_resource_limits{namespace="shop",pod="web-7d4-a",container="app",resource="cpu",unit="core",node="large"}'
+        values: '2x60'
+      - series: 'k8s_sustain:container_memory_by_workload:bytes{namespace="shop",pod="web-7d4-a",container="app",owner_kind="Deployment",owner_name="web"}'
+        values: '262144000x60'
+      - series: 'container_spec_memory_limit_bytes{namespace="shop",pod="web-7d4-a",container="app",cgroup="k1",image="app:v1",node="large"}'
+        values: '268435456x60'
+
+    promql_expr_test:
+      - expr: k8s_sustain:container_cpu_capped_limit_by_node_size:cores
+        eval_time: 5m
+        exp_samples:
+          - labels: 'k8s_sustain:container_cpu_capped_limit_by_node_size:cores{container="agent",namespace="kube-system",node_size="8c-31Gi",owner_kind="DaemonSet",owner_name="agent",pod="agent-a"}'
+            value: 0.5
+      - expr: k8s_sustain:container_memory_capped_limit_by_node_size:bytes
+        eval_time: 5m
+        exp_samples:
+          - labels: 'k8s_sustain:container_memory_capped_limit_by_node_size:bytes{container="agent",namespace="kube-system",node_size="8c-31Gi",owner_kind="DaemonSet",owner_name="agent",pod="agent-a"}'
+            value: 268435456
+      - expr: k8s_sustain:container_cpu_capped_limit_by_node_size_24h:cores
+        eval_time: 5m
+        exp_samples:
+          - labels: 'k8s_sustain:container_cpu_capped_limit_by_node_size_24h:cores{container="agent",namespace="kube-system",node_size="8c-31Gi",owner_kind="DaemonSet",owner_name="agent"}'
+            value: 0.5
+
+      # Each size holds the limit its own pods were capped at, the replaced
+      # pod's included.
+      - expr: k8s_sustain:container_cpu_capped_limit_by_node_size:cores
+        eval_time: 40m
+        exp_samples:
+          - labels: 'k8s_sustain:container_cpu_capped_limit_by_node_size:cores{container="agent",namespace="kube-system",node_size="64c-252Gi",owner_kind="DaemonSet",owner_name="agent",pod="agent-l"}'
+            value: 1
+      - expr: k8s_sustain:container_cpu_capped_limit_by_node_size_24h:cores
+        eval_time: 40m
+        exp_samples:
+          - labels: 'k8s_sustain:container_cpu_capped_limit_by_node_size_24h:cores{container="agent",namespace="kube-system",node_size="8c-31Gi",owner_kind="DaemonSet",owner_name="agent"}'
+            value: 0.5
+          - labels: 'k8s_sustain:container_cpu_capped_limit_by_node_size_24h:cores{container="agent",namespace="kube-system",node_size="64c-252Gi",owner_kind="DaemonSet",owner_name="agent"}'
+            value: 1
+      - expr: k8s_sustain:container_memory_capped_limit_by_node_size:bytes
+        eval_time: 40m
+        exp_samples: []
+      - expr: k8s_sustain:container_memory_capped_limit_by_node_size_24h:bytes
+        eval_time: 40m
+        exp_samples:
+          - labels: 'k8s_sustain:container_memory_capped_limit_by_node_size_24h:bytes{container="agent",namespace="kube-system",node_size="8c-31Gi",owner_kind="DaemonSet",owner_name="agent"}'
+            value: 268435456
+
+      # The all-nodes rules hold the highest limit capped at on any node.
+      - expr: k8s_sustain:container_cpu_capped_limit_24h:cores
+        eval_time: 40m
+        exp_samples:
+          - labels: 'k8s_sustain:container_cpu_capped_limit_24h:cores{container="agent",namespace="kube-system",owner_kind="DaemonSet",owner_name="agent"}'
+            value: 1
+          - labels: 'k8s_sustain:container_cpu_capped_limit_24h:cores{container="app",namespace="shop",owner_kind="Deployment",owner_name="web"}'
+            value: 2
+      - expr: k8s_sustain:container_memory_capped_limit_24h:bytes
+        eval_time: 40m
+        exp_samples:
+          - labels: 'k8s_sustain:container_memory_capped_limit_24h:bytes{container="agent",namespace="kube-system",owner_kind="DaemonSet",owner_name="agent"}'
+            value: 268435456
+          - labels: 'k8s_sustain:container_memory_capped_limit_24h:bytes{container="app",namespace="shop",owner_kind="Deployment",owner_name="web"}'
+            value: 268435456

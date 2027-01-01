@@ -1,8 +1,8 @@
 // Package surgewatch starts a Policy's pass when one of its containers has
 // reached a level its pods do not run for, instead of leaving the rise to the
-// reconcile interval: a surge above the request, read from Prometheus once a
-// minute. It reads no Policy and no workload, only the identity's
-// WorkloadRecommendation to find the Policy to send.
+// reconcile interval: a surge above the request, or a cap at the limit, read
+// from Prometheus once a minute. It reads no Policy and no workload, only the
+// identity's WorkloadRecommendation to find the Policy to send.
 package surgewatch
 
 import (
@@ -62,12 +62,12 @@ type subject struct {
 // Policy governing each on Trigger.
 //
 // A pass cannot help every such container: its kind may never be resized, its
-// request may be held by a bound, its resize may stay deferred. So a container
-// starts a pass once per level, not once per tick: the watcher records the
-// level each was at when its Policy was sent, and sends again only for a
-// container with no record or one past its recorded level
-// (recommender.Reached.Past). The records live in memory: after a restart
-// each Policy with such a container gets one pass.
+// request may be held by a bound, its resize may stay deferred, its limit may
+// be raised as far as it goes. So a container starts a pass once per level,
+// not once per tick: the watcher records the level each was at when its
+// Policy was sent, and sends again only for a container with no record or one
+// past its recorded level (recommender.Reached.Past). The records live in
+// memory: after a restart each Policy with such a container gets one pass.
 type Watcher struct {
 	// Querier runs the watch query. Required.
 	Querier recommender.WatchQuerier
@@ -202,11 +202,14 @@ func (w *Watcher) send(ctx context.Context, at time.Time, policy string, standin
 		return
 	}
 	w.sent[policy] = at
+	// A container in two conditions, or on both resources, is one container.
+	containers := map[subject]struct{}{}
 	for _, s := range standings {
 		// Never lowered: a level a pass already saw starts no other.
 		w.served.Set(s.subject, max(s.served, s.reached.Level))
+		containers[subject{identity: s.subject.identity, container: s.subject.container}] = struct{}{}
 	}
-	logger.Info("Surge trigger sent", "containers", len(standings), "resources", rose)
+	logger.Info("Surge trigger sent", "containers", len(containers), "resources", rose)
 	if w.Triggered != nil {
 		for _, resource := range rose {
 			w.Triggered(resource)

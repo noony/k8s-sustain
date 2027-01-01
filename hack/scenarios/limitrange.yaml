@@ -7,6 +7,9 @@
 #     limit, so removing it would hand the pod the default back;
 #   - memory request ~180Mi, memory limit twice that (~360Mi), the LimitRange's
 #     ratio, though the Policy asks for three times the request.
+# The container is capped at its 200m limit all along, and nothing is raised
+# for it: the Policy sets no CPU limit to raise, and the one the namespace
+# defaults is its max.
 # `kubectl get wlrec -n scenario-limitrange -o yaml` shows a limitRange stage
 # in status.trace: on the CPU request and limit with `max: 200m`, on the
 # memory limit with `ratio: "2"`. The workload is never Blocked.

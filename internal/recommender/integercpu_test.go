@@ -322,6 +322,49 @@ func TestIntegerCPU_NeverRoundsBelowWhatTheContainerUses(t *testing.T) {
 	wantQuantity(t, "worker", res.Recs["worker"].CPURequest, "2")
 }
 
+// A request raised for a cap is rounded like any other: a container declaring
+// 2 CPUs and capped at them goes to 3, under both strategies the Policy may
+// use, and the limit follows.
+func TestIntegerCPU_ARequestRaisedForACapIsRounded(t *testing.T) {
+	for name, limits := range integerCPUStrategies {
+		t.Run(name, func(t *testing.T) {
+			id := &inventory.Identity{Key: fitKey, Containers: []corev1.Container{cores("app", "2", "2")}}
+
+			res := computeOn(t, largest("16", "64Gi"), keepingIntegerCPU(sustainv1alpha1.ResourceRequestsConfig{}, limits), id,
+				recommender.WithCPUUsage(promclient.ContainerValues{"app": 1.9}),
+				recommender.WithCPUCapped(promclient.ContainerValues{"app": 2}))
+
+			wantQuantity(t, "request", res.Recs["app"].CPURequest, "3")
+			wantQuantity(t, "limit", res.Recs["app"].CPULimit, "3")
+			if st, ok := integerCPUStage(res.Traces["app"]); !ok || !maps.Equal(st.Facts, map[string]string{"from": "2400m"}) {
+				t.Errorf("integerCPU stage = %+v (%v), want it to round the 2400m the cap asked for", st, ok)
+			}
+		})
+	}
+}
+
+// A request raised for a cap yields to the node: where no node holds the
+// raise, the pod is fitted to the largest one, down to what its container was
+// seen to use and no further, instead of being left above every node.
+func TestNodeFit_ARequestRaisedForACapYieldsToTheNode(t *testing.T) {
+	id := &inventory.Identity{Key: fitKey, Containers: []corev1.Container{cores("app", "4", "4")}}
+	spec := sizingOf(corev1.ResourceCPU, sustainv1alpha1.ResourceRequestsConfig{}, sustainv1alpha1.ResourceLimitsConfig{EqualsToRequest: true})
+	values := []recommender.InputsOption{
+		recommender.WithCPUUsage(promclient.ContainerValues{"app": 3}),
+		recommender.WithCPUCapped(promclient.ContainerValues{"app": 4}),
+	}
+
+	roomy := computeOn(t, largest("16", "64Gi"), spec, id, values...)
+	wantQuantity(t, "request on a node that holds the raise", roomy.Recs["app"].CPURequest, "4800m")
+
+	tight := computeOn(t, largest("4500m", "64Gi"), spec, id, values...)
+	wantQuantity(t, "request on a node short of the raise", tight.Recs["app"].CPURequest, "4500m")
+	wantQuantity(t, "limit", tight.Recs["app"].CPULimit, "4500m")
+
+	short := computeOn(t, largest("2", "64Gi"), spec, id, values...)
+	wantQuantity(t, "request on a node short of the usage", short.Recs["app"].CPURequest, "4800m")
+}
+
 // Of the nodes that hold the pod, the one with room for the rounding is the
 // one it is fitted to: a node short of CPU and rich in memory does not keep a
 // container from its integer CPU while another node holds it rounded.

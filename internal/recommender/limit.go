@@ -22,6 +22,13 @@ const (
 
 const factRatio = "ratio"
 
+// limitBumpFactor lifts a memory request above the limit the kernel killed
+// its container at, and a limit above the one its container is capped at.
+// 1.20 matches VPA's MemoryBumpUpRatio: large enough to escape that limit,
+// small enough to converge quickly when the workload's real need sits just
+// above it.
+const limitBumpFactor = 1.20
+
 type limit struct {
 	// value is the limit, nil for none.
 	value   *resource.Quantity
@@ -51,7 +58,8 @@ func (l limit) stage(name string, facts map[string]string) sustainv1alpha1.Trace
 
 // limitChain runs the limit of res of the container sc sizes through its
 // stages: the Policy's limit strategy applied to sc's final request, the limit
-// adjusters, the namespace's LimitRanges (boundLimit), then the guard. A limit
+// adjusters, which start from the limit it set, the namespace's LimitRanges
+// (boundLimit), then the guard. A limit
 // below the request, derived or the container's own, is rejected by the
 // apiserver, so the guard raises it to the request; the request is never
 // capped instead, as it may carry the OOM floor (docs/adr/0005). The guard
@@ -63,6 +71,11 @@ func limitChain(res resourceKind, sc stageContext) (limit, []sustainv1alpha1.Tra
 	l, facts := s.limit(limitBasis{res: res, request: request, current: sc.container.Resources, cfg: cfg})
 	stages := []sustainv1alpha1.TraceStage{l.stage(s.name, facts)}
 
+	sc.start = nil
+	if l.value != nil {
+		set := res.value(*l.value)
+		sc.start = &set
+	}
 	raised := contributionsTo(sc, res, limitAdjuster)
 	winner := -1
 	for i, ct := range raised {
@@ -106,6 +119,11 @@ type limitStrategy struct {
 	name   string
 	chosen func(sustainv1alpha1.ResourceLimitsConfig) bool
 	limit  func(limitBasis) (limit, map[string]string)
+	// follows is the ratio by which the strategy's limit follows the request,
+	// and false where it does not; nil for a strategy whose limit never does,
+	// keeping the container's own or setting none. A limit that follows the
+	// request cannot be raised alone: what raises it raises the request.
+	follows func(limitBasis) (float64, bool)
 }
 
 // limitStrategies is every limit strategy. A Policy chooses at most one, so
@@ -129,6 +147,7 @@ var limitStrategies = []limitStrategy{
 			q := b.request.DeepCopy()
 			return limit{value: &q, set: true}, nil
 		},
+		follows: func(limitBasis) (float64, bool) { return 1, true },
 	},
 	{
 		name:   stageRequestsLimitsRatio,
@@ -136,17 +155,19 @@ var limitStrategies = []limitStrategy{
 		limit: func(b limitBasis) (limit, map[string]string) {
 			return ratioLimit(b.request, *b.cfg.RequestsLimitsRatio)
 		},
+		follows: func(b limitBasis) (float64, bool) { return *b.cfg.RequestsLimitsRatio, true },
 	},
 	{
 		name:   stageKeepLimitRequestRatio,
 		chosen: func(cfg sustainv1alpha1.ResourceLimitsConfig) bool { return cfg.KeepLimitRequestRatio },
 		limit: func(b limitBasis) (limit, map[string]string) {
-			own, req := b.res.of(b.current.Limits), b.res.of(b.current.Requests)
-			if own == nil || req == nil {
+			ratio, ok := ownRatio(b)
+			if !ok {
 				return ownLimit(b)
 			}
-			return ratioLimit(b.request, float64(own.MilliValue())/float64(req.MilliValue()))
+			return ratioLimit(b.request, ratio)
 		},
+		follows: ownRatio,
 	},
 }
 
@@ -163,6 +184,28 @@ func strategyOf(cfg sustainv1alpha1.ResourceLimitsConfig) limitStrategy {
 
 func ownLimit(b limitBasis) (limit, map[string]string) {
 	return limit{value: b.res.of(b.current.Limits)}, nil
+}
+
+// ownRatio is the limit-to-request ratio the container declares, false when
+// it lacks either: there is none to keep, and the container keeps its limit.
+func ownRatio(b limitBasis) (float64, bool) {
+	own, req := b.res.of(b.current.Limits), b.res.of(b.current.Requests)
+	if own == nil || req == nil {
+		return 0, false
+	}
+	return float64(own.MilliValue()) / float64(req.MilliValue()), true
+}
+
+// limitFollows is the ratio by which the limit of res follows its request
+// under the limit strategy of the Policy sc holds, false where the limit does
+// not follow the request.
+func (sc stageContext) limitFollows(res resourceKind) (float64, bool) {
+	cfg := sc.config.Limits
+	s := strategyOf(cfg)
+	if s.follows == nil {
+		return 0, false
+	}
+	return s.follows(limitBasis{res: res, current: sc.container.Resources, cfg: cfg})
 }
 
 func ratioLimit(request resource.Quantity, ratio float64) (limit, map[string]string) {

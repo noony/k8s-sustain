@@ -2,6 +2,7 @@ package recommender
 
 import (
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -63,6 +64,9 @@ func TestLimit_Strategies(t *testing.T) {
 	}
 }
 
+// notStrategies are the fields of a Policy's limits that choose no strategy.
+var notStrategies = []string{"whenCapped"}
+
 // Every field of a Policy's limits chooses the strategy named after it, so a
 // field added to the API without its strategy fails here instead of falling
 // back to keepLimit, and WithDefaults makes keepLimit explicit only when no
@@ -72,6 +76,9 @@ func TestLimit_EveryLimitsFieldChoosesItsStrategy(t *testing.T) {
 	for i := range fields.NumField() {
 		f := fields.Field(i)
 		name, _, _ := strings.Cut(f.Tag.Get("json"), ",")
+		if slices.Contains(notStrategies, name) {
+			continue
+		}
 		t.Run(name, func(t *testing.T) {
 			var cfg sustainv1alpha1.ResourceLimitsConfig
 			v := reflect.ValueOf(&cfg).Elem().Field(i)

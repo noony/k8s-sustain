@@ -41,6 +41,10 @@ func parseShardQuery(q string) shardQuery {
 	switch {
 	case strings.Contains(q, promclient.MetricContainerOOMKills):
 		sq.signal = "kills"
+	case strings.Contains(q, promclient.MetricContainerCPUCappedLimit24hCores):
+		sq.signal = "cpuCapped"
+	case strings.Contains(q, promclient.MetricContainerMemoryCappedLimit24hBytes):
+		sq.signal = "memoryCapped"
 	case strings.Contains(q, "__name__"):
 		sq.signal = "oom"
 	case strings.Contains(q, "max_over_time("+promclient.MetricWorkloadHeldPodCPUCores):

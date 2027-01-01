@@ -158,6 +158,23 @@ spec:
                                   a multiple (>= 1) of the request.
                                 minimum: 1
                                 type: number
+                              whenCapped:
+                                description: 'WhenCapped says what a container capped
+                                  at its limit of the resource gets: its CPU usage
+                                  at 95% of the limit or more in 4 of the last 5 minutes,
+                                  or its working set at 90% of its memory limit or
+                                  more. Raise lifts the limit to at least 1.2 times
+                                  the highest limit the container was capped at in
+                                  the last 24h, and never contributes more than twice
+                                  what it starts from: a limit the container keeps
+                                  is raised alone, and a limit derived from the request
+                                  is raised through the request. Ignore leaves the
+                                  limit to the strategy. Defaults to Raise when unset.
+                                  A container without a limit is never capped.'
+                                enum:
+                                - Raise
+                                - Ignore
+                                type: string
                             type: object
                             x-kubernetes-validations:
                             - message: at most one of equalsToRequest, keepLimit,
@@ -315,6 +332,23 @@ spec:
                                   a multiple (>= 1) of the request.
                                 minimum: 1
                                 type: number
+                              whenCapped:
+                                description: 'WhenCapped says what a container capped
+                                  at its limit of the resource gets: its CPU usage
+                                  at 95% of the limit or more in 4 of the last 5 minutes,
+                                  or its working set at 90% of its memory limit or
+                                  more. Raise lifts the limit to at least 1.2 times
+                                  the highest limit the container was capped at in
+                                  the last 24h, and never contributes more than twice
+                                  what it starts from: a limit the container keeps
+                                  is raised alone, and a limit derived from the request
+                                  is raised through the request. Ignore leaves the
+                                  limit to the strategy. Defaults to Raise when unset.
+                                  A container without a limit is never capped.'
+                                enum:
+                                - Raise
+                                - Ignore
+                                type: string
                             type: object
                             x-kubernetes-validations:
                             - message: at most one of equalsToRequest, keepLimit,

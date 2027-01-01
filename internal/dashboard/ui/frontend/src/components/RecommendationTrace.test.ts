@@ -131,6 +131,35 @@ describe('RecommendationTrace', () => {
     expect(got['Limit within the LimitRange']).toEqual(['2000m · max: 2 · ratio: 1500m', '–'])
   })
 
+  it('names the capped stage by the side it raised, with the limit the container was capped at', () => {
+    const got = cells({
+      cpu: {
+        request: [{ stage: 'percentile', value: '400m' }],
+        limit: [
+          { stage: 'keepLimit', value: '1' },
+          { stage: 'capped', value: '1200m', facts: { cappedAtLimit: '1' } },
+        ],
+      },
+      memory: {
+        request: [
+          { stage: 'percentile', value: '100Mi' },
+          {
+            stage: 'capped',
+            value: '200Mi',
+            facts: { cappedAtLimit: '256Mi', bounded: 'ceiling', determined: 'true' },
+          },
+        ],
+        limit: [{ stage: 'equalsToRequest', value: '200Mi' }],
+      },
+    })
+
+    expect(got['Limit raised above the cap']).toEqual(['1200m · cappedAtLimit: 1', '–'])
+    expect(got['Request raised for a capped limit']).toEqual([
+      '–',
+      '200Mi · bounded: ceiling · cappedAtLimit: 256Mi · determined: true',
+    ])
+  })
+
   it('lists request stages then limit stages, each resource in its own order', () => {
     expect(
       stages({

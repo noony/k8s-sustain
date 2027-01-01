@@ -112,18 +112,24 @@ A [surge](recommendation-pipeline.md#surge) is read by a pass, and a pass runs e
 
 For each such container the watcher reads the identity's [`WorkloadRecommendation`](workload-recommendations.md) and sends the Policy it names (`spec.policy`) to the Policy reconciler, on the channel the [OOM watcher](#pod-oom-watcher) uses. It reads no Policy and no workload. An identity without a `WorkloadRecommendation`, and a [Conflicted](workload-recommendations.md#conflicted-identities) one, are skipped.
 
-A triggered pass is a whole pass of the Policy, and it does not replace the regular one. It cannot help every container above its request: a kind in `OnCreate` mode is never resized, a request can be held by `maxAllowed`, the [node fit](recommendation-pipeline.md#node-fit) or a LimitRange, a surge adds nothing on a resource the identity's autoscaler scales on, a resize can stay deferred. So a container starts a pass once per level it reaches, not once per minute:
+The same query returns a second condition: a container [capped](recommendation-pipeline.md#capped) at the limit its pods run with, which is slowed, or close to a kill, until a pass raises that limit:
 
-- The watcher remembers the level each container was at when its Policy was last sent. A container sends its Policy when it has no such record, or when its level is more than 20% above the recorded one
-- Sending a Policy records every container of that Policy above its request at that minute, whichever of them rose: the pass covers them all
+- capped now ([`k8s_sustain:container_cpu_capped_limit:cores`](../reference/recording-rules.md#k8s_sustaincontainer_cpu_capped_limitcores) and its memory counterpart), at the highest limit among the identity's capped pods
+- with 1.2 times that limit above the highest limit among the identity's pods ([`k8s_sustain:container_cpu_limits_by_workload:cores`](../reference/recording-rules.md#k8s_sustaincontainer_cpu_limits_by_workloadcores) and its memory counterpart). A container whose pods already declare the raised limit, which the kubelet has yet to apply, is left out
+- its level is the limit it is capped at. It sends its Policy again only when it is capped at a limit more than 10% above the recorded one, which every raise is: a container the [ceiling](recommendation-pipeline.md#capped) holds, one that fills any limit, and one whose Policy sets `whenCapped: Ignore` stay capped at the same limit, and start one pass instead of one every 2 minutes
+
+A triggered pass is a whole pass of the Policy. It takes the place of the pass the Policy was waiting for, and the next regular one comes a `--reconcile-interval` after it. It cannot help every container above its request or capped at its limit: a kind in `OnCreate` mode is never resized, a request can be held by `maxAllowed`, the [node fit](recommendation-pipeline.md#node-fit) or a LimitRange, a surge adds nothing on a resource the identity's autoscaler scales on, a resize can stay deferred. So a container starts a pass once per level it reaches, not once per minute:
+
+- The watcher remembers the level each container was at when its Policy was last sent, per resource and per condition. A container sends its Policy when it has no such record, or when its level is more than 20% above the recorded one for a surge, more than 10% for a cap
+- Sending a Policy records every container of that Policy in either condition at that minute, whichever of them rose: the pass covers them all
 - A Policy is sent at most once per 2 minutes. A container held back by that is not recorded, and sends its Policy a minute later
-- A record lasts while its container stays above its request and one hour after, so a level that crosses the threshold back and forth starts one pass. It is never lowered
-- The records are in memory. After a controller restart, each Policy with a container above its request gets one pass
+- A record lasts while its container stays in its condition and one hour after, so a level that crosses the threshold back and forth, or a container capped on and off at one limit, starts one pass. It is never lowered
+- The records are in memory. After a controller restart, each Policy with a container in either condition gets one pass
 - A trigger that finds the channel full is dropped and asked again a minute later. A query that fails is counted in `k8s_sustain_surge_watch_failures_total` and asked again a minute later. A triggered pass that fails is not retried by the watcher: the regular pass follows within the interval
 
 The watcher is on by default (`--surge-trigger`). It is not started under `--recommend-only`, nor on a cluster without [in-place resize](in-place-updates.md): there the answer to a rise is an eviction, which the regular pass still makes and nothing hurries. Each pass it starts is counted in [`k8s_sustain_surge_triggers_total`](../reference/metrics.md#surge-watcher).
 
-**Cost.** The watcher's own query reads four recording rules as instant vectors. A triggered pass fetches the inputs of every identity of its Policy, like any pass, so the trigger weighs most on a Policy with many identities: at most one more pass per 2 minutes, and only while its containers keep reaching new levels.
+**Cost.** The watcher's own query reads eight recording rules as instant vectors. A triggered pass fetches the inputs of every identity of its Policy, like any pass, so the trigger weighs most on a Policy with many identities: at most one more pass per 2 minutes, and only while its containers keep reaching new levels.
 
 ## Admission Webhook (`k8s-sustain webhook`)
 

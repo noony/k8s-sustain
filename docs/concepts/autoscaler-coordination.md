@@ -121,6 +121,15 @@ its load is up.
   then would lower the utilization the autoscaler reads; it would scale in,
   the contribution would end and the request fall back, in a loop.
 
+## Capped
+
+For the same reason, a container [capped](recommendation-pipeline.md#capped)
+at its limit gets no request raise on a resource the autoscaler targets on
+`averageUtilization`. A limit the container keeps is still raised: a limit is
+no part of the utilization the autoscaler reads. A limit derived from the
+request (`equalsToRequest`, `requestsLimitsRatio`, `keepLimitRequestRatio`)
+is not, since it could only be raised through the request.
+
 ## Detection rules
 
 - HPA matched by `scaleTargetRef`; `ScaledObject` by `spec.scaleTargetRef`.

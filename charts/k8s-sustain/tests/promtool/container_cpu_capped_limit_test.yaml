@@ -1,0 +1,272 @@
+# Unit test for k8s_sustain:container_cpu_at_limit:cores,
+# k8s_sustain:container_cpu_capped_limit:cores and
+# k8s_sustain:container_cpu_capped_limit_24h:cores: the CPU limit a container
+# is capped at, what the recommender raises its limit above.
+#
+# A container is capped when its one-minute rate is at 95% of the limit its
+# pod declares, or more, in 4 of the last 5 minutes.
+#
+# The first tests feed the rate rule the capped rules read,
+# k8s_sustain:container_cpu_usage_by_workload:rate1m, one value a minute, so
+# each case holds exactly the minutes it names. The last one runs the whole
+# chain from cAdvisor's counter.
+rule_files:
+  - rules-only.yaml
+
+evaluation_interval: 1m
+
+# promtool evaluates the groups of one instant in no fixed order unless told,
+# and these tests read the rules to the minute: a rule group evaluated before
+# the group it reads sees that group's previous evaluation.
+group_eval_order:
+  - k8s_sustain.workload_mapping
+  - k8s_sustain.cpu_rates
+  - k8s_sustain.capped
+
+tests:
+  # 94% of the limit is not at it, 96% is, from the fourth minute.
+  - interval: 1m
+    input_series:
+      - series: 'k8s_sustain:container_cpu_usage_by_workload:rate1m{namespace="shop",pod="under-0",container="app",owner_kind="StatefulSet",owner_name="under"}'
+        values: '0.94x30'
+      - series: 'kube_pod_container_resource_limits{namespace="shop",pod="under-0",container="app",resource="cpu",unit="core",node="node-1"}'
+        values: '1x30'
+      - series: 'k8s_sustain:container_cpu_usage_by_workload:rate1m{namespace="shop",pod="over-0",container="app",owner_kind="StatefulSet",owner_name="over"}'
+        values: '0.96x30'
+      - series: 'kube_pod_container_resource_limits{namespace="shop",pod="over-0",container="app",resource="cpu",unit="core",node="node-1"}'
+        values: '1x30'
+      # A container using three cores without a limit is never capped.
+      - series: 'k8s_sustain:container_cpu_usage_by_workload:rate1m{namespace="shop",pod="unlimited-0",container="app",owner_kind="StatefulSet",owner_name="unlimited"}'
+        values: '3x30'
+
+    promql_expr_test:
+      - expr: k8s_sustain:container_cpu_at_limit:cores
+        eval_time: 2m
+        exp_samples:
+          - labels: 'k8s_sustain:container_cpu_at_limit:cores{container="app",namespace="shop",owner_kind="StatefulSet",owner_name="over",pod="over-0"}'
+            value: 1
+      - expr: k8s_sustain:container_cpu_capped_limit:cores
+        eval_time: 2m
+        exp_samples: []
+      - expr: k8s_sustain:container_cpu_capped_limit:cores
+        eval_time: 3m
+        exp_samples:
+          - labels: 'k8s_sustain:container_cpu_capped_limit:cores{container="app",namespace="shop",owner_kind="StatefulSet",owner_name="over",pod="over-0"}'
+            value: 1
+      - expr: k8s_sustain:container_cpu_capped_limit:cores
+        eval_time: 20m
+        exp_samples:
+          - labels: 'k8s_sustain:container_cpu_capped_limit:cores{container="app",namespace="shop",owner_kind="StatefulSet",owner_name="over",pod="over-0"}'
+            value: 1
+      - expr: k8s_sustain:container_cpu_capped_limit_24h:cores
+        eval_time: 20m
+        exp_samples:
+          - labels: 'k8s_sustain:container_cpu_capped_limit_24h:cores{container="app",namespace="shop",owner_kind="StatefulSet",owner_name="over"}'
+            value: 1
+
+  # 4 of the last 5 minutes, a missing minute counting as one not at the
+  # limit.
+  - interval: 1m
+    input_series:
+      # At the limit for minutes 10 to 12: three minutes are never enough.
+      - series: 'k8s_sustain:container_cpu_usage_by_workload:rate1m{namespace="shop",pod="three-0",container="app",owner_kind="StatefulSet",owner_name="three"}'
+        values: '0.5x9 1x2 0.5x20'
+      - series: 'kube_pod_container_resource_limits{namespace="shop",pod="three-0",container="app",resource="cpu",unit="core",node="node-1"}'
+        values: '1x32'
+      # At the limit for minutes 10 to 13: capped at minutes 13 and 14, while
+      # four of the last five minutes are in them.
+      - series: 'k8s_sustain:container_cpu_usage_by_workload:rate1m{namespace="shop",pod="four-0",container="app",owner_kind="StatefulSet",owner_name="four"}'
+        values: '0.5x9 1x3 0.5x20'
+      - series: 'kube_pod_container_resource_limits{namespace="shop",pod="four-0",container="app",resource="cpu",unit="core",node="node-1"}'
+        values: '1x33'
+      # At the limit for minutes 10, 11, 13 and 14, under it at minute 12:
+      # capped at minute 14.
+      - series: 'k8s_sustain:container_cpu_usage_by_workload:rate1m{namespace="shop",pod="dip-0",container="app",owner_kind="StatefulSet",owner_name="dip"}'
+        values: '0.5x9 1x1 0.5 1x1 0.5x20'
+      - series: 'kube_pod_container_resource_limits{namespace="shop",pod="dip-0",container="app",resource="cpu",unit="core",node="node-1"}'
+        values: '1x35'
+      # The same with no rate recorded at minute 12.
+      - series: 'k8s_sustain:container_cpu_usage_by_workload:rate1m{namespace="shop",pod="gap-0",container="app",owner_kind="StatefulSet",owner_name="gap"}'
+        values: '0.5x9 1x1 stale 1x1 0.5x20'
+      - series: 'kube_pod_container_resource_limits{namespace="shop",pod="gap-0",container="app",resource="cpu",unit="core",node="node-1"}'
+        values: '1x35'
+      # At the limit for minutes 10 and 11, no rate at minutes 12 and 13, at
+      # the limit at minute 14: three minutes of five.
+      - series: 'k8s_sustain:container_cpu_usage_by_workload:rate1m{namespace="shop",pod="gaps-0",container="app",owner_kind="StatefulSet",owner_name="gaps"}'
+        values: '0.5x9 1x1 stale _ 1 0.5x20'
+      - series: 'kube_pod_container_resource_limits{namespace="shop",pod="gaps-0",container="app",resource="cpu",unit="core",node="node-1"}'
+        values: '1x35'
+
+    promql_expr_test:
+      - expr: max_over_time(k8s_sustain:container_cpu_capped_limit:cores{owner_name="three"}[30m])
+        eval_time: 30m
+        exp_samples: []
+      - expr: k8s_sustain:container_cpu_at_limit:cores{owner_name="three"}
+        eval_time: 12m
+        exp_samples:
+          - labels: 'k8s_sustain:container_cpu_at_limit:cores{container="app",namespace="shop",owner_kind="StatefulSet",owner_name="three",pod="three-0"}'
+            value: 1
+
+      - expr: k8s_sustain:container_cpu_capped_limit:cores{owner_name="four"}
+        eval_time: 12m
+        exp_samples: []
+      - expr: k8s_sustain:container_cpu_capped_limit:cores{owner_name="four"}
+        eval_time: 13m
+        exp_samples:
+          - labels: 'k8s_sustain:container_cpu_capped_limit:cores{container="app",namespace="shop",owner_kind="StatefulSet",owner_name="four",pod="four-0"}'
+            value: 1
+      - expr: k8s_sustain:container_cpu_capped_limit:cores{owner_name="four"}
+        eval_time: 14m
+        exp_samples:
+          - labels: 'k8s_sustain:container_cpu_capped_limit:cores{container="app",namespace="shop",owner_kind="StatefulSet",owner_name="four",pod="four-0"}'
+            value: 1
+      - expr: k8s_sustain:container_cpu_capped_limit:cores{owner_name="four"}
+        eval_time: 15m
+        exp_samples: []
+
+      - expr: k8s_sustain:container_cpu_capped_limit:cores{owner_name="dip"}
+        eval_time: 13m
+        exp_samples: []
+      - expr: k8s_sustain:container_cpu_capped_limit:cores{owner_name="dip"}
+        eval_time: 14m
+        exp_samples:
+          - labels: 'k8s_sustain:container_cpu_capped_limit:cores{container="app",namespace="shop",owner_kind="StatefulSet",owner_name="dip",pod="dip-0"}'
+            value: 1
+
+      - expr: k8s_sustain:container_cpu_capped_limit:cores{owner_name="gap"}
+        eval_time: 14m
+        exp_samples:
+          - labels: 'k8s_sustain:container_cpu_capped_limit:cores{container="app",namespace="shop",owner_kind="StatefulSet",owner_name="gap",pod="gap-0"}'
+            value: 1
+      - expr: max_over_time(k8s_sustain:container_cpu_capped_limit:cores{owner_name="gaps"}[30m])
+        eval_time: 30m
+        exp_samples: []
+
+      # The highest limit of the last 24h, for a day after the container was
+      # last capped.
+      - expr: k8s_sustain:container_cpu_capped_limit_24h:cores
+        eval_time: 24h13m
+        exp_samples:
+          - labels: 'k8s_sustain:container_cpu_capped_limit_24h:cores{container="app",namespace="shop",owner_kind="StatefulSet",owner_name="four"}'
+            value: 1
+          - labels: 'k8s_sustain:container_cpu_capped_limit_24h:cores{container="app",namespace="shop",owner_kind="StatefulSet",owner_name="dip"}'
+            value: 1
+          - labels: 'k8s_sustain:container_cpu_capped_limit_24h:cores{container="app",namespace="shop",owner_kind="StatefulSet",owner_name="gap"}'
+            value: 1
+      - expr: k8s_sustain:container_cpu_capped_limit_24h:cores
+        eval_time: 24h14m
+        exp_samples: []
+
+  # The limit is the one the pod declares, which is raised before the kubelet
+  # applies it: usage is still held at the old one meanwhile.
+  - interval: 1m
+    input_series:
+      # Held at one core. The limit is raised to 1.2 at minute 20: usage is at
+      # 83% of it, so the container is not read as capped at 1.2, and stops
+      # reading as capped at 1 two minutes later.
+      - series: 'k8s_sustain:container_cpu_usage_by_workload:rate1m{namespace="shop",pod="raised-0",container="app",owner_kind="StatefulSet",owner_name="raised"}'
+        values: '1x40'
+      - series: 'kube_pod_container_resource_limits{namespace="shop",pod="raised-0",container="app",resource="cpu",unit="core",node="node-1"}'
+        values: '1x19 1.2x20'
+      # Held at one core. The limit is raised by 3% at minute 20: usage is at
+      # 97% of it, so the container reads as capped at the new limit before
+      # that limit is applied. The recommender's ceiling bounds what follows.
+      - series: 'k8s_sustain:container_cpu_usage_by_workload:rate1m{namespace="shop",pod="nudged-0",container="app",owner_kind="StatefulSet",owner_name="nudged"}'
+        values: '1x40'
+      - series: 'kube_pod_container_resource_limits{namespace="shop",pod="nudged-0",container="app",resource="cpu",unit="core",node="node-1"}'
+        values: '1x19 1.03x20'
+      # Once the kubelet applies the raise, a container that fills it too is
+      # capped at it: at 1.2 cores from minute 22, capped at 1.2 at minute 25.
+      - series: 'k8s_sustain:container_cpu_usage_by_workload:rate1m{namespace="shop",pod="filling-0",container="app",owner_kind="StatefulSet",owner_name="filling"}'
+        values: '1x21 1.2x18'
+      - series: 'kube_pod_container_resource_limits{namespace="shop",pod="filling-0",container="app",resource="cpu",unit="core",node="node-1"}'
+        values: '1x19 1.2x20'
+      # A sidecar declared as an init container has its limit in the init
+      # containers' series.
+      - series: 'k8s_sustain:container_cpu_usage_by_workload:rate1m{namespace="shop",pod="mesh-0",container="proxy",owner_kind="StatefulSet",owner_name="mesh"}'
+        values: '0.25x40'
+      - series: 'kube_pod_init_container_resource_limits{namespace="shop",pod="mesh-0",container="proxy",resource="cpu",unit="core",node="node-1"}'
+        values: '0.25x40'
+
+    promql_expr_test:
+      - expr: k8s_sustain:container_cpu_capped_limit:cores{owner_name="raised"}
+        eval_time: 19m
+        exp_samples:
+          - labels: 'k8s_sustain:container_cpu_capped_limit:cores{container="app",namespace="shop",owner_kind="StatefulSet",owner_name="raised",pod="raised-0"}'
+            value: 1
+      - expr: k8s_sustain:container_cpu_at_limit:cores{owner_name="raised"}
+        eval_time: 20m
+        exp_samples: []
+      - expr: k8s_sustain:container_cpu_capped_limit:cores{owner_name="raised"}
+        eval_time: 20m
+        exp_samples:
+          - labels: 'k8s_sustain:container_cpu_capped_limit:cores{container="app",namespace="shop",owner_kind="StatefulSet",owner_name="raised",pod="raised-0"}'
+            value: 1
+      - expr: k8s_sustain:container_cpu_capped_limit:cores{owner_name="raised"}
+        eval_time: 21m
+        exp_samples: []
+      - expr: k8s_sustain:container_cpu_capped_limit_24h:cores{owner_name="raised"}
+        eval_time: 40m
+        exp_samples:
+          - labels: 'k8s_sustain:container_cpu_capped_limit_24h:cores{container="app",namespace="shop",owner_kind="StatefulSet",owner_name="raised"}'
+            value: 1
+
+      - expr: k8s_sustain:container_cpu_capped_limit:cores{owner_name="nudged"}
+        eval_time: 20m
+        exp_samples:
+          - labels: 'k8s_sustain:container_cpu_capped_limit:cores{container="app",namespace="shop",owner_kind="StatefulSet",owner_name="nudged",pod="nudged-0"}'
+            value: 1.03
+      - expr: k8s_sustain:container_cpu_capped_limit_24h:cores{owner_name="nudged"}
+        eval_time: 40m
+        exp_samples:
+          - labels: 'k8s_sustain:container_cpu_capped_limit_24h:cores{container="app",namespace="shop",owner_kind="StatefulSet",owner_name="nudged"}'
+            value: 1.03
+
+      - expr: k8s_sustain:container_cpu_capped_limit:cores{owner_name="filling"}
+        eval_time: 24m
+        exp_samples: []
+      - expr: k8s_sustain:container_cpu_capped_limit:cores{owner_name="filling"}
+        eval_time: 25m
+        exp_samples:
+          - labels: 'k8s_sustain:container_cpu_capped_limit:cores{container="app",namespace="shop",owner_kind="StatefulSet",owner_name="filling",pod="filling-0"}'
+            value: 1.2
+      - expr: k8s_sustain:container_cpu_capped_limit_24h:cores{owner_name="filling"}
+        eval_time: 40m
+        exp_samples:
+          - labels: 'k8s_sustain:container_cpu_capped_limit_24h:cores{container="app",namespace="shop",owner_kind="StatefulSet",owner_name="filling"}'
+            value: 1.2
+
+      - expr: k8s_sustain:container_cpu_capped_limit:cores{owner_name="mesh"}
+        eval_time: 10m
+        exp_samples:
+          - labels: 'k8s_sustain:container_cpu_capped_limit:cores{container="proxy",namespace="shop",owner_kind="StatefulSet",owner_name="mesh",pod="mesh-0"}'
+            value: 0.25
+
+  # The whole chain: a container whose counter rises by one CPU-second a
+  # second under a limit of one core, beside one using a quarter of its limit.
+  - interval: 20s
+    input_series:
+      - series: 'kube_pod_owner{namespace="shop",pod="web-7d4-a",owner_kind="ReplicaSet",owner_name="web-7d4",owner_is_controller="true"}'
+        values: '1x60'
+      - series: 'kube_replicaset_owner{namespace="shop",replicaset="web-7d4",owner_kind="Deployment",owner_name="web",owner_is_controller="true"}'
+        values: '1x60'
+      - series: 'container_cpu_usage_seconds_total{namespace="shop",pod="web-7d4-a",container="app",image="app:v1",node="node-1"}'
+        values: '0+20x60'
+      - series: 'kube_pod_container_resource_limits{namespace="shop",pod="web-7d4-a",container="app",resource="cpu",unit="core",node="node-1"}'
+        values: '1x60'
+      - series: 'container_cpu_usage_seconds_total{namespace="shop",pod="web-7d4-a",container="proxy",image="proxy:v1",node="node-1"}'
+        values: '0+5x60'
+      - series: 'kube_pod_container_resource_limits{namespace="shop",pod="web-7d4-a",container="proxy",resource="cpu",unit="core",node="node-1"}'
+        values: '1x60'
+
+    promql_expr_test:
+      - expr: k8s_sustain:container_cpu_capped_limit:cores
+        eval_time: 10m
+        exp_samples:
+          - labels: 'k8s_sustain:container_cpu_capped_limit:cores{container="app",namespace="shop",owner_kind="Deployment",owner_name="web",pod="web-7d4-a"}'
+            value: 1
+      - expr: k8s_sustain:container_cpu_capped_limit_24h:cores
+        eval_time: 10m
+        exp_samples:
+          - labels: 'k8s_sustain:container_cpu_capped_limit_24h:cores{container="app",namespace="shop",owner_kind="Deployment",owner_name="web"}'
+            value: 1

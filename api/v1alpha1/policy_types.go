@@ -101,7 +101,19 @@ type ResourceLimitsConfig struct {
 	// +optional
 	// +kubebuilder:validation:Minimum=1
 	RequestsLimitsRatio *float64 `json:"requestsLimitsRatio,omitempty"`
+	// WhenCapped says what a container capped at its limit of the resource gets: its CPU usage at 95% of the limit or more in 4 of the last 5 minutes, or its working set at 90% of its memory limit or more. Raise lifts the limit to at least 1.2 times the highest limit the container was capped at in the last 24h, and never contributes more than twice what it starts from: a limit the container keeps is raised alone, and a limit derived from the request is raised through the request. Ignore leaves the limit to the strategy. Defaults to Raise when unset. A container without a limit is never capped.
+	// +optional
+	WhenCapped WhenCapped `json:"whenCapped,omitempty"`
 }
+
+// WhenCapped says what a container capped at its limit gets (docs/adr/0021).
+// +kubebuilder:validation:Enum=Raise;Ignore
+type WhenCapped string
+
+const (
+	WhenCappedRaise  WhenCapped = "Raise"
+	WhenCappedIgnore WhenCapped = "Ignore"
+)
 
 // ResourceConfig holds the recommendation configuration for one resource dimension (CPU or memory).
 type ResourceConfig struct {
