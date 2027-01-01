@@ -111,7 +111,7 @@ A percentile over a long window follows a rise slowly. With the defaults, p95 ov
 | CPU, on pods that live under 10 minutes (short Jobs) | never: they keep the percentile alone |
 | Memory | the next minute |
 
-Then comes the next pass, `--reconcile-interval` later at most (5m by default). A container restarted inside its pod, and a pod replaced under the same name (a StatefulSet's), are not told from a pod that kept running: their start-up CPU counts if it lasts 9 minutes.
+Then comes the pass. Where pods are resized in place, the [surge watcher](architecture.md#surge-watcher) starts it within about a minute for a container whose level is more than 20% above the request its pods run with; otherwise it is the regular one, `--reconcile-interval` later at most (5m by default). A container restarted inside its pod, and a pod replaced under the same name (a StatefulSet's), are not told from a pod that kept running: their start-up CPU counts if it lasts 9 minutes.
 
 **What it changes.** The higher of the percentile and the surge sets the request, before the OOM floor, headroom and every later stage, so a request a surge set still gets its headroom and stays within `maxAllowed`, the node fit and the namespace's LimitRanges. The [node fit](#node-fit) never trims a request below it.
 

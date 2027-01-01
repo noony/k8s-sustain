@@ -66,6 +66,7 @@ SKIP_CONTEXT_CHECK=1 make test-scenario-steady
 | `WINDOW`               | `10m`                    | Policy `window` value, templated into each scenario YAML.  |
 | `RECONCILE`            | `30s`                    | Controller `--reconcile-interval`, set via helm `--set`.   |
 | `RESIZE_DEFERRED_TIMEOUT` | `1m`                  | Controller `--resize-deferred-timeout`, set via helm `--set`. Short, so [`resize-deferred`](#resize-deferred) shows its eviction quickly. |
+| `SURGE_TRIGGER`        | `true`                   | Controller `--surge-trigger`, set via helm `--set`. `false` leaves every rise to the reconcile interval. |
 | `TEST_IMG`             | `k8s-sustain:dev`        | Image built and loaded into kind.                          |
 | `WAIT`                 | `0`                      | Optional pause between scenarios in `test-scenario-all`. Scenarios are isolated by namespace and don't interfere; only set this if you want staggered apply timing. |
 | `CLUSTER_NAME`         | `k8s-sustain`            | Kind cluster name (context becomes `kind-<name>`).         |
@@ -177,6 +178,19 @@ kubectl get wlrec -n scenario-surge deployment-step \
 
 For `step` it reads ~`400m` with `determined: "true"` from about minute 30;
 for `spike` and `busy-start` it never reads above ~`100m`.
+
+The [surge watcher](../concepts/architecture.md#surge-watcher) starts the
+pass that raises `step`, about a minute after the level is read. The harness
+reconciles every 30 seconds, which hides it: install with a production
+interval to see it, and with the trigger off to compare.
+
+```bash
+make test-kind-up RECONCILE=5m                       # the trigger on
+make test-kind-up RECONCILE=5m SURGE_TRIGGER=false   # every rise waits for the interval
+```
+
+With the trigger on, the controller logs `Surge trigger sent` with the Policy
+and counts the pass in `k8s_sustain_surge_triggers_total`.
 
 ### `hpa`
 

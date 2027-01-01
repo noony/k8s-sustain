@@ -39,6 +39,7 @@ tests:
             - --resize-deferred-timeout=5m
             - --prometheus-max-inflight=8
             - --query-shard-max-samples=10000000
+            - --surge-trigger=true
             - --excluded-namespaces=k8s-sustain,kube-system,kube-public
             - --prometheus-address=http://k8s-sustain-prometheus-server.k8s-sustain.svc:80
       - template: templates/dashboard-deployment.yaml
@@ -492,6 +493,7 @@ tests:
             - --resize-deferred-timeout=5m
             - --prometheus-max-inflight=8
             - --query-shard-max-samples=10000000
+            - --surge-trigger=true
             - --excluded-namespaces=k8s-sustain,kube-system,kube-public
             - --prometheus-address=http://k8s-sustain-prometheus-server.k8s-sustain.svc:80
       - template: templates/dashboard-deployment.yaml

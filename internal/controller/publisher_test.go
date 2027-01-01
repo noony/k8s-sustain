@@ -518,7 +518,7 @@ func TestSeries_KillOfAGonePolicyGoesWithThePassItTriggers(t *testing.T) {
 	r := reconcilerWithInputs(t, usageFor(ns, "Deployment", "web"), true,
 		ongoingDeployments(policy), establishedDeployment(ns, "web", policy), runningPod(ns, "web-pod", "web"))
 	triggers := make(chan event.GenericEvent, 1)
-	r.OOMTriggers = triggers
+	r.Triggers = triggers
 	oomSeries := func() int {
 		return len(seriesForWorkload(t, "k8s_sustain_oom_observed_total", ns, "Deployment", "web"))
 	}

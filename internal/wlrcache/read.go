@@ -1,9 +1,15 @@
 package wlrcache
 
 import (
+	"context"
+	"fmt"
 	"time"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
 	sustainv1alpha1 "github.com/noony/k8s-sustain/api/v1alpha1"
+	promclient "github.com/noony/k8s-sustain/internal/prometheus"
 	"github.com/noony/k8s-sustain/internal/workload"
 )
 
@@ -112,6 +118,27 @@ func Held(known *sustainv1alpha1.WorkloadRecommendation, policy string) workload
 		return workload.Recommendation{}
 	}
 	return recommendationOf(known.Status)
+}
+
+// GoverningPolicy reads id's WorkloadRecommendation through r and returns the
+// Policy governing the identity, the one whose pass recomputes its
+// Recommendation: what a reader that holds an identity and no workload asks
+// to find the pass to start. There is none (false) for an identity without an
+// object, for an object no Policy has claimed, and for a Conflicted identity,
+// which no Policy governs until its members agree.
+func GoverningPolicy(ctx context.Context, r client.Reader, id promclient.WorkloadIdentity) (string, bool, error) {
+	key := Key(id)
+	var known sustainv1alpha1.WorkloadRecommendation
+	if err := r.Get(ctx, key, &known); err != nil {
+		if apierrors.IsNotFound(err) {
+			return "", false, nil
+		}
+		return "", false, fmt.Errorf("reading WorkloadRecommendation %s: %w", key, err)
+	}
+	if known.Spec.Policy == "" || known.Status.Outcome == sustainv1alpha1.OutcomeConflicted {
+		return "", false, nil
+	}
+	return known.Spec.Policy, true, nil
 }
 
 // recommendationOf is the Recommendation status holds. A variant without

@@ -1,15 +1,18 @@
 package recommender
 
 import (
+	"fmt"
 	"maps"
 	"slices"
 	"strconv"
 	"time"
 
 	"github.com/prometheus/common/model"
+	corev1 "k8s.io/api/core/v1"
 
 	sustainv1alpha1 "github.com/noony/k8s-sustain/api/v1alpha1"
 	promclient "github.com/noony/k8s-sustain/internal/prometheus"
+	"github.com/noony/k8s-sustain/internal/workload"
 )
 
 // surge is a base signal: the highest level one resource's busiest replica
@@ -35,6 +38,10 @@ type surge struct {
 	sizeRule string
 	// scraped is the cAdvisor metric rule computes from.
 	scraped string
+	// running holds, per identity and container, the highest request of the
+	// resource among the identity's pods: what the surge watcher holds the
+	// level against.
+	running string
 }
 
 const (
@@ -45,6 +52,16 @@ const (
 	factHold = "hold"
 
 	defaultSurgeHold = "24h"
+
+	// conditionSurge names the surge watcher's condition on a level above
+	// the request the pods run with.
+	conditionSurge = "surge"
+
+	// surgeStep is how far a level must be above another to be a new one:
+	// above the request the pods run with for the surge watcher to start a
+	// pass, and above the level a pass already saw for it to start another.
+	// Under it, headroom absorbs the rise and the regular pass follows it.
+	surgeStep = 1.2
 )
 
 var (
@@ -53,12 +70,14 @@ var (
 		rule:     promclient.MetricWorkloadHeldPodCPUCores,
 		sizeRule: promclient.MetricWorkloadHeldPodCPUByNodeSizeCores,
 		scraped:  "container_cpu_usage_seconds_total",
+		running:  promclient.MetricContainerCPURequestsByWorkloadCores,
 	}
 	memorySurge = surge{
 		resource: memoryResource,
 		rule:     promclient.MetricWorkloadMaxPodMemoryBytes,
 		sizeRule: promclient.MetricWorkloadMaxPodMemoryByNodeSizeBytes,
 		scraped:  "container_memory_working_set_bytes",
+		running:  promclient.MetricContainerMemoryRequestsByWorkloadBytes,
 	}
 )
 
@@ -184,3 +203,40 @@ func (s surge) stage(sc stageContext, value float64, determined bool) sustainv1a
 		Facts: map[string]string{factHold: hold, factDetermined: strconv.FormatBool(determined)},
 	}
 }
+
+// requestMetrics are the kube-state-metrics series the rules of the requests
+// pods run with compute from.
+var requestMetrics = []string{"kube_pod_container_resource_requests", "kube_pod_init_container_resource_requests"}
+
+// aboveRequest is the condition the surge watcher starts a pass on: a
+// container whose level, as the signal reads it at this instant, is above the
+// request its pods run with by more than surgeStep and by more than the
+// least increase a Policy acts on by default. The second bound keeps a
+// container requesting 10m from starting a pass at 12m; it is the default
+// and not the Policy's own, since the watcher reads no Policy. A container
+// whose pods run without a request of the resource has no series to be
+// above.
+//
+// A filter keeps the left side's value, so the series left are valued at the
+// level. A level already seen is one a pass was started for: the next one is
+// surgeStep above it.
+func (s surge) aboveRequest() watched {
+	floor := s.resource.value(workload.DefaultThresholdFloor(corev1.ResourceName(s.resource)))
+	return watched{
+		name:     conditionSurge,
+		resource: s.resource,
+		expr: fmt.Sprintf("(%[1]s > %[3]s * %[2]s) > %[2]s + %[4]s",
+			s.rule, s.running, promFloat(surgeStep), promFloat(floor)),
+		past: func(served, level float64) bool { return level > surgeStep*served },
+		contract: PromContract{
+			Signal:           s.name() + "Watch",
+			Rules:            []string{s.rule, s.running},
+			Labels:           shardLabels,
+			Interval:         time.Minute,
+			CAdvisor:         []string{s.scraped},
+			KubeStateMetrics: slices.Concat(podWorkloadMetrics, requestMetrics),
+		},
+	}
+}
+
+func promFloat(v float64) string { return strconv.FormatFloat(v, 'f', -1, 64) }

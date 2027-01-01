@@ -31,7 +31,7 @@ make coverage     # go test -race -shuffle=on -coverprofile=coverage.out ./...
 ```
 
 CI runs the race detector and goroutine-leak detection (via `go.uber.org/goleak`
-on the `dashboard`, `k8s`, `oomwatch`, `prometheus`, and `webhook` packages), so
+on the `dashboard`, `k8s`, `oomwatch`, `prometheus`, `surgewatch`, and `webhook` packages), so
 flakes or leaks introduced by new tests surface in the test job.
 
 ### Recommendation inputs in tests
@@ -158,9 +158,10 @@ k8s-sustain/
 │   ├── prometheus/        # Prometheus HTTP API client + metric name constants
 │   ├── recommender/       # The one Request assembly per identity, recommendation signals (one module each), Compute composing their stages, and the batch-inputs port with its Prometheus adapter
 │   │   └── recommendertest/  # In-memory inputs, capacity and LimitRange adapters for tests
+│   ├── surgewatch/        # Asks Prometheus once a minute for containers above the request their pods run with, starts their Policy's pass
 │   ├── version/           # Build version
 │   ├── webhook/           # Admission webhook HTTP handler
-│   ├── wlrcache/          # WorkloadRecommendation lifecycle: every write (Request, Ensure, Record), verdict (Read, Held, Expired) and delete (Sweep, Release, Reap)
+│   ├── wlrcache/          # WorkloadRecommendation lifecycle: every write (Request, Ensure, Record), verdict (Read, Held, Expired, GoverningPolicy) and delete (Sweep, Release, Reap)
 │   └── workload/          # Applying a Recommendation: the Policy's apply choices, the classified apply result, container injection (requests never above limits), the patcher (one rule per kind), template/owner-ref helpers
 ├── charts/
 │   ├── k8s-sustain/          # Operator chart
@@ -1087,7 +1088,9 @@ An identity's health (its pod counts, the step it is Blocked on, and how many of
 
 #### Metric series
 
-The series publisher (`publisher.go`) is the only code that writes or deletes the controller's per-Policy, per-identity and per-member series. `metrics.go` declares the vectors, and writes only the two series no Policy or identity owns, which nothing deletes: `k8s_sustain_oom_cache_entries` (`SetOOMCacheEntries`, the OOM cache's size observer) and `k8s_sustain_wlr_refresh_total`, labelled by namespace and kind only (`EmitWLRRefresh`, counted from each departed identity's report entry). Each pass hands it a `publication` built from the report and the ledger's answer (`passReport.publication`): the Policy's rollup and fetch coverage, and per identity its health and failed members, what computing it found, whether it was Too young, and per live member the Recommendation it holds narrowed to its containers. Outside a pass, `Reconcile` reports each reconcile's result and duration, and the OOM watcher's handler reports each kill (`PolicyReconciler.ObserveOOM`) under the Policy it found governing the pod. `ObserveOOM` also triggers a pass of that Policy, waiting for room in the trigger channel rather than dropping the trigger: that pass is what forgets a Policy deleted by the time its kill is counted.
+The series publisher (`publisher.go`) is the only code that writes or deletes the controller's per-Policy, per-identity and per-member series. `metrics.go` declares the vectors, and writes only the series no Policy or identity owns, which nothing deletes: `k8s_sustain_oom_cache_entries` (`SetOOMCacheEntries`, the OOM cache's size observer), `k8s_sustain_wlr_refresh_total`, labelled by namespace and kind only (`EmitWLRRefresh`, counted from each departed identity's report entry), and the [surge watcher](#surge-watcher)'s two counters (`CountSurgeTrigger`, `CountSurgeWatchFailure`, which it is handed as hooks). Each pass hands it a `publication` built from the report and the ledger's answer (`passReport.publication`): the Policy's rollup and fetch coverage, and per identity its health and failed members, what computing it found, whether it was Too young, and per live member the Recommendation it holds narrowed to its containers. Outside a pass, `Reconcile` reports each reconcile's result and duration, and the OOM watcher's handler reports each kill (`PolicyReconciler.ObserveOOM`) under the Policy it found governing the pod. `ObserveOOM` also triggers a pass of that Policy, waiting for room in the trigger channel rather than dropping the trigger: that pass is what forgets a Policy deleted by the time its kill is counted.
+
+There is one trigger channel, `PolicyReconciler.Triggers`, which `SetupWithManager` watches with `source.Channel`, and one place that puts a Policy on it, `PolicyReconciler.send`. `ObserveOOM` sends and waits for room until its context ends; `Trigger(policy)`, the surge watcher's, never waits and reports whether the Policy was sent. A new reason to start a pass ahead of the interval calls one of the two: it adds no channel.
 
 The publisher remembers every series it wrote, by owner, and deletes exactly those that nothing desires any more, so there is no hand-kept list of vectors to delete:
 
@@ -1116,6 +1119,25 @@ One function, `oomKills`, turns a pod into the OOM kills its status shows, by th
 The event predicate is local (no apiserver calls): a pod is queued when it carries the `k8s.sustain.io/policy` annotation itself or shows an OOM kill. The OOM arm is sticky — a kill stays in the pod's status for the rest of its life — so every later event for such a pod re-queues a reconcile. Before resolving the owner or Namespace, the watcher checks whether each kill (pod UID + container + restart count + terminated-at) was already resolved, so a chronically restarting pod's owner resolution runs once per distinct kill, not once per status write, including for pods managed by no Policy.
 
 A kill is marked resolved only once every read its pass needed succeeded. When the pod's owner chain cannot be read (its ReplicaSet or Job Get fails), the watcher records nothing and marks nothing, and requeues the pod (`ownerRetryAfter`): a terminated `restartPolicy: Never` pod may get no further status event to retry on. The requeue waits as long as the newest unresolved kill has waited so far, at least 5 seconds, so retries back off geometrically without counting attempts, and stops once that kill is older than `recommender.LiveOOMWindow` (`Watcher.Window`), past which a kill adds nothing to what the recording rules counted. Whichever of the requeue and a status event comes first retries the walk, and the kill is recorded once: the other finds it resolved. It never falls back to the pod's immediate controller, an identity the inventory does not hold for a Deployment's or a CronJob's pods. A failed read of the Policies or an annotation level is returned, so controller-runtime requeues with backoff.
+
+### Surge watcher
+
+`internal/surgewatch` is a manager Runnable (`Watcher`, on the leader) that asks Prometheus once a minute which containers are in a watched condition and sends the Policy governing each on the [trigger channel](#metric-series). `cmd/controller/start.go` adds it only when `--surge-trigger` is on, `--recommend-only` is off and the cluster resizes pods in place (`surgeTriggerOff`). It takes everything it needs as ports: the querier, a `client.Reader`, a clock with a ticker (required: the ticks, the two minutes between sends of a Policy and the records all run on it, and tests drive them with a fake one), the reconciler's `Trigger`, and two optional hooks the controller's counters are wired to.
+
+What it asks is not its own. A **watched condition** is declared by the module of the signal that answers it, in `internal/recommender`: the surge's is `surge.aboveRequest` (`signal_surge.go`), next to the rules the signal reads, and `watchedConditions` (`watch.go`) lists them. A condition is its name and resource, a PromQL expression holding one series per identity and container in it, valued at the level the container reached, the rule that says when a level is past one already served (`past`: for the surge, more than `surgeStep` above it), and its `PromContract`. From that list `watch.go` builds the one query (`WatchQuery`, each condition's series labelled with its resource and name), the contracts `hack/signalcontract` holds the chart to (`WatchContracts`), and `ReadWatch`, which runs the query through `QueryByLabels` and returns `Reached` values; `Reached.Past(served)` applies the condition's own rule. The watcher therefore holds no rule name, no threshold and no rule of its own about levels: a second condition, with another kind of level, is one more declaration and one more entry in `watchedConditions`, plus its promtool fixture. The absolute minimum of the surge's condition is `workload.DefaultThresholdFloor`, the one definition of the default `upsizeThreshold.minIncrease`.
+
+`hack/signalcontract` also fails when no promtool fixture evaluates `WatchQuery()` itself with expected samples (`TestAFixtureEvaluatesTheWatchQuery`): `charts/k8s-sustain/tests/promtool/surge_watch_test.yaml` holds the query's text, so a change to a threshold or a label changes the fixture in the same commit.
+
+The watcher finds a container's Policy with `wlrcache.GoverningPolicy`, the one read of `spec.policy`: none for an identity without an object, an object no Policy claimed, or a Conflicted one. It reads through the manager's cache, once per identity per tick. A read that fails is logged and leaves the identity for the next tick.
+
+Each tick (`Watcher.tick`) groups the containers by Policy and, per Policy (`send`):
+
+- nothing is sent unless one of its containers has no record, or is past its recorded level;
+- a Policy sent less than `cooldown` (2 minutes) ago is held back, and nothing is recorded. The comparison leaves half a period of slack (`tickSlack`): ticks are a minute apart give or take the scheduler, and a tick that began a moment early would otherwise wait a whole period more;
+- `Trigger` refusing the Policy (a full channel) records nothing either and does not start the two minutes;
+- once sent, every container of the Policy read at that tick is recorded at its level, never lower than the level it already had, and the hooks count the send once per resource that rose.
+
+The records are a `cache.LRU` of `servedFor` (one hour), renewed at every tick the container is read, so a record lasts while its container stays in its condition and an hour after; it is bounded by `maxServed`. Nothing is persisted and there is no timer per identity: the only state is that LRU and the last send of each Policy. A tick never returns an error, and recovers a panic as a failure, since the manager stops on a Runnable's error and recovers no Runnable's panic. Tests run ticks one fake minute at a time (`watch.minute` in `watcher_test.go`) against a fake Prometheus keyed as `QueryByLabels` keys its answer.
 
 ### Webhook
 

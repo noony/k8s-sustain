@@ -2,6 +2,7 @@ package wlrcache_test
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -10,6 +11,8 @@ import (
 	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	sustainv1alpha1 "github.com/noony/k8s-sustain/api/v1alpha1"
 	promclient "github.com/noony/k8s-sustain/internal/prometheus"
@@ -237,6 +240,71 @@ func TestHeldIsOnlyWhatThePolicyComputed(t *testing.T) {
 				t.Errorf("held[app] = %+v, want the stored 200m", got["app"])
 			}
 		})
+	}
+}
+
+// The Policy governing an identity is the one its object names, and none for
+// an identity without an object, one no Policy has claimed, or a Conflicted
+// one.
+func TestGoverningPolicyIsTheOneTheObjectNames(t *testing.T) {
+	now := time.Now()
+	id := promclient.WorkloadIdentity{Namespace: "ns", OwnerKind: "Deployment", OwnerName: "web"}
+	for _, tc := range []struct {
+		name  string
+		known func() *sustainv1alpha1.WorkloadRecommendation
+		want  string
+	}{
+		{"none stored", func() *sustainv1alpha1.WorkloadRecommendation { return nil }, ""},
+		{"computed", func() *sustainv1alpha1.WorkloadRecommendation { return computed(time.Minute, now) }, "p"},
+		{"claimed and not decided yet", withoutRecommendation(now, ""), "p"},
+		{"too young", withoutRecommendation(now, sustainv1alpha1.OutcomeTooYoung), "p"},
+		{"departed", func() *sustainv1alpha1.WorkloadRecommendation {
+			w := computed(time.Hour, now)
+			w.Status.Departed = true
+			return w
+		}, "p"},
+		{"claimed by no Policy", func() *sustainv1alpha1.WorkloadRecommendation {
+			w := computed(time.Minute, now)
+			w.Spec.Policy = ""
+			return w
+		}, ""},
+		{"conflicted", func() *sustainv1alpha1.WorkloadRecommendation {
+			w := computed(time.Minute, now)
+			w.Status.Outcome = sustainv1alpha1.OutcomeConflicted
+			return w
+		}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var objs []client.Object
+			if known := tc.known(); known != nil {
+				objs = append(objs, known)
+			}
+
+			got, governed, err := wlrcache.GoverningPolicy(context.Background(), newCluster(t, objs...), id)
+			if err != nil {
+				t.Fatalf("GoverningPolicy: %v", err)
+			}
+			if got != tc.want || governed != (tc.want != "") {
+				t.Errorf("governing Policy = %q, %v, want %q", got, governed, tc.want)
+			}
+		})
+	}
+}
+
+// A read that fails is an error, not an identity no Policy governs: its
+// caller asks again instead of skipping the identity.
+func TestGoverningPolicyReportsAFailedRead(t *testing.T) {
+	failing := interceptor.NewClient(newCluster(t).store.(client.WithWatch), interceptor.Funcs{
+		Get: func(context.Context, client.WithWatch, client.ObjectKey, client.Object, ...client.GetOption) error {
+			return errors.New("cache not synced")
+		},
+	})
+
+	_, governed, err := wlrcache.GoverningPolicy(context.Background(), failing,
+		promclient.WorkloadIdentity{Namespace: "ns", OwnerKind: "Deployment", OwnerName: "web"})
+
+	if err == nil || governed {
+		t.Errorf("governed = %v, err = %v, want the read's error", governed, err)
 	}
 }
 

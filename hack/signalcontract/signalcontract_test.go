@@ -433,15 +433,46 @@ func (c chart) checkHistoryLabels(signal, name string, labels []string, report f
 // from the raw metrics it declares, all of them kept by their exporter's
 // keep-list, those read per container instance kept apart per instance, and
 // every rule they compute through, theirs included, covered by a promtool
-// fixture.
+// fixture. It provides the contract of every condition the surge watcher
+// asks for in the same way.
 func TestChartProvidesEverySignalsContract(t *testing.T) {
-	contracts := recommender.PromContracts()
+	contracts, watched := recommender.PromContracts(), recommender.WatchContracts()
 	if len(contracts) == 0 {
 		t.Fatal("no signal declares a PromContract")
 	}
-	for _, p := range check(loadChart(t), contracts) {
+	if len(watched) == 0 {
+		t.Fatal("no watched condition declares a PromContract")
+	}
+	for _, p := range check(loadChart(t), slices.Concat(contracts, watched)) {
 		t.Error(p)
 	}
+}
+
+// The surge watcher's query is evaluated by a promtool fixture with expected
+// samples, as the watcher runs it: the fixture holds the text
+// recommender.WatchQuery builds, so the thresholds and the labels the watcher
+// reads its answer by are tested against Prometheus, not against a copy that
+// has drifted.
+func TestAFixtureEvaluatesTheWatchQuery(t *testing.T) {
+	unspaced := func(expr string) string { return strings.Join(strings.Fields(expr), "") }
+	want := unspaced(recommender.WatchQuery())
+	files, err := filepath.Glob(filepath.Join(repoRoot, fixturesDir, "*_test.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range files {
+		var fx fixture
+		readYAML(t, f, &fx)
+		for _, tc := range fx.Tests {
+			for _, e := range tc.PromqlExprTest {
+				if unspaced(e.Expr) == want && len(e.ExpSamples) > 0 {
+					return
+				}
+			}
+		}
+	}
+	t.Errorf("no promtool fixture in %s evaluates the surge watcher's query with expected samples:\n%s",
+		fixturesDir, recommender.WatchQuery())
 }
 
 const throttleRule = "k8s_sustain:workload_cpu_throttled:ratio"

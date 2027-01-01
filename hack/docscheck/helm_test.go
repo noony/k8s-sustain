@@ -149,13 +149,15 @@ var (
 	argFromDotRe   = regexp.MustCompile(`^\s*- --([a-z0-9-]+)=\{\{-?\s*(?:int64\s+)?\.\s*-?\}\}\s*$`)
 	argTrueRe      = regexp.MustCompile(`^\s*- --([a-z0-9-]+)=true\s*$`)
 	conditionRe    = regexp.MustCompile(`\{\{-?\s*(if|with)\s+(\S+)`)
+	whenSetRe      = regexp.MustCompile(`\{\{-?\s*if\s+not\s+\(kindIs\s+"invalid"\s+\$?[A-Za-z]*\.Values\.([A-Za-z0-9_.]+)\)`)
 	valuesPathRe   = regexp.MustCompile(`^\$?[A-Za-z]*\.Values\.([A-Za-z0-9_.]+)$`)
 	argsCommandRe  = regexp.MustCompile(`(?m)^\s*args:\s*\n\s*- ([a-z]+)\s*$`)
 )
 
 // renderedFlags finds every flag a template renders straight from a value:
-// `--flag={{ .Values.x }}`, `--flag={{ . }}` under `with .Values.x`, and
-// `--flag=true` under `if .Values.x`. A flag built by a helper is not one.
+// `--flag={{ .Values.x }}`, also under `if not (kindIs "invalid" .Values.x)`,
+// `--flag={{ . }}` under `with .Values.x`, and `--flag=true` under
+// `if .Values.x`. A flag built by a helper is not one.
 func renderedFlags(templates map[string]string) []renderedFlag {
 	var out []renderedFlag
 	for name, src := range templates {
@@ -165,6 +167,10 @@ func renderedFlags(templates map[string]string) []renderedFlag {
 		}
 		var cond, condPath string
 		for _, line := range strings.Split(src, "\n") {
+			if m := whenSetRe.FindStringSubmatch(line); m != nil {
+				cond, condPath = "set", m[1]
+				continue
+			}
 			if m := conditionRe.FindStringSubmatch(line); m != nil {
 				cond, condPath = m[1], ""
 				if p := valuesPathRe.FindStringSubmatch(m[2]); p != nil {
@@ -175,7 +181,7 @@ func renderedFlags(templates map[string]string) []renderedFlag {
 			r := renderedFlag{template: name, command: command}
 			switch m := argFromValueRe.FindStringSubmatch(line); {
 			case m != nil:
-				r.flag, r.value = m[1], m[2]
+				r.flag, r.value, r.whenSet = m[1], m[2], cond == "set" && condPath == m[2]
 			case cond == "with" && condPath != "" && argFromDotRe.MatchString(line):
 				r.flag, r.value, r.whenSet = argFromDotRe.FindStringSubmatch(line)[1], condPath, true
 			case cond == "if" && condPath != "" && argTrueRe.MatchString(line):
@@ -335,6 +341,7 @@ func TestRenderedDefaultsCheckCatchesEveryDrift(t *testing.T) {
 	start.Flags().Int("max", 8, "")
 	start.Flags().Duration("interval", 5*time.Minute, "")
 	start.Flags().String("level", "info", "")
+	start.Flags().Bool("hurry", true, "")
 	root.AddCommand(start)
 
 	templates := map[string]string{
@@ -343,6 +350,9 @@ func TestRenderedDefaultsCheckCatchesEveryDrift(t *testing.T) {
 			"  - start",
 			"  {{- with .Values.max }}",
 			"  - --max={{ int64 . }}",
+			"  {{- end }}",
+			"  {{- if not (kindIs \"invalid\" .Values.hurry) }}",
+			"  - --hurry={{ .Values.hurry }}",
 			"  {{- end }}",
 			"  - --interval={{ .Values.interval }}",
 			"  - --level={{ .Values.level }}",
@@ -358,16 +368,18 @@ func TestRenderedDefaultsCheckCatchesEveryDrift(t *testing.T) {
 			"{{- end }}",
 		}, "\n"),
 	}
-	values := parseValues(t, "max: 4\ninterval: 5m\nlevel: error\nrecommendOnly: true\n")
+	values := parseValues(t, "max: 4\ninterval: 5m\nlevel: error\nrecommendOnly: true\nhurry: false\n")
 	schema := parseSchema(t, `{"properties": {
 		"max": {"type": "integer"},
 		"interval": {"type": "string", "pattern": "^[0-9]+(s|m|h)$"},
 		"level": {"type": "string", "enum": ["warn", "error"]},
-		"recommendOnly": {"type": "boolean"}
+		"recommendOnly": {"type": "boolean"},
+		"hurry": {"type": "boolean"}
 	}}`)
 
 	want := []string{
 		`_helpers.tpl renders --recommend-only only when recommendOnly is set, so its default true must be the flag's "false"`,
+		`deployment.yaml renders --hurry only when hurry is set, so its default false must be the flag's "true"`,
 		`deployment.yaml renders --max only when max is set, so its default 4 must be the flag's "8"`,
 		`deployment.yaml renders --unknown, which "start" does not register`,
 		`deployment.yaml: the schema of interval rejects the --interval default "5m0s": it does not match ^[0-9]+(s|m|h)$`,
