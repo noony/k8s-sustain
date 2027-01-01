@@ -35,9 +35,12 @@ var invalidOverrides = []struct {
 		`{"requests":{"minAllowed":"2","maxAllowed":"1"}}`,
 	},
 	{
-		"resourcesConfigs.{r}.requests:keepRequest cannot be combined with headroom, percentile, minAllowed, or maxAllowed (they have no effect when the request is kept)",
+		"resourcesConfigs.{r}.requests:keepRequest cannot be combined with headroom, percentile, minAllowed, maxAllowed, or surgeHold (they have no effect when the request is kept)",
 		`{"requests":{"keepRequest":true}}`,
 	},
+	{"resourcesConfigs.{r}.requests.surgeHold:pattern", `{"requests":{"surgeHold":"1d"}}`},
+	{"resourcesConfigs.{r}.requests.surgeHold:maxLength", `{"requests":{"surgeHold":"1000000h"}}`},
+	{"resourcesConfigs.{r}.requests:surgeHold must be 0 or at least 5m", `{"requests":{"surgeHold":"4m"}}`},
 	{"resourcesConfigs.{r}.limits.requestsLimitsRatio:minimum", `{"limits":{"keepLimit":null,"requestsLimitsRatio":0.5}}`},
 	{
 		"resourcesConfigs.{r}.limits:at most one of equalsToRequest, keepLimit, keepLimitRequestRatio, noLimit, requestsLimitsRatio may be set",
@@ -167,7 +170,7 @@ func schemaRules(t *testing.T, path string, node map[string]any, out map[string]
 	for key, v := range node {
 		switch key {
 		case "type", "description", "format", "anyOf", "x-kubernetes-int-or-string", "default":
-		case "minimum", "maximum", "enum":
+		case "minimum", "maximum", "maxLength", "enum":
 			out[path+":"+key] = true
 		case "pattern":
 			if node["x-kubernetes-int-or-string"] == true {

@@ -211,8 +211,9 @@ func autoscalerOf(ctx context.Context, autoscalers Autoscalers, id *inventory.Id
 }
 
 // WithDefaults returns cfg with every setting the recommender defaults made
-// explicit: each resource's window, its percentile and headroom unless its
-// request is kept, and its limit strategy, keepLimit, when none is set.
+// explicit: each resource's window, its percentile, headroom and surge hold
+// unless its request is kept, and its limit strategy, keepLimit, when none is
+// set.
 func WithDefaults(cfg sustainv1alpha1.ResourcesConfigs) sustainv1alpha1.ResourcesConfigs {
 	out := *cfg.DeepCopy()
 	for _, rc := range []*sustainv1alpha1.ResourceConfig{&out.CPU, &out.Memory} {
@@ -223,6 +224,9 @@ func WithDefaults(cfg sustainv1alpha1.ResourcesConfigs) sustainv1alpha1.Resource
 			}
 			if rc.Requests.Headroom == nil {
 				rc.Requests.Headroom = ptr.To[int32](0)
+			}
+			if rc.Requests.SurgeHold == "" {
+				rc.Requests.SurgeHold = defaultSurgeHold
 			}
 		}
 		if strategyOf(rc.Limits).name == stageKeepLimit {

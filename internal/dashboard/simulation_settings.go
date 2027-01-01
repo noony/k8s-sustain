@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -131,6 +132,14 @@ func checkQuantities(doc []byte) error {
 	return nil
 }
 
+// The CRD's rules on a resource's surgeHold.
+const surgeHoldMaxLength = 7
+
+var (
+	surgeHoldPattern    = regexp.MustCompile(`^(0|[1-9][0-9]*(m|h))$`)
+	surgeHoldLongEnough = regexp.MustCompile(`^(0|[5-9]m|[1-9][0-9]+m|[1-9][0-9]*h)$`)
+)
+
 // violations lists every rule of the Policy CRD that s breaks. The rules are
 // copied from api/v1alpha1's markers; a test holds the copy to every rule the
 // generated CRD declares.
@@ -170,8 +179,18 @@ func resourceViolations(path string, c sustainv1alpha1.ResourceConfig) []setting
 	if req.MinAllowed != nil && req.MaxAllowed != nil && req.MinAllowed.Cmp(*req.MaxAllowed) > 0 {
 		broken(".requests", "minAllowed must be less than or equal to maxAllowed")
 	}
-	if req.KeepRequest && (req.Headroom != nil || req.Percentile != nil || req.MinAllowed != nil || req.MaxAllowed != nil) {
-		broken(".requests", "keepRequest cannot be combined with headroom, percentile, minAllowed, or maxAllowed (they have no effect when the request is kept)")
+	if req.KeepRequest && (req.Headroom != nil || req.Percentile != nil || req.MinAllowed != nil || req.MaxAllowed != nil || req.SurgeHold != "") {
+		broken(".requests", "keepRequest cannot be combined with headroom, percentile, minAllowed, maxAllowed, or surgeHold (they have no effect when the request is kept)")
+	}
+	if h := req.SurgeHold; h != "" {
+		switch {
+		case len(h) > surgeHoldMaxLength:
+			broken(".requests.surgeHold", "%q must be at most %d characters", h, surgeHoldMaxLength)
+		case !surgeHoldPattern.MatchString(h):
+			broken(".requests.surgeHold", "%q must be 0 or whole minutes or hours, like 30m or 24h", h)
+		case !surgeHoldLongEnough.MatchString(h):
+			broken(".requests", "surgeHold must be 0 or at least 5m")
+		}
 	}
 	l := c.Limits
 	if r := l.RequestsLimitsRatio; r != nil && *r < 1 {

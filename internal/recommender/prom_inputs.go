@@ -66,8 +66,8 @@ func (p *PromInputs) FetchInputs(
 	}
 	bySize := make(map[promclient.WorkloadIdentity]map[string]*WorkloadInputs)
 
-	failed := p.fetchSignals(ctx, cfg, reqs, 1, func(s signal, shard promclient.Shard, perNodeSize bool) (func(), error) {
-		samples, err := p.client.QueryShard(ctx, s.query(cfg, shard, perNodeSize), at)
+	failed := p.fetchSignals(ctx, cfg, reqs, 1, func(s signal, query string, shard promclient.Shard, perNodeSize bool) (func(), error) {
+		samples, err := p.client.QueryShard(ctx, query, at)
 		if err != nil {
 			return nil, err
 		}
@@ -142,8 +142,8 @@ func (p *PromInputs) FetchHistory(
 		histories[r.Identity] = inputs
 	}
 
-	failed := p.fetchSignals(ctx, cfg, reqs, instants, func(s signal, shard promclient.Shard, _ bool) (func(), error) {
-		series, err := p.client.QueryShardRange(ctx, s.query(cfg, shard, false), span.timeRange(), span.Step)
+	failed := p.fetchSignals(ctx, cfg, reqs, instants, func(s signal, query string, shard promclient.Shard, _ bool) (func(), error) {
+		series, err := p.client.QueryShardRange(ctx, query, span.timeRange(), span.Step)
 		if err != nil {
 			return nil, err
 		}
@@ -200,16 +200,17 @@ func (p *PromInputs) FetchHistory(
 // at its samples per container times points. The identities asked for per
 // node size are planned apart from the others, in shards of their own read
 // with perNodeSize, at one more set of samples per node size: the per-size
-// rules hold as many series again for each. read queries one shard and
-// returns what applies its answer, which runs under a lock. The result holds
-// the identities a required signal could not be read for even on their own,
-// with the error; a failed best-effort signal is only logged.
+// rules hold as many series again for each. read runs a signal's query over
+// one shard and returns what applies its answer, which runs under a lock; a
+// signal the settings turn off, whose query is empty, is not read. The result
+// holds the identities a required signal could not be read for even on their
+// own, with the error; a failed best-effort signal is only logged.
 func (p *PromInputs) fetchSignals(
 	ctx context.Context,
 	cfg sustainv1alpha1.ResourcesConfigs,
 	reqs []InputsRequest,
 	points int,
-	read func(s signal, shard promclient.Shard, perNodeSize bool) (apply func(), err error),
+	read func(s signal, query string, shard promclient.Shard, perNodeSize bool) (apply func(), err error),
 ) map[promclient.WorkloadIdentity]error {
 	logger := log.FromContext(ctx)
 	failed := make(map[promclient.WorkloadIdentity]error)
@@ -221,7 +222,13 @@ func (p *PromInputs) fetchSignals(
 			for _, id := range d {
 				dropped[id] = true
 			}
-			errs := eachShard(ctx, s.name(), shards, func(shard promclient.Shard) (func(), error) { return read(s, shard, g.nodeSizes > 0) })
+			errs := eachShard(ctx, s.name(), shards, func(shard promclient.Shard) (func(), error) {
+				query := s.query(cfg, shard, g.nodeSizes > 0)
+				if query == "" {
+					return func() {}, nil
+				}
+				return read(s, query, shard, g.nodeSizes > 0)
+			})
 			for id, err := range errs {
 				if !s.required() {
 					logger.V(1).Info(s.name()+" inputs unavailable; computing without them",

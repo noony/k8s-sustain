@@ -47,6 +47,7 @@ spec:
         window: 168h
         requests:
           percentile: 95
+          surgeHold: 24h        # "0" turns the surge off for the resource
           headroom: 10
           minAllowed: 10m
           maxAllowed: 4000m
@@ -62,6 +63,7 @@ spec:
         window: 168h
         requests:
           percentile: 95
+          surgeHold: 24h
           headroom: 20
           minAllowed: 32Mi
           maxAllowed: 8Gi
@@ -236,15 +238,16 @@ Configures recommendations for CPU and memory independently.
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `window` | string | `168h` | Historical lookback window for the percentile query (e.g. `96h`, `14d`). Must be a Prometheus duration: `^([0-9]+(m\|h\|d\|w\|y))+$`. |
+| `window` | string | `168h` | Historical lookback window for the percentile query (e.g. `96h`, `14d`). Must be a Prometheus duration: `^([0-9]+(m\|h\|d\|w\|y))+$`. The surge is never read over longer than it. |
 
 #### `cpu.requests` / `memory.requests`
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
 | `percentile` | int32 | `95` | Percentile of usage to use as the recommendation. Range `1`–`100`. `100` resolves to the maximum sample over the window — useful for memory when you never want to undershoot the observed peak. |
-| `headroom` | int32 | `0` | Safety buffer added on top of the observed percentile value, as a percentage. Range `0`–`100` (`20` = ×1.2). |
-| `keepRequest` | bool | `false` | When `true`, the request is not changed. Cannot be combined with `headroom`, `percentile`, `minAllowed`, or `maxAllowed` (those have no effect when the request is kept; rejected by CRD validation). |
+| `surgeHold` | string | `24h` | How long the request keeps a level the busiest replica held, once read: the [surge](../concepts/recommendation-pipeline.md#surge), which sets the request when it is above the percentile. Whole minutes or hours (`^(0\|[1-9][0-9]*(m\|h))$`, at most 7 characters): `"0"` turns the surge off for the resource, anything else must be at least `5m`. A hold longer than the resource's `window` is read as the window. A resource the workload's autoscaler targets on `averageUtilization` has no surge, whatever is set. |
+| `headroom` | int32 | `0` | Safety buffer added on top of the higher of the percentile and the surge, as a percentage. Range `0`–`100` (`20` = ×1.2). |
+| `keepRequest` | bool | `false` | When `true`, the request is not changed. Cannot be combined with `headroom`, `percentile`, `minAllowed`, `maxAllowed`, or `surgeHold` (those have no effect when the request is kept; rejected by CRD validation). |
 | `minAllowed` | Quantity | — | Floor value for the computed request. Must be `<= maxAllowed` if both are set. The `max` of a [LimitRange](../concepts/recommendation-pipeline.md#limitranges) in the workload's namespace wins over it. |
 | `maxAllowed` | Quantity | — | Cap value for the computed request. Must be `>= minAllowed` if both are set. The `min` of a [LimitRange](../concepts/recommendation-pipeline.md#limitranges) in the workload's namespace wins over it, and so does the request a kept limit needs under the LimitRange's `maxLimitRequestRatio`. |
 
@@ -260,7 +263,7 @@ At most one of the following fields may be set (enforced by CRD validation). If 
 | `noLimit` | bool | Remove the limit entirely. Where a [LimitRange](../concepts/recommendation-pipeline.md#limitranges) in the workload's namespace sets a `max` or a `maxLimitRequestRatio` for the resource, or defaults a limit, the limit cannot be removed: it is set to the most permissive value the namespace admits instead |
 | `requestsLimitsRatio` | float64 | Set limit = request × ratio (e.g. `1.5` sets limit to 150% of request). Must be `>= 1`. |
 
-Whatever the strategy, a limit never ends below the request: the API server rejects such a pod and such a resize, so a kept limit the new request outgrows (an OOM floor, headroom, `minAllowed` or autoscaler coordination can each push it there) is raised to the request. The request is never lowered to fit the limit. The `WorkloadRecommendation`'s trace records the raise as its `guard` stage. The webhook and the in-place resize hold the same line when they write a container: when the limit it would end up with is below its request — a limit kept from a pod whose running limit differs from its template, or a limit decrease applied while the [downsize threshold](#downsize-threshold) withholds the request's — they raise that limit to the request.
+Whatever the strategy, a limit never ends below the request: the API server rejects such a pod and such a resize, so a kept limit the new request outgrows (a surge, an OOM floor, headroom, `minAllowed` or autoscaler coordination can each push it there) is raised to the request. The request is never lowered to fit the limit. The `WorkloadRecommendation`'s trace records the raise as its `guard` stage. The webhook and the in-place resize hold the same line when they write a container: when the limit it would end up with is below its request — a limit kept from a pod whose running limit differs from its template, or a limit decrease applied while the [downsize threshold](#downsize-threshold) withholds the request's — they raise that limit to the request.
 
 Whatever the strategy too, the request and the limit stay within the LimitRanges of the workload's namespace, which the API server enforces on every pod and every resize: a derived limit above the namespace's `max` or `maxLimitRequestRatio` is lowered, a kept limit above the `max` is set to the `max`, and the request rises to meet a kept limit the ratio applies to. In a namespace whose LimitRanges default different limits, a container that declares none has the lowest of them set explicitly, even under `keepLimit`, so its pods do not depend on which default the API server applies. The trace records each as a `limitRange` stage. See [LimitRanges](../concepts/recommendation-pipeline.md#limitranges).
 

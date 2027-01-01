@@ -30,7 +30,9 @@ type signal interface {
 	// samplesPerContainer is what one container costs a shard query under
 	// cfg, counted against PromInputs' sample budget.
 	samplesPerContainer(cfg sustainv1alpha1.ResourcesConfigs) int
-	// query is the PromQL reading the signal for every identity in shard.
+	// query is the PromQL reading the signal for every identity in shard,
+	// and empty when cfg turns the signal off: nothing is read then, and
+	// every identity holds the signal's values from no samples.
 	// With perNodeSize it reads the per-size rules contract names
 	// NodeSizeRules as well, for a shard of identities sized per node size:
 	// one more set of series per node size, each naming its size.
@@ -84,10 +86,13 @@ type stageContext struct {
 	// request is the final request on the limit side, and nil on the request
 	// side, which computes it.
 	request *resource.Quantity
+	// autoscalerTarget is the averageUtilization, in percent, the identity's
+	// autoscaler targets on the resource: zero when none scales on it.
+	autoscalerTarget int32
 }
 
 // signals is every signal, in the order their stages run within a role.
-var signals = []signal{cpuUsage, memoryUsage, oomFloor{}}
+var signals = []signal{cpuUsage, memoryUsage, cpuSurge, memorySurge, oomFloor{}}
 
 // PromContract is what one signal needs from Prometheus. The chart must
 // provide it: hack/signalcontract fails when a rule is missing, aggregates by
@@ -191,6 +196,11 @@ func inSlot(sl slot) []signal {
 	}
 	return out
 }
+
+// factDetermined says the stage's signal set the final request: no other
+// signal's contribution beat it and no min/max clamp, before or after
+// coordination, replaced it.
+const factDetermined = "determined"
 
 type contribution struct {
 	value float64

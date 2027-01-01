@@ -50,8 +50,12 @@ The Recommendation of a DaemonSet for one node size, computed like any Recommend
 _Avoid_: per-node recommendation, size bucket
 
 **Signal**:
-An observed input that contributes one stage to a Recommendation: the CPU and memory usage of the busiest replica, which set the requests, and recent OOM kills, which can only raise the memory request and excuse a Too young identity. A signal's stage shapes either a request or a limit. Of the signals that set a request, the highest contribution wins; one that adjusts a request or shapes a limit can only raise it. An identity whose usage cannot be read gets no Recommendation; one whose OOM kills cannot be read is recommended without them.
+An observed input that contributes one stage to a Recommendation: the CPU and memory usage of the busiest replica and its surge, which set the requests, and recent OOM kills, which can only raise the memory request and excuse a Too young identity. A signal's stage shapes either a request or a limit. Of the signals that set a request, the highest contribution wins, usage on a tie; one that adjusts a request or shapes a limit can only raise it. An identity whose usage or surge cannot be read gets no Recommendation; one whose OOM kills cannot be read is recommended without them.
 _Avoid_: metric, input (when one source is meant)
+
+**Surge**:
+A rise of an identity's usage that stays: the level its busiest replica has held (CPU for 9 of the last 11 minutes among pods past their first 10 minutes, memory at once), kept as a signal that sets the request for the hold, a day unless the Policy says otherwise. A resource the identity's autoscaler scales on has none.
+_Avoid_: burst, spike (a spike is what a surge is not)
 
 **Trace**:
 The record of how a Recommendation was derived: for each container and resource, the stages that ran, in order, each with its value and its own facts — on the request (each signal's contribution, headroom, min/max clamp, autoscaler coordination and its factors, the fit to the largest node the pod can land on, the bound of the namespace's LimitRanges, the rounding to integer CPU a Policy asks for), then on the limit (the Policy's limit strategy, any signal that raises the limit, the bound of the namespace's LimitRanges, and the guard that raises a limit below the request to the request). Stored in the WorkloadRecommendation with the Recommendation it explains, never on its own.

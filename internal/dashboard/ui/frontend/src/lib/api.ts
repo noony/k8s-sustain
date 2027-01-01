@@ -144,6 +144,7 @@ export interface ResourceConfig {
   window?: string
   requests?: {
     percentile?: number
+    surgeHold?: string
     headroom?: number
     minAllowed?: string
     maxAllowed?: string

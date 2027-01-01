@@ -99,7 +99,7 @@ Prometheus recording rules aggregate per-container CPU and memory usage by workl
 
 ### Recommend
 
-The controller takes a configurable percentile over the lookback window, adds headroom, respects min/max clamps, OOM floors and autoscaler targets.
+The controller takes a configurable percentile over the lookback window, follows a rise that stays within minutes, adds headroom, respects min/max clamps, OOM floors and autoscaler targets.
 
 </div>
 
@@ -171,7 +171,7 @@ Every safeguard a platform team expects, and nothing that touches your GitOps-ma
 
     ---
 
-    Any percentile from 1 to 100, configurable per policy and per resource, with a headroom buffer on top of the observed value.
+    Any percentile from 1 to 100, configurable per policy and per resource, with a headroom buffer on top of the observed value. A rise that stays reaches the request minutes later and is held for a day, where short spikes and a pod's start-up do not.
 
 - :material-arrow-expand-vertical:{ .lg .middle } **In-place pod updates**
 

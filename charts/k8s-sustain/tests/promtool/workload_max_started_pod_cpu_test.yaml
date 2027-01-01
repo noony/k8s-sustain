@@ -1,0 +1,124 @@
+# Unit test for k8s_sustain:workload_max_started_pod_cpu:cores, which the held
+# rule the CPU surge signal reads computes from: the busiest replica among the
+# pods whose container already had a CPU rate recorded 10 minutes earlier.
+#
+# The first test feeds k8s_sustain:container_cpu_usage_by_workload:rate1m one
+# value a minute, so each pod has exactly the samples it names. The second
+# runs the whole chain from cAdvisor's counter, over a rollout.
+rule_files:
+  - rules-only.yaml
+
+evaluation_interval: 1m
+
+# promtool evaluates the groups of one instant in no fixed order unless told,
+# and these tests read the rules to the minute: a rule group evaluated before
+# the group it reads sees that group's previous evaluation.
+group_eval_order:
+  - k8s_sustain.workload_mapping
+  - k8s_sustain.cpu_rates
+  - k8s_sustain.workload_max_pod
+
+tests:
+  - interval: 1m
+    input_series:
+      # api-1 runs from the start. Its rate is missing at minute 10: the rate
+      # rule leaves a stale marker there.
+      - series: 'k8s_sustain:container_cpu_usage_by_workload:rate1m{namespace="shop",pod="api-1",container="app",owner_kind="Deployment",owner_name="api"}'
+        values: '0.25x9 stale 0.25x30'
+      # api-2's first rate is at minute 15: a core and a half while it
+      # starts, three quarters of a core from minute 20.
+      - series: 'k8s_sustain:container_cpu_usage_by_workload:rate1m{namespace="shop",pod="api-2",container="app",owner_kind="Deployment",owner_name="api"}'
+        values: '_x15 1.5x4 0.75x30'
+      # batch's only pod has its first rate at minute 5.
+      - series: 'k8s_sustain:container_cpu_usage_by_workload:rate1m{namespace="shop",pod="batch-1",container="run",owner_kind="Job",owner_name="batch"}'
+        values: '_x5 0.5x30'
+
+    promql_expr_test:
+      # While api-2 starts it is the busiest replica, and not a started one.
+      - expr: k8s_sustain:workload_max_pod_cpu:cores{owner_name="api"}
+        eval_time: 19m
+        exp_samples:
+          - labels: 'k8s_sustain:workload_max_pod_cpu:cores{container="app",namespace="shop",owner_kind="Deployment",owner_name="api"}'
+            value: 1.5
+      - expr: k8s_sustain:workload_max_started_pod_cpu:cores{owner_name="api"}
+        eval_time: 19m
+        exp_samples:
+          - labels: 'k8s_sustain:workload_max_started_pod_cpu:cores{container="app",namespace="shop",owner_kind="Deployment",owner_name="api"}'
+            value: 0.25
+      # The minute api-1 has no rate for is 10 minutes back: it still counts.
+      - expr: k8s_sustain:workload_max_started_pod_cpu:cores{owner_name="api"}
+        eval_time: 20m
+        exp_samples:
+          - labels: 'k8s_sustain:workload_max_started_pod_cpu:cores{container="app",namespace="shop",owner_kind="Deployment",owner_name="api"}'
+            value: 0.25
+      # api-2 counts from 10 minutes after its first rate.
+      - expr: k8s_sustain:workload_max_started_pod_cpu:cores{owner_name="api"}
+        eval_time: 24m
+        exp_samples:
+          - labels: 'k8s_sustain:workload_max_started_pod_cpu:cores{container="app",namespace="shop",owner_kind="Deployment",owner_name="api"}'
+            value: 0.25
+      - expr: k8s_sustain:workload_max_started_pod_cpu:cores{owner_name="api"}
+        eval_time: 25m
+        exp_samples:
+          - labels: 'k8s_sustain:workload_max_started_pod_cpu:cores{container="app",namespace="shop",owner_kind="Deployment",owner_name="api"}'
+            value: 0.75
+      # An identity whose pods are all starting has no sample.
+      - expr: k8s_sustain:workload_max_started_pod_cpu:cores{owner_name="batch"}
+        eval_time: 14m
+        exp_samples: []
+      - expr: k8s_sustain:workload_max_started_pod_cpu:cores{owner_name="batch"}
+        eval_time: 15m
+        exp_samples:
+          - labels: 'k8s_sustain:workload_max_started_pod_cpu:cores{container="run",namespace="shop",owner_kind="Job",owner_name="batch"}'
+            value: 0.5
+
+  # A rollout, from cAdvisor's counter scraped every 20s: the old pod runs at
+  # a quarter of a core until minute 25; the new one starts at minute 20, at a
+  # core and a half for five minutes, then at a quarter of a core.
+  - interval: 20s
+    input_series:
+      - series: 'kube_pod_owner{namespace="shop",pod="web-5c9-a",owner_kind="ReplicaSet",owner_name="web-5c9",owner_is_controller="true"}'
+        values: '1x135'
+      - series: 'kube_replicaset_owner{namespace="shop",replicaset="web-5c9",owner_kind="Deployment",owner_name="web",owner_is_controller="true"}'
+        values: '1x135'
+      - series: 'kube_pod_owner{namespace="shop",pod="web-7d4-a",owner_kind="ReplicaSet",owner_name="web-7d4",owner_is_controller="true"}'
+        values: '1x135'
+      - series: 'kube_replicaset_owner{namespace="shop",replicaset="web-7d4",owner_kind="Deployment",owner_name="web",owner_is_controller="true"}'
+        values: '1x135'
+      - series: 'container_cpu_usage_seconds_total{namespace="shop",pod="web-5c9-a",container="app",image="app:v1",node="node-1"}'
+        values: '0+5x75 stale'
+      - series: 'container_cpu_usage_seconds_total{namespace="shop",pod="web-7d4-a",container="app",image="app:v2",node="node-2"}'
+        values: '_x60 0+30x15 455+5x60'
+
+    promql_expr_test:
+      # The new pod's start is the busiest replica's usage, and no rise among
+      # the started pods.
+      - expr: round(k8s_sustain:workload_max_pod_cpu:cores, 0.001)
+        eval_time: 24m
+        exp_samples:
+          - labels: '{container="app",namespace="shop",owner_kind="Deployment",owner_name="web"}'
+            value: 1.5
+      - expr: round(k8s_sustain:workload_max_started_pod_cpu:cores, 0.001)
+        eval_time: 24m
+        exp_samples:
+          - labels: '{container="app",namespace="shop",owner_kind="Deployment",owner_name="web"}'
+            value: 0.25
+      # Once the old pod is gone no pod is past its start: no sample.
+      - expr: k8s_sustain:workload_max_started_pod_cpu:cores
+        eval_time: 28m
+        exp_samples: []
+      - expr: k8s_sustain:workload_max_started_pod_cpu:cores
+        eval_time: 30m
+        exp_samples: []
+      # The new pod's first rate is recorded at minute 21: it counts from
+      # minute 31, at what it uses by then.
+      - expr: round(k8s_sustain:workload_max_started_pod_cpu:cores, 0.001)
+        eval_time: 31m
+        exp_samples:
+          - labels: '{container="app",namespace="shop",owner_kind="Deployment",owner_name="web"}'
+            value: 0.25
+      - expr: round(max_over_time(k8s_sustain:workload_max_started_pod_cpu:cores[45m]), 0.001)
+        eval_time: 45m
+        exp_samples:
+          - labels: '{container="app",namespace="shop",owner_kind="Deployment",owner_name="web"}'
+            value: 0.25

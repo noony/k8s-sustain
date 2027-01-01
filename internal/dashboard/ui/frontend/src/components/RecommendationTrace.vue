@@ -23,6 +23,7 @@ const mem: Format = (q) => `${round(parseMemoryQuantity(q) / 2 ** 20, 1)}Mi`
 // change to render.
 const stageLabels: Record<string, string> = {
   percentile: 'Usage percentile',
+  surge: 'Level held (surge)',
   oomFloor: 'OOM floor',
   headroom: 'With headroom',
   clamp: 'Min/max clamp',

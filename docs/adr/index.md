@@ -23,3 +23,4 @@ Decisions that shape how the code is structured, recorded when they were made. A
 | [0017](0017-a-resource-without-data-keeps-its-stored-recommendation.md) | A resource without data keeps its stored Recommendation | Accepted |
 | [0018](0018-the-node-fit-counts-only-the-nodes-a-pod-can-land-on.md) | The node fit counts only the nodes a pod can land on | Accepted, refined by 0019 |
 | [0019](0019-the-node-fit-reads-a-pods-placement-from-its-pods.md) | The node fit reads a pod's placement from its pods | Accepted |
+| [0020](0020-a-request-follows-a-sustained-rise-and-holds-it-for-a-day.md) | A request follows a sustained rise and holds it for a day | Accepted |

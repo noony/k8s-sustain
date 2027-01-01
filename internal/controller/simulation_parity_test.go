@@ -268,8 +268,9 @@ func simulate(t *testing.T, srv *dashboard.Server, name string) simulation {
 // coordinated against the HPA of one of its members, fitted to the one node
 // its members' node selector admits, smaller than its memory request and
 // than another node of the cluster, and bound by its namespace's
-// LimitRange, and for an identity Too young at that instant. Every fetch
-// either side makes is as of that instant,
+// LimitRange, with a memory surge above its percentile and a CPU surge its
+// HPA's CPU target leaves out, and for an identity Too young at that instant.
+// Every fetch either side makes is as of that instant,
 // under the settings and for the containers the controller's is, and the last
 // instant of a Simulation's history computes the stored Recommendation.
 func TestSimulationRecommendsWhatTheControllerStores(t *testing.T) {
@@ -281,6 +282,8 @@ func TestSimulationRecommendsWhatTheControllerStores(t *testing.T) {
 			webValues := []recommender.InputsOption{
 				recommender.WithCPUUsage(promclient.ContainerValues{"main": 1, "migrate": 0.5}),
 				recommender.WithMemoryUsage(promclient.ContainerValues{"main": 64 << 20, "migrate": 32 << 20}),
+				recommender.WithCPUSurge(promclient.ContainerValues{"main": 5}),
+				recommender.WithMemorySurge(promclient.ContainerValues{"main": 66 << 20}),
 			}
 			inputs := recommendertest.NewStaticInputs().
 				Set(webKey, webValues...).
@@ -354,7 +357,7 @@ func TestSimulationRecommendsWhatTheControllerStores(t *testing.T) {
 					names, want["main"])
 			}
 			if want["main"].MemoryRequest != "72Mi" || want["main"].MemoryLimit != "100Mi" {
-				t.Errorf("stored main %+v; want its 77Mi fitted to the 70Mi held by the node its pod's volume can be used from then raised to the LimitRange's 72Mi, and its limit, 1.5 times that, capped at the LimitRange's 100Mi",
+				t.Errorf("stored main %+v; want the 80Mi of its surge fitted to the 70Mi held by the node its pod's volume can be used from then raised to the LimitRange's 72Mi, and its limit, 1.5 times that, capped at the LimitRange's 100Mi",
 					want["main"])
 			}
 			if memory := stored.Trace["main"].Memory; memory != nil {
@@ -364,9 +367,12 @@ func TestSimulationRecommendsWhatTheControllerStores(t *testing.T) {
 					}
 				}
 			}
-			if memory := stored.Trace["main"].Memory; memory == nil || !slices.Equal(stageNamesOf(memory.Request), []string{"percentile", "headroom", "clamp", "coordination", "nodeFit", "limitRange"}) ||
+			if memory := stored.Trace["main"].Memory; memory == nil || !slices.Equal(stageNamesOf(memory.Request), []string{"percentile", "surge", "headroom", "clamp", "coordination", "nodeFit", "limitRange"}) ||
 				!slices.Equal(stageNamesOf(memory.Limit), []string{"requestsLimitsRatio", "limitRange"}) {
-				t.Errorf("stored main memory trace = %+v, want the node fit then the LimitRange on the request, and the LimitRange after the strategy on the limit", memory)
+				t.Errorf("stored main memory trace = %+v, want the surge beside the percentile, the node fit then the LimitRange on the request, and the LimitRange after the strategy on the limit", memory)
+			}
+			if cpu := stored.Trace["main"].CPU; cpu == nil || slices.Contains(stageNamesOf(cpu.Request), "surge") {
+				t.Errorf("stored main cpu trace = %+v, want no surge: web-green's HPA scales on CPU", cpu)
 			}
 			if sim.Outcome != stored.Outcome || !maps.Equal(sim.Containers, want) || !equality.Semantic.DeepEqual(sim.Trace, stored.Trace) {
 				t.Errorf("simulation = %s %+v, want the stored %s %+v with its trace", sim.Outcome, sim.Containers, stored.Outcome, want)

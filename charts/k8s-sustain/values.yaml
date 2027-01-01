@@ -1281,6 +1281,99 @@ prometheusRule:
               * on(namespace, pod) group_left(node_size)
               k8s_sustain:pod_node_size
             )
+        # Busiest-replica CPU rate among the pods past their start: those
+        # whose container already had a rate recorded 10 minutes earlier. A
+        # pod's first minutes are start-up work, not load: counted, a rollout
+        # would read as a rise that stays. The age comes from the rate rule
+        # itself, so no pod start time has to be scraped. The 10 minutes are
+        # read as a range, not `offset 10m` on an instant selector: a rate
+        # missing for a minute leaves a stale marker, which an instant
+        # selector reads as no series and a range skips. 5m is how far back an
+        # instant selector would look. A pod that keeps its name when it is
+        # replaced (a StatefulSet's) and a container restarted inside its pod
+        # carry on the same series, so their start is not left out.
+        - record: k8s_sustain:workload_max_started_pod_cpu:cores
+          expr: |
+            max by (namespace, owner_kind, owner_name, container) (
+              k8s_sustain:container_cpu_usage_by_workload:rate1m
+              and on(namespace, pod, container)
+              last_over_time(k8s_sustain:container_cpu_usage_by_workload:rate1m[5m] offset 10m)
+            )
+        # The CPU level the busiest started replica has held: the third-lowest
+        # of the last eleven one-minute values of the rule above, what it was
+        # at or above for 9 of the last 11 minutes. A spike of up to 8 minutes
+        # does not raise it, up to 2 minutes of dip do not lower it, and a
+        # step or a ramp is read 9 minutes late. The surge signal reads its
+        # max over the Policy's surgeHold.
+        # This rule must stay after the one it reads, in this group: the
+        # samples of a rule evaluated earlier in the same evaluation carry the
+        # evaluation's own timestamp, so [10m30s] holds eleven of them when
+        # none is missing, never ten or twelve, and 0.2 x (11 - 1) is rank 2:
+        # the third-lowest, not a value between two (to within float rounding
+        # where the multiply-add is fused, as on arm64).
+        # A missing minute counts as a minute not held, hence one branch per
+        # count: over ten samples the quantile at 0.2 would interpolate
+        # towards a spike of 8 minutes and over nine return it, so ten read
+        # the quantile at 0.1, between their two lowest, and nine their
+        # lowest. Under nine there is no reading: an identity whose first pod
+        # has just passed its start would give its first minute as a level
+        # held.
+        - record: k8s_sustain:workload_held_pod_cpu:cores
+          expr: |
+            max by (namespace, owner_kind, owner_name, container) (
+              (
+                quantile_over_time(0.2, k8s_sustain:workload_max_started_pod_cpu:cores[10m30s])
+                and
+                count_over_time(k8s_sustain:workload_max_started_pod_cpu:cores[10m30s]) == 11
+              )
+              or
+              (
+                quantile_over_time(0.1, k8s_sustain:workload_max_started_pod_cpu:cores[10m30s])
+                and
+                count_over_time(k8s_sustain:workload_max_started_pod_cpu:cores[10m30s]) == 10
+              )
+              or
+              (
+                min_over_time(k8s_sustain:workload_max_started_pod_cpu:cores[10m30s])
+                and
+                count_over_time(k8s_sustain:workload_max_started_pod_cpu:cores[10m30s]) == 9
+              )
+            )
+        # The two rules above of a DaemonSet, per node size, for the surge of
+        # its variants. The held rule must stay after the started one here
+        # too.
+        - record: k8s_sustain:workload_max_started_pod_cpu_by_node_size:cores
+          expr: |
+            max by (namespace, owner_kind, owner_name, container, node_size) (
+              (
+                k8s_sustain:container_cpu_usage_by_workload:rate1m
+                and on(namespace, pod, container)
+                last_over_time(k8s_sustain:container_cpu_usage_by_workload:rate1m[5m] offset 10m)
+              )
+              * on(namespace, pod) group_left(node_size)
+              k8s_sustain:pod_node_size
+            )
+        - record: k8s_sustain:workload_held_pod_cpu_by_node_size:cores
+          expr: |
+            max by (namespace, owner_kind, owner_name, container, node_size) (
+              (
+                quantile_over_time(0.2, k8s_sustain:workload_max_started_pod_cpu_by_node_size:cores[10m30s])
+                and
+                count_over_time(k8s_sustain:workload_max_started_pod_cpu_by_node_size:cores[10m30s]) == 11
+              )
+              or
+              (
+                quantile_over_time(0.1, k8s_sustain:workload_max_started_pod_cpu_by_node_size:cores[10m30s])
+                and
+                count_over_time(k8s_sustain:workload_max_started_pod_cpu_by_node_size:cores[10m30s]) == 10
+              )
+              or
+              (
+                min_over_time(k8s_sustain:workload_max_started_pod_cpu_by_node_size:cores[10m30s])
+                and
+                count_over_time(k8s_sustain:workload_max_started_pod_cpu_by_node_size:cores[10m30s]) == 9
+              )
+            )
 
 # prometheus subchart — https://github.com/prometheus-community/helm-charts/tree/main/charts/prometheus
 

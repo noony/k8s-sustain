@@ -78,6 +78,39 @@ describe('PolicyDetailView', () => {
     expect(limits).toEqual(['Keep existing limit', 'Multiple of request (×1.5)'])
   })
 
+  it("shows each resource's surge hold: the default, or off", async () => {
+    ;(api.api as any).mockImplementation((path: string) => {
+      if (path.startsWith('/api/policies/p/workloads'))
+        return Promise.resolve({ items: [], total: 0, pageSize: 50 })
+      if (path.startsWith('/api/policies/p'))
+        return Promise.resolve({
+          name: 'p',
+          conditions: [],
+          spec: {
+            rightSizing: {
+              resourcesConfigs: { cpu: { requests: { surgeHold: '0' } }, memory: {} },
+            },
+          },
+          effectivenessSeries: { cpu: [], memory: [] },
+        })
+      return Promise.resolve({})
+    })
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [{ path: '/:catchAll(.*)', component: { template: '<div/>' } }],
+    })
+    const w = mount(PolicyDetailView, {
+      props: { name: 'p' },
+      global: { plugins: [router], stubs: ['router-link', 'StatusBadge', 'TrendChart'] },
+    })
+    await flushPromises()
+    const holds = w
+      .findAll('.rec-row')
+      .filter((r) => r.find('.label').text() === 'Surge hold')
+      .map((r) => r.find('.value').text())
+    expect(holds).toEqual(['Off', '24h'])
+  })
+
   it('shows the update mode of every kind the server serves', async () => {
     ;(api.api as any).mockImplementation((path: string) => {
       if (path.startsWith('/api/policies/p/workloads'))

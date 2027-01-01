@@ -162,6 +162,22 @@ func TestVariants_OnePerNodeSizeOnItsOwnInputs(t *testing.T) {
 	}
 }
 
+// Each variant gets the surge of its own node size: a level held on the large
+// nodes raises their variant and the all-nodes value, not the small nodes'.
+func TestVariants_EachHasItsOwnSurge(t *testing.T) {
+	surge := recommender.WithCPUSurge(promclient.ContainerValues{"app": 4})
+	inputs := recommendertest.NewStaticInputs().
+		Set(agentKey, append(usage(2, 800), surge)...).
+		SetForSize(agentKey, smallSize, usage(0.2, 100)...).
+		SetForSize(agentKey, largeSize, append(usage(2, 800), surge)...)
+
+	a := assembleAgent(t, twoSizes(), inputs, headroom(50), agent(trusted))
+
+	wantQuantity(t, "all-nodes cpu request", recommender.Compute(a.Request).Recs["app"].CPURequest, "6")
+	wantQuantity(t, "large cpu request", recommender.Compute(variantOf(t, a, largeSize).Request).Recs["app"].CPURequest, "6")
+	wantQuantity(t, "small cpu request", recommender.Compute(variantOf(t, a, smallSize).Request).Recs["app"].CPURequest, "300m")
+}
+
 // On a cluster of one node size a DaemonSet's one variant is its all-nodes
 // Recommendation: the same inputs through the same chain.
 func TestVariants_ASingleSizeEqualsTheAllNodesRecommendation(t *testing.T) {

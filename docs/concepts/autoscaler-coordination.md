@@ -101,6 +101,26 @@ The clamp `[0.5, 2.0]` exists so a single reconcile can't catastrophically up- o
 
 **Computed on the controller's reconcile.** The factor uses the replica count as of the controller's last reconcile, and the webhook injects that cached value. A reconcile that lands mid-scale-out can cache a transient factor until the next cycle corrects it.
 
+## Surge
+
+A resource the identity's autoscaler targets on `averageUtilization` has no
+[surge](recommendation-pipeline.md#surge): its request comes from the
+percentile alone, whether or not `autoscalerCoordination.enabled` is set.
+
+The autoscaler is the answer to that rise: load that stays is met with
+replicas. A request raised to the level the busiest replica held would lower
+the utilization the autoscaler scales on, and scale the workload in while
+its load is up.
+
+- The other resource keeps its surge: under an HPA on CPU alone, the memory
+  request still follows a rise.
+- An autoscaler that targets neither resource on `averageUtilization`
+  (`averageValue`, an external metric, a queue length) leaves both their
+  surge.
+- An autoscaler at its maximum is no exception. A contribution made only
+  then would lower the utilization the autoscaler reads; it would scale in,
+  the contribution would end and the request fall back, in a loop.
+
 ## Detection rules
 
 - HPA matched by `scaleTargetRef`; `ScaledObject` by `spec.scaleTargetRef`.
