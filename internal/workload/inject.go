@@ -34,6 +34,20 @@ func (w ContainerWrite) LogRaisedLimits(logger logr.Logger) {
 	}
 }
 
+// On returns a copy of pod, which the writes were computed for, with them
+// applied.
+func (inj Injection) On(pod *corev1.Pod) *corev1.Pod {
+	out := pod.DeepCopy()
+	for _, w := range inj.Writes {
+		if w.Init {
+			out.Spec.InitContainers[w.Index].Resources = w.Resources
+		} else {
+			out.Spec.Containers[w.Index].Resources = w.Resources
+		}
+	}
+	return out
+}
+
 // Inject narrows recs to the containers declared, and to the init containers
 // too unless excludeInit, and returns what to set on each. A container no
 // recommendation names is left alone, and a name declared both as a container

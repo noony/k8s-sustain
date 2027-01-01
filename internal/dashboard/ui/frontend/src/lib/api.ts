@@ -535,6 +535,9 @@ export interface CoordinationFactors {
   cpuReplica?: number
 }
 
+/** Pods with a change the controller chose not to make, by reason. */
+export type WithheldPods = Record<string, number>
+
 export type RiskState = 'safe' | 'drifted' | 'at-risk' | 'blocked' | 'conflicted'
 
 export interface WorkloadDetailSnapshot {
@@ -547,6 +550,7 @@ export interface WorkloadDetailSnapshot {
   riskState: RiskState
   stalePods: number
   totalPods: number
+  withheld?: WithheldPods
   oom24h: number
   blocked?: { reason: string; attempts: number; nextRetryAt?: string; lastError?: string }
   recentEvents: ActivityItem[]
@@ -558,6 +562,7 @@ export interface WorkloadItemV2 extends WorkloadItem {
   riskState: RiskState
   stalePods: number
   totalPods: number
+  withheld?: WithheldPods
   autoscalerPresent: boolean
   coordinationFactors?: CoordinationFactors
   departed: boolean

@@ -149,6 +149,9 @@ func (id *published) publishIdentity(s identitySeries) {
 	if s.health.Measured {
 		gauges.set(workloadPods, float64(s.health.Pods.Total), ns, kind, name)
 		gauges.set(workloadStalePods, float64(s.health.Pods.Stale), ns, kind, name)
+		for why, n := range s.health.Withheld {
+			gauges.set(workloadWithheldPods, float64(n), ns, kind, name, string(why))
+		}
 	}
 	if s.health.Blocked() {
 		gauges.set(workloadRetryState, 1, ns, kind, name, string(s.health.BlockedOn))

@@ -52,7 +52,7 @@ var identityLabels = []string{"namespace", "owner_kind", "owner_name"}
 // stale target) collapse into one.
 func (p promHealthSignals) read(ctx context.Context, sel string) (map[promclient.WorkloadIdentity]identityHealth, error) {
 	var (
-		oom, stale, total, blocked, attempts, autoscaler map[string]float64
+		oom, stale, total, withheld, blocked, attempts, autoscaler map[string]float64
 
 		wg   sync.WaitGroup
 		mu   sync.Mutex
@@ -76,6 +76,7 @@ func (p promHealthSignals) read(ctx context.Context, sel string) (map[promclient
 	query(&oom, "sum", promclient.MetricWorkloadOOM24h, "")
 	query(&stale, "max", promclient.MetricWorkloadStalePods, "")
 	query(&total, "max", promclient.MetricWorkloadPods, "")
+	query(&withheld, "max", promclient.MetricWorkloadWithheldPods, "", "reason")
 	query(&blocked, "max", promclient.MetricWorkloadRetryState, " == 1", "reason")
 	query(&attempts, "max", promclient.MetricWorkloadRetryAttempts, "")
 	query(&autoscaler, "max", promclient.MetricAutoscalerPresent, "")
@@ -100,6 +101,12 @@ func (p promHealthSignals) read(ctx context.Context, sel string) (map[promclient
 	each(oom, 0, func(h *identityHealth, _ []string, v float64) { h.OOM24h = int(v) })
 	each(stale, 0, func(h *identityHealth, _ []string, v float64) { h.StalePods = int(v) })
 	each(total, 0, func(h *identityHealth, _ []string, v float64) { h.TotalPods = int(v) })
+	each(withheld, 1, func(h *identityHealth, rest []string, v float64) {
+		if h.Withheld == nil {
+			h.Withheld = map[string]int{}
+		}
+		h.Withheld[rest[0]] = int(v)
+	})
 	each(blocked, 1, func(h *identityHealth, rest []string, _ float64) {
 		h.Blocked = &blockedSignal{Reason: rest[0]}
 	})

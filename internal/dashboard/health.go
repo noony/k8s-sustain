@@ -17,6 +17,9 @@ type identityHealth struct {
 	Blocked    *blockedSignal
 	StalePods  int
 	TotalPods  int
+	// Withheld counts the pods with a change the controller chose not to
+	// make, by reason.
+	Withheld map[string]int
 	// AutoscalerPresent is whether an autoscaler shapes the identity's
 	// recommendation. The coordination factors it applied are read from the
 	// stored trace instead (coordinationFactorsOf).

@@ -141,9 +141,9 @@ type Result struct {
 	Counted bool
 	// Resized and Evicted name the pods resized in place and evicted.
 	Resized, Evicted []string
-	// KeptLastReady names the pods still stale because evicting them would
-	// have left the member with no Ready pod. It is not a failure.
-	KeptLastReady []string
+	// Withheld names, per reason, the pods the pass chose not to change, or
+	// not in full. It is not a failure.
+	Withheld map[Withholding][]string
 	// ResizedContainers and EvictedContainers name, sorted, the containers
 	// whose resources changed on a pod resized in place and on an evicted one.
 	ResizedContainers, EvictedContainers []string
@@ -151,6 +151,18 @@ type Result struct {
 	// resource and direction.
 	Suppressed map[Suppression]int
 }
+
+// Withholding is why a pass chose not to make a change a pod calls for.
+type Withholding string
+
+const (
+	// WithheldLastReady: the eviction would have left the member with no
+	// Ready pod (docs/adr/0013).
+	WithheldLastReady Withholding = "last-ready"
+	// WithheldQuota: the namespace's ResourceQuotas have no room for the pod
+	// as it would become (docs/adr/0023).
+	WithheldQuota Withholding = "quota"
+)
 
 // Suppression is a change the Tolerance withheld from a pod: a decrease below
 // the downsize threshold, or a request increase below the upsize threshold
@@ -171,6 +183,13 @@ const (
 
 // Changed counts the pods resized in place or evicted.
 func (r Result) Changed() int { return len(r.Resized) + len(r.Evicted) }
+
+func (r *Result) withhold(pod *corev1.Pod, why Withholding) {
+	if r.Withheld == nil {
+		r.Withheld = map[Withholding][]string{}
+	}
+	r.Withheld[why] = append(r.Withheld[why], pod.Name)
+}
 
 func (r *Result) countSuppressed(resource corev1.ResourceName, direction Direction) {
 	if r.Suppressed == nil {
@@ -249,13 +268,21 @@ type applyRule struct {
 	// evicts has one: it is what tells a replacement that never arrives from
 	// a member that scaled down.
 	desiredPods func(obj client.Object) (int, error)
+	// overlaps kinds have a pod's replacement created while the pod is still
+	// terminating, and charged to the namespace's quotas beside it.
+	overlaps bool
+}
+
+func (r applyRule) overlapping() applyRule {
+	r.overlaps = true
+	return r
 }
 
 // applyRules holds one rule per kind in SupportedKinds.
 var applyRules = map[string]applyRule{
 	"Deployment": evicting(
 		func(o *appsv1.Deployment) *metav1.LabelSelector { return o.Spec.Selector },
-		func(o *appsv1.Deployment) int32 { return ptr.Deref(o.Spec.Replicas, 1) }),
+		func(o *appsv1.Deployment) int32 { return ptr.Deref(o.Spec.Replicas, 1) }).overlapping(),
 	"StatefulSet": evicting(
 		func(o *appsv1.StatefulSet) *metav1.LabelSelector { return o.Spec.Selector },
 		func(o *appsv1.StatefulSet) int32 { return ptr.Deref(o.Spec.Replicas, 1) }),
@@ -265,7 +292,7 @@ var applyRules = map[string]applyRule{
 		func(o *appsv1.DaemonSet) int32 { return o.Status.DesiredNumberScheduled }),
 	"Rollout": evicting(
 		func(o *rolloutsv1alpha1.Rollout) *metav1.LabelSelector { return o.Spec.Selector },
-		func(o *rolloutsv1alpha1.Rollout) int32 { return ptr.Deref(o.Spec.Replicas, 1) }),
+		func(o *rolloutsv1alpha1.Rollout) int32 { return ptr.Deref(o.Spec.Replicas, 1) }).overlapping(),
 	// Evicting a job pod kills the run; a CronJob's next run gets the
 	// Recommendation from the webhook.
 	"CronJob": {inPlaceOnly: true, podsOf: cronJobPods},

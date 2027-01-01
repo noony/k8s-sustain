@@ -3,6 +3,7 @@ package dashboard
 import (
 	"context"
 	"errors"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -91,6 +92,7 @@ func TestPrometheusHealthSignalsFoldsSignalsPerIdentity(t *testing.T) {
 		promclient.MetricWorkloadOOM24h:        {"prod|Deployment|web": 2, "prod|Deployment|api": 0},
 		promclient.MetricWorkloadStalePods:     {"prod|Deployment|api": 2},
 		promclient.MetricWorkloadPods:          {"prod|Deployment|api": 5},
+		promclient.MetricWorkloadWithheldPods:  {"prod|Deployment|api|quota": 2, "prod|Deployment|api|last-ready": 1},
 		promclient.MetricWorkloadRetryState:    {"prod|Deployment|api|patch": 1},
 		promclient.MetricWorkloadRetryAttempts: {"prod|Deployment|api": 4, "prod|Deployment|web": 9},
 		promclient.MetricAutoscalerPresent:     {"prod|Deployment|api": 1},
@@ -103,6 +105,9 @@ func TestPrometheusHealthSignalsFoldsSignalsPerIdentity(t *testing.T) {
 	a := got[api]
 	if a.StalePods != 2 || a.TotalPods != 5 || a.OOM24h != 0 {
 		t.Errorf("api pods = %+v, want stale 2 of 5, no OOM", a)
+	}
+	if want := map[string]int{"quota": 2, "last-ready": 1}; !maps.Equal(a.Withheld, want) {
+		t.Errorf("api withheld = %v, want %v", a.Withheld, want)
 	}
 	if a.Blocked == nil || a.Blocked.Reason != "patch" || a.Blocked.Attempts != 4 {
 		t.Errorf("api blocked = %+v, want patch after 4 attempts", a.Blocked)
@@ -152,7 +157,7 @@ func ownerNameGroupServer(t *testing.T, health memHealthSignals) *Server {
 func TestOwnerNameGroupShowsBlockedAndDrifted(t *testing.T) {
 	srv := ownerNameGroupServer(t, memHealthSignals{
 		identity("prod", "Deployment", "api"): {Blocked: &blockedSignal{Reason: "patch", Attempts: 3}, StalePods: 1, TotalPods: 4},
-		identity("prod", "Deployment", "web"): {StalePods: 2, TotalPods: 2},
+		identity("prod", "Deployment", "web"): {StalePods: 2, TotalPods: 2, Withheld: map[string]int{"quota": 2}},
 	})
 	want := map[string]riskState{"api": riskBlocked, "web": riskDrifted}
 
@@ -165,9 +170,10 @@ func TestOwnerNameGroupShowsBlockedAndDrifted(t *testing.T) {
 		}
 		var resp struct {
 			Items []struct {
-				Name      string    `json:"name"`
-				RiskState riskState `json:"riskState"`
-				StalePods int       `json:"stalePods"`
+				Name      string         `json:"name"`
+				RiskState riskState      `json:"riskState"`
+				StalePods int            `json:"stalePods"`
+				Withheld  map[string]int `json:"withheld"`
 			} `json:"items"`
 		}
 		decodeEnvelopeData(t, rec.Body, &resp)
@@ -178,6 +184,9 @@ func TestOwnerNameGroupShowsBlockedAndDrifted(t *testing.T) {
 			if row.RiskState != want[row.Name] {
 				t.Errorf("%s: %s riskState = %q, want %q", path, row.Name, row.RiskState, want[row.Name])
 			}
+			if n := row.Withheld["quota"]; (n == 2) != (row.Name == "web") {
+				t.Errorf("%s: %s withheld = %v, want 2 for the quota on web alone", path, row.Name, row.Withheld)
+			}
 		}
 	}
 
@@ -186,9 +195,10 @@ func TestOwnerNameGroupShowsBlockedAndDrifted(t *testing.T) {
 		srv.handleWorkloadDetail(rec, httptest.NewRequest(http.MethodGet, "/api/workloads/prod/Deployment/"+name, nil),
 			"prod", "Deployment", name)
 		var got struct {
-			RiskState riskState `json:"riskState"`
-			StalePods int       `json:"stalePods"`
-			TotalPods int       `json:"totalPods"`
+			RiskState riskState      `json:"riskState"`
+			StalePods int            `json:"stalePods"`
+			TotalPods int            `json:"totalPods"`
+			Withheld  map[string]int `json:"withheld"`
 			Blocked   *struct {
 				Reason   string `json:"reason"`
 				Attempts int    `json:"attempts"`
@@ -197,6 +207,9 @@ func TestOwnerNameGroupShowsBlockedAndDrifted(t *testing.T) {
 		decodeEnvelopeData(t, rec.Body, &got)
 		if got.RiskState != state {
 			t.Errorf("detail %s riskState = %q, want %q", name, got.RiskState, state)
+		}
+		if n := got.Withheld["quota"]; (n == 2) != (name == "web") {
+			t.Errorf("detail %s withheld = %v, want 2 for the quota on web alone", name, got.Withheld)
 		}
 		if state == riskBlocked && (got.Blocked == nil || got.Blocked.Reason != "patch" || got.Blocked.Attempts != 3) {
 			t.Errorf("detail %s blocked = %+v, want patch after 3 attempts", name, got.Blocked)

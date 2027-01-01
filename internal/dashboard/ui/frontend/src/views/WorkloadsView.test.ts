@@ -149,6 +149,7 @@ describe('WorkloadsView', () => {
           riskState: 'at-risk',
           stalePods: 2,
           totalPods: 5,
+          withheld: { quota: 2 },
           autoscalerPresent: true,
         },
       ],
@@ -164,6 +165,7 @@ describe('WorkloadsView', () => {
     expect(w.text()).toContain('Drift')
     expect(w.text()).toContain('At risk')
     expect(w.text()).toContain('2/5')
+    expect(w.text()).toContain('no quota room')
   })
 
   it('marks departed rows with a badge and last-seen', async () => {

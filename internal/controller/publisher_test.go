@@ -689,6 +689,7 @@ func TestSeries_DepartedIdentityIsComputedWithoutItsAutoscaler(t *testing.T) {
 var identityGauges = []string{
 	"k8s_sustain_workload_pods",
 	"k8s_sustain_workload_stale_pods",
+	"k8s_sustain_workload_withheld_pods",
 	"k8s_sustain_workload_retry_state",
 	"k8s_sustain_autoscaler_present",
 	"k8s_sustain_autoscaler_target_configured",

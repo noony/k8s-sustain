@@ -311,6 +311,48 @@ func TestReconcile_FailedApplyBlocksOnItsStep(t *testing.T) {
 	}
 }
 
+// What the namespace's quota has no room for is drift with a reason, not a
+// failure, and its series goes once the quota is raised.
+func TestReconcile_NoRoomInTheQuota(t *testing.T) {
+	const ns = "no-room"
+	limits := corev1.ResourceList{corev1.ResourceRequestsMemory: resource.MustParse("32Mi")}
+	compute := &corev1.ResourceQuota{
+		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "compute"},
+		Status:     corev1.ResourceQuotaStatus{Hard: limits, Used: corev1.ResourceList{corev1.ResourceRequestsMemory: resource.MustParse("32Mi")}},
+	}
+	r := reconcilerWithInputs(t, usageFor(ns, "Deployment", "web"), true,
+		ongoingDeployments("p"), establishedDeployment(ns, "web", "p"), runningPod(ns, "web-pod", "web"), compute)
+	withheld := func() map[string]float64 {
+		out := map[string]float64{}
+		for _, m := range seriesForWorkload(t, "k8s_sustain_workload_withheld_pods", ns, "Deployment", "web") {
+			out[labelOf(m, "reason")] = m.GetGauge().GetValue()
+		}
+		return out
+	}
+
+	reconcileOnce(t, r, "p")
+
+	if got := withheld(); len(got) != 1 || got["quota"] != 1 {
+		t.Errorf("withheld pods = %v, want 1 for the quota", got)
+	}
+	if got := gaugeOf(t, "k8s_sustain_workload_stale_pods", ns, "Deployment", "web"); got != 1 {
+		t.Errorf("stale pods = %v, want 1", got)
+	}
+	if step := blockedOn(t, ns, "Deployment", "web"); step != "" {
+		t.Errorf("identity Blocked on %q, want it not Blocked", step)
+	}
+	if ready := readyCondition(t, r, "p"); ready.Status != metav1.ConditionTrue {
+		t.Errorf("Ready = %s %q, want True", ready.Status, ready.Message)
+	}
+
+	update(t, r, compute, func() { compute.Status.Hard[corev1.ResourceRequestsMemory] = resource.MustParse("1Gi") })
+	reconcileOnce(t, r, "p")
+
+	if got := withheld(); len(got) != 0 {
+		t.Errorf("withheld pods = %v, want no series once the quota has room", got)
+	}
+}
+
 // The eviction of a workload's last Ready pod is withheld, which is drift and
 // not a failure: the identity is not Blocked, the Policy stays Ready, and
 // nothing is emitted that would repeat every pass (docs/adr/0013). A Policy

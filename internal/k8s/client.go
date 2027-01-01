@@ -22,6 +22,7 @@ import (
 
 	sustainv1alpha1 "github.com/noony/k8s-sustain/api/v1alpha1"
 	"github.com/noony/k8s-sustain/internal/capacity"
+	"github.com/noony/k8s-sustain/internal/quota"
 )
 
 // New builds an uncached controller-runtime client against the in-cluster
@@ -31,8 +32,8 @@ func New(scheme *runtime.Scheme) (client.Client, error) {
 	return client.New(restCfg, client.Options{Scheme: scheme})
 }
 
-// NewCached builds a client whose Policy, WorkloadRecommendation, Namespace
-// and Node reads are served from pre-warmed informers; the owner-chain kinds
+// NewCached builds a client whose Policy, WorkloadRecommendation, Namespace,
+// ResourceQuota and Node reads are served from pre-warmed informers; the owner-chain kinds
 // stay uncached. A Node is kept as its name and capacity alone, which is all
 // its size is read from. runCtx bounds the cache lifetime and is the caller's
 // to cancel; startCtx bounds the blocking CRD wait and cache sync. On error
@@ -97,8 +98,16 @@ func NewCached(runCtx, startCtx context.Context, scheme *runtime.Scheme) (_ clie
 // read only for their size (docs/adr/0016).
 func admissionCache(scheme *runtime.Scheme) cache.Options {
 	return cache.Options{Scheme: scheme, ByObject: map[client.Object]cache.ByObject{
-		&corev1.Node{}: {Transform: sizedOnly},
+		&corev1.Node{}:          {Transform: sizedOnly},
+		&corev1.ResourceQuota{}: {Transform: roomOnly},
 	}}
+}
+
+func roomOnly(obj any) (any, error) {
+	if q, ok := obj.(*corev1.ResourceQuota); ok {
+		return quota.RoomOnly(q), nil
+	}
+	return obj, nil
 }
 
 func sizedOnly(obj any) (any, error) {
@@ -119,6 +128,7 @@ func ManagerCache() cache.Options {
 		&corev1.PersistentVolumeClaim{}: {Transform: storageOnly},
 		&corev1.PersistentVolume{}:      {Transform: storageOnly},
 		&storagev1.StorageClass{}:       {Transform: storageOnly},
+		&corev1.ResourceQuota{}:         {Transform: roomOnly},
 	}}
 }
 
@@ -201,5 +211,6 @@ func cachedKinds() []client.Object {
 		&sustainv1alpha1.WorkloadRecommendation{},
 		&corev1.Namespace{},
 		&corev1.Node{},
+		&corev1.ResourceQuota{},
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"testing"
 	"time"
 
@@ -405,7 +406,7 @@ func TestSettle_IdentityHealthAggregatesItsMembers(t *testing.T) {
 	}
 
 	v := pass(measured(blue, 2, 2), measured(green, 1, 1))
-	if got := v.Identities[api]; got != (ledger.Health{Pods: workload.PodCounts{Total: 3, Stale: 3}, Measured: true}) {
+	if got := v.Identities[api]; !reflect.DeepEqual(got, ledger.Health{Pods: workload.PodCounts{Total: 3, Stale: 3}, Measured: true}) {
 		t.Errorf("health = %+v, want 3 pods (2 blue + 1 green), all stale", got)
 	}
 
@@ -475,7 +476,7 @@ func TestSettle_UnionsTheMembersEveryPolicyClaims(t *testing.T) {
 
 			v := l.Settle("new", map[promclient.WorkloadIdentity][]ledger.Result{web: {measured(moved, 1, 1)}})
 			want := ledger.Health{Pods: workload.PodCounts{Total: 3, Stale: 1}, Measured: true, BlockedOn: workload.StepPatch}
-			if got := v.Identities[web]; got != want {
+			if got := v.Identities[web]; !reflect.DeepEqual(got, want) {
 				t.Errorf("health while both claim it = %+v, want %+v", got, want)
 			}
 
@@ -483,7 +484,7 @@ func TestSettle_UnionsTheMembersEveryPolicyClaims(t *testing.T) {
 
 			v = l.Settle("new", map[promclient.WorkloadIdentity][]ledger.Result{web: {measured(moved, 1, 1)}})
 			want = ledger.Health{Pods: workload.PodCounts{Total: 1, Stale: 1}, Measured: true}
-			if got := v.Identities[web]; got != want {
+			if got := v.Identities[web]; !reflect.DeepEqual(got, want) {
 				t.Errorf("health once only the new Policy claims it = %+v, want %+v", got, want)
 			}
 			if got := l.Settle("old", map[promclient.WorkloadIdentity][]ledger.Result{
@@ -493,4 +494,34 @@ func TestSettle_UnionsTheMembersEveryPolicyClaims(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A withheld change is no failure: its members' counts are summed by reason,
+// kept while a member fails or is skipped, and replaced by its next result.
+func TestSettle_SumsWithheldPodsByReason(t *testing.T) {
+	l, _ := onFakeClock()
+	withholding := func(m ledger.MemberKey, withheld map[workload.Withholding]int) ledger.Result {
+		res := measured(m, 2, 2)
+		res.Withheld = withheld
+		return res
+	}
+	blue, green := deployment("api-blue"), deployment("api-green")
+	check := func(when string, v ledger.Verdict, want map[workload.Withholding]int) {
+		t.Helper()
+		if got := v.Identities[api].Withheld; !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: withheld = %v, want %v", when, got, want)
+		}
+	}
+
+	v := settle(l, api,
+		withholding(blue, map[workload.Withholding]int{workload.WithheldQuota: 2}),
+		withholding(green, map[workload.Withholding]int{workload.WithheldQuota: 1, workload.WithheldLastReady: 1}))
+	check("both measured", v, map[workload.Withholding]int{workload.WithheldQuota: 3, workload.WithheldLastReady: 1})
+	if h := v.Identities[api]; h.Blocked() || h.Failed() || len(v.Events) != 0 {
+		t.Errorf("health = %+v, events %v: a withheld change fails nothing", h, v.Events)
+	}
+
+	check("one failed, one skipped", settle(l, api, failedOn(blue, workload.StepPatch, unavailable), resultOf(green, ledger.Skipped)),
+		map[workload.Withholding]int{workload.WithheldQuota: 3, workload.WithheldLastReady: 1})
+	check("nothing withheld any more", settle(l, api, measured(blue, 2, 0), measured(green, 2, 0)), nil)
 }

@@ -26,6 +26,7 @@ type workloadRow struct {
 	RiskState           riskState            `json:"riskState"`
 	StalePods           int                  `json:"stalePods"`
 	TotalPods           int                  `json:"totalPods"`
+	Withheld            map[string]int       `json:"withheld,omitempty"`
 	AutoscalerPresent   bool                 `json:"autoscalerPresent"`
 	CoordinationFactors *coordinationFactors `json:"coordinationFactors,omitempty"`
 	Departed            bool                 `json:"departed"`
@@ -44,6 +45,7 @@ func rowFor(st identityStatus) workloadRow {
 		RiskState:           st.risk,
 		StalePods:           st.health.StalePods,
 		TotalPods:           st.health.TotalPods,
+		Withheld:            st.health.Withheld,
 		AutoscalerPresent:   st.health.AutoscalerPresent,
 		CoordinationFactors: st.coordination,
 		Departed:            id.Departed(),

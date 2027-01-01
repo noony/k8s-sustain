@@ -691,49 +691,39 @@ rejection on `/resize`) is never exercised.
 3-replica Deployment, **no PodDisruptionBudget**, requesting `100m` CPU per
 pod for ~`300m` of load, in a namespace whose ResourceQuota allows `400m` of
 CPU requests: room for the three pods as deployed, not for one of them at the
-recommended ~`330m`. The pods are Burstable and the policy sets every limit
-equal to its request, which would make them Guaranteed: the `/resize`
-subresource refuses a QoS class change, so the controller evicts on every
-Kubernetes version.
+recommended ~`330m`.
 
 **Expected:**
 
-- The controller evicts **one** pod, which a `ResourcesUpdated` event on the
-  Deployment reports (`Evicted pods …`) although the reconcile then fails.
-  The ReplicaSet's replacement, with the recommendation injected by the
-  webhook, is rejected by the API server for exceeding the quota
-  (`FailedCreate`), so no pod appears.
-- After `--recycle-replacement-timeout` the controller stops and the
-  workload is Blocked (`patch`), with a Warning event saying the replacement
-  was not created. The following reconciles find the Deployment short of a
-  pod and evict nothing.
-- Two pods keep running on their original `100m` request throughout.
+- **No pod is resized or evicted.** All three keep serving on their original
+  `100m` request.
+- The workload is **Drifted** (3 stale pods of 3), with `no quota room` beside
+  it in the dashboard, and not Blocked: no Warning event, and the policy stays
+  `Ready`.
+- A pod deleted by hand comes back on `100m`: the webhook admits it on its
+  template, with the reason `over-quota` in its log.
 
 ```bash
-# two pods left, still at 100m
+# three pods, still at 100m
 kubectl get pods -n scenario-quota-reject -l app=stress \
   -o custom-columns=NAME:.metadata.name,CPU:.spec.containers[0].resources.requests.cpu,PHASE:.status.phase
-# the eviction
-kubectl get events -n scenario-quota-reject --field-selector reason=ResourcesUpdated
-# why no replacement appears
-kubectl get events -n scenario-quota-reject --field-selector reason=FailedCreate
-# the controller stopping, and why
-kubectl get events -n scenario-quota-reject --field-selector reason=ReconciliationRetryScheduled
-kubectl logs -n k8s-sustain deploy/k8s-sustain --since=15m \
-  | grep -E 'replacement not created|fewer live pods'
+# why the controller leaves them alone
+kubectl logs -n k8s-sustain deploy/k8s-sustain --since=5m | grep 'no room'
+# a new pod starts on its template
+kubectl delete pod -n scenario-quota-reject "$(kubectl get pods \
+  -n scenario-quota-reject -l app=stress -o jsonpath='{.items[0].metadata.name}')"
+kubectl logs -n k8s-sustain deploy/k8s-sustain-webhook --since=5m | grep over-quota
 ```
 
-Raise the quota and the workload converges, one pod at a time:
+Raise the quota and the workload converges, one pod at a time. The pods are
+Burstable and the policy sets every limit equal to its request, which would
+make them Guaranteed: the `/resize` subresource refuses a QoS class change, so
+the controller evicts on every Kubernetes version.
 
 ```bash
 kubectl patch resourcequota -n scenario-quota-reject cpu-requests \
   --type merge -p '{"spec":{"hard":{"requests.cpu":"2"}}}'
 ```
-
-Allow several minutes: nothing tells the ReplicaSet controller that the quota
-changed, so the missing pod comes back at its next retry, and the controller
-evicts the next pod at its own next retry, both of which have backed off by
-then.
 
 ### `single-replica`
 

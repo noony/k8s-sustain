@@ -134,12 +134,15 @@ func (r *PolicyReconciler) reconcileWorkload(
 
 	res := r.patcher.Apply(ctx, t.Member, target, workload.ApplySettingsFor(policy, t.Kind, r.RecommendOnly))
 	r.reportChanges(logger, t, res)
-	// No event: the pod stays until something else replaces it, and the event
-	// would repeat every pass (docs/adr/0013).
-	if len(res.KeptLastReady) > 0 {
+	// No event for a withheld change: it stays withheld until something else
+	// changes, and the event would repeat every pass (docs/adr/0013).
+	if kept := res.Withheld[workload.WithheldLastReady]; len(kept) > 0 {
 		logger.Info("eviction withheld: it would leave the workload with no Ready pod",
-			"pods", res.KeptLastReady,
+			"pods", kept,
 			"override", "spec.rightSizing.update.eviction.lastReadyPod: Evict")
+	}
+	if kept := res.Withheld[workload.WithheldQuota]; len(kept) > 0 {
+		logger.Info("change withheld: the namespace's quota has no room for it", "pods", kept)
 	}
 	return resultOf(t, res)
 }
@@ -175,6 +178,12 @@ func (r *PolicyReconciler) reportChanges(logger logr.Logger, t *workloadTarget, 
 // resultOf is the ledger's view of what Apply did with member t.
 func resultOf(t *workloadTarget, res workload.Result) applyResult {
 	settled := ledger.Result{Kind: ledger.Done, Pods: res.Pods}
+	for why, pods := range res.Withheld {
+		if settled.Withheld == nil {
+			settled.Withheld = make(map[workload.Withholding]int, len(res.Withheld))
+		}
+		settled.Withheld[why] = len(pods)
+	}
 	switch {
 	case res.Kind == workload.ResultFailed:
 		settled = ledger.Result{Kind: ledger.Failed, Step: res.Step, Err: res.Err}

@@ -55,8 +55,8 @@ var _ func(context.Context, context.Context, *runtime.Scheme) (client.Client, er
 // cluster — what DisableFor exists to prevent.
 func TestCachedKindsArePreWarmed(t *testing.T) {
 	got := cachedKinds()
-	if len(got) != 4 {
-		t.Fatalf("cachedKinds: got %d kinds, want 4 (Policy, WorkloadRecommendation, Namespace, Node)", len(got))
+	if len(got) != 5 {
+		t.Fatalf("cachedKinds: got %d kinds, want 5 (Policy, WorkloadRecommendation, Namespace, Node, ResourceQuota)", len(got))
 	}
 	if _, ok := got[0].(*sustainv1alpha1.Policy); !ok {
 		t.Errorf("cachedKinds[0]: got %T, want *v1alpha1.Policy", got[0])
@@ -69,6 +69,46 @@ func TestCachedKindsArePreWarmed(t *testing.T) {
 	}
 	if _, ok := got[3].(*corev1.Node); !ok {
 		t.Errorf("cachedKinds[3]: got %T, want *corev1.Node", got[3])
+	}
+	if _, ok := got[4].(*corev1.ResourceQuota); !ok {
+		t.Errorf("cachedKinds[4]: got %T, want *corev1.ResourceQuota", got[4])
+	}
+}
+
+// Both caches keep of a ResourceQuota what a Room is read from, and a
+// tombstone as it is.
+func TestCaches_KeepOfAResourceQuotaItsScopesAndStatus(t *testing.T) {
+	hard := corev1.ResourceList{corev1.ResourceRequestsCPU: resource.MustParse("2")}
+	q := &corev1.ResourceQuota{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "prod", Name: "compute", Labels: map[string]string{"team": "a"}, ManagedFields: []metav1.ManagedFieldsEntry{{Manager: "kubectl"}}},
+		Spec:       corev1.ResourceQuotaSpec{Hard: hard, Scopes: []corev1.ResourceQuotaScope{corev1.ResourceQuotaScopeNotBestEffort}},
+		Status:     corev1.ResourceQuotaStatus{Hard: hard, Used: corev1.ResourceList{corev1.ResourceRequestsCPU: resource.MustParse("1")}},
+	}
+	for name, opts := range map[string]cache.Options{"webhook": admissionCache(runtime.NewScheme()), "controller": ManagerCache()} {
+		var transform func(any) (any, error)
+		for obj, by := range opts.ByObject {
+			if _, ok := obj.(*corev1.ResourceQuota); ok {
+				transform = by.Transform
+			}
+		}
+		if transform == nil {
+			t.Fatalf("%s cache sets no transform for ResourceQuotas", name)
+		}
+		out, err := transform(q)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := out.(*corev1.ResourceQuota)
+		if got.Namespace != "prod" || got.Name != "compute" || !equality.Semantic.DeepEqual(got.Status, q.Status) || len(got.Spec.Scopes) != 1 {
+			t.Errorf("%s cache holds %+v, want its name, scopes and status", name, got)
+		}
+		if got.Labels != nil || got.ManagedFields != nil || got.Spec.Hard != nil {
+			t.Errorf("%s cache holds %+v, want nothing else kept", name, got)
+		}
+		tombstone := toolscache.DeletedFinalStateUnknown{Key: "prod/compute", Obj: q}
+		if out, err := transform(tombstone); err != nil || out != any(tombstone) {
+			t.Errorf("%s cache: transform(tombstone) = %v, %v; want it passed through", name, out, err)
+		}
 	}
 }
 

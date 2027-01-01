@@ -5,6 +5,7 @@ import (
 	"slices"
 
 	promclient "github.com/noony/k8s-sustain/internal/prometheus"
+	"github.com/noony/k8s-sustain/internal/workload"
 )
 
 // claimLocked makes claims what policy claims, nil for nothing, and forgets
@@ -44,6 +45,12 @@ func (l *Ledger) healthLocked(id promclient.WorkloadIdentity) Health {
 		if e.measured {
 			h.Pods.Total += e.pods.Total
 			h.Pods.Stale += e.pods.Stale
+			for why, n := range e.withheld {
+				if h.Withheld == nil {
+					h.Withheld = map[workload.Withholding]int{}
+				}
+				h.Withheld[why] += n
+			}
 			h.Measured = true
 		}
 		if h.BlockedOn == "" && e.failure != nil {
