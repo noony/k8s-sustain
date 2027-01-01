@@ -7,9 +7,12 @@ RECONCILE          ?= 30s
 RESIZE_DEFERRED_TIMEOUT ?= 1m
 SURGE_TRIGGER      ?= true
 WAIT               ?= 0
+# When maintenance-window's window opens: HH:MM in UTC, 20 minutes from now by
+# BSD or GNU date.
+MAINTENANCE_START  ?= $(shell date -u -v+20M +%H:%M 2>/dev/null || date -u -d '+20 minutes' +%H:%M)
 TEST_IMG           ?= k8s-sustain:dev
 SCENARIO_DIR       := hack/scenarios
-SCENARIOS          := steady overprovisioned underprovisioned stepped surge cpu-at-limit memory-near-limit hpa hpa-coordinated hpa-replica-anchor init-containers oom-kill oom-kill-keep-limit qos-change quota-reject single-replica resize-deferred cronjob cronjob-long-running cronjob-overprovisioned job statefulset custom-name bare-pod recommend-only coldstart recurring namespace-optin limitrange
+SCENARIOS          := steady overprovisioned underprovisioned stepped surge cpu-at-limit memory-near-limit hpa hpa-coordinated hpa-replica-anchor init-containers oom-kill oom-kill-keep-limit qos-change quota-reject maintenance-window single-replica resize-deferred cronjob cronjob-long-running cronjob-overprovisioned job statefulset custom-name bare-pod recommend-only coldstart recurring namespace-optin limitrange
 # Scenarios that fill the node, which defers every other scenario's request
 # increases: applied by name only, never by test-scenario-all.
 SOLO_SCENARIOS     := resize-deferred
@@ -109,7 +112,7 @@ define scenario_rule
 test-scenario-$(1): ## Apply scenario $(1)
 	$$(call check_context)
 	@echo "==> rendering $(SCENARIO_DIR)/$(1).yaml with WINDOW=$$(WINDOW)"
-	sed 's/__WINDOW__/$$(WINDOW)/g' $(SCENARIO_DIR)/$(1).yaml | kubectl apply -f -
+	sed -e 's/__WINDOW__/$$(WINDOW)/g' -e 's/__MAINTENANCE_START__/$$(MAINTENANCE_START)/g' $(SCENARIO_DIR)/$(1).yaml | kubectl apply -f -
 	@echo
 	@echo "Watch pods:    kubectl get pods -n scenario-$(1) -w"
 	@echo "Dashboard:     kubectl port-forward -n k8s-sustain svc/k8s-sustain-dashboard 8090:8090"

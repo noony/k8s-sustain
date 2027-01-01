@@ -17,6 +17,7 @@ import (
 	"k8s.io/client-go/tools/events"
 	clocktesting "k8s.io/utils/clock/testing"
 	"k8s.io/utils/ptr"
+	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
@@ -308,6 +309,78 @@ func TestReconcile_FailedApplyBlocksOnItsStep(t *testing.T) {
 	state := seriesForWorkload(t, "k8s_sustain_workload_retry_state", ns, "Job", "batch-1")
 	if len(state) != 1 || labelOf(state[0], "reason") != string(workload.StepResize) {
 		t.Errorf("retry_state = %v, want Blocked on %s", state, workload.StepResize)
+	}
+}
+
+// A pass that held a change for the Policy's windows comes back when they allow
+// more, if that is before the interval. One that held nothing keeps the
+// interval.
+func TestReconcile_RequeuesWhenAWindowOpens(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Minute)
+	windowAt := func(in time.Duration, allow sustainv1alpha1.MaintenanceAllow) sustainv1alpha1.MaintenanceWindow {
+		return sustainv1alpha1.MaintenanceWindow{Start: now.Add(in).Format("15:04"), Duration: "1h", Allow: allow}
+	}
+	for _, tc := range []struct {
+		name         string
+		windows      []sustainv1alpha1.MaintenanceWindow
+		want         time.Duration
+		wantWithheld bool
+	}{
+		{"a window opens before the interval", []sustainv1alpha1.MaintenanceWindow{windowAt(10*time.Minute, "")}, 10 * time.Minute, true},
+		{"a window opens after the interval", []sustainv1alpha1.MaintenanceWindow{windowAt(3*time.Hour, "")}, time.Hour, true},
+		{"nothing was held", []sustainv1alpha1.MaintenanceWindow{windowAt(0, "IncreaseInPlace"), windowAt(10*time.Minute, "")}, time.Hour, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ns := "window-" + strings.ReplaceAll(tc.name, " ", "-")
+			policy := ongoingDeployments("p")
+			policy.Spec.RightSizing.Update.Maintenance = &sustainv1alpha1.Maintenance{Windows: tc.windows}
+			r := reconcilerWithInputs(t, usageFor(ns, "Deployment", "web"), true, policy, establishedDeployment(ns, "web", "p"), runningPod(ns, "web-pod", "web"))
+			clk := clocktesting.NewFakeClock(now)
+			r.Clock, r.patcher = clk, workload.New(r.Client, true, workload.WithClock(clk))
+
+			res, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: types.NamespacedName{Name: "p"}})
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if res.RequeueAfter != tc.want {
+				t.Errorf("requeue after %v, want %v", res.RequeueAfter, tc.want)
+			}
+			series := seriesForWorkload(t, "k8s_sustain_workload_withheld_pods", ns, "Deployment", "web")
+			if held := len(series) == 1 && labelOf(series[0], "reason") == "maintenance"; held != tc.wantWithheld {
+				t.Errorf("withheld series = %v, want one for maintenance: %v", series, tc.wantWithheld)
+			}
+			if ready := readyCondition(t, r, "p"); ready.Status != metav1.ConditionTrue {
+				t.Errorf("Ready = %s %q, want True: a change that waits is no failure", ready.Status, ready.Message)
+			}
+		})
+	}
+}
+
+// Windows in a time zone nobody knows open never: no pod is changed, the
+// Policy says so, and its Recommendations are still computed and stored.
+func TestReconcile_UnknownMaintenanceTimeZone(t *testing.T) {
+	const ns = "unknown-zone"
+	policy := ongoingDeployments("p")
+	policy.Spec.RightSizing.Update.Maintenance = &sustainv1alpha1.Maintenance{
+		TimeZone: "Europe/Atlantis", Windows: []sustainv1alpha1.MaintenanceWindow{{Start: "00:00", Duration: "24h"}},
+	}
+	r := reconcilerWithInputs(t, usageFor(ns, "Deployment", "web"), true, policy, establishedDeployment(ns, "web", "p"), runningPod(ns, "web-pod", "web"))
+
+	reconcileOnce(t, r, "p")
+
+	if ready := readyCondition(t, r, "p"); ready.Status != metav1.ConditionFalse || ready.Reason != "InvalidTimeZone" || !strings.Contains(ready.Message, "Europe/Atlantis") {
+		t.Errorf("Ready = %s %s %q, want False for InvalidTimeZone naming it", ready.Status, ready.Reason, ready.Message)
+	}
+	if got := podCPU(t, r, ns, "web-pod"); got != "10m" {
+		t.Errorf("pod CPU = %s, want 10m untouched", got)
+	}
+	var wlrs sustainv1alpha1.WorkloadRecommendationList
+	if err := r.List(context.Background(), &wlrs); err != nil {
+		t.Fatal(err)
+	}
+	if len(wlrs.Items) != 1 || wlrs.Items[0].Status.Outcome != sustainv1alpha1.OutcomeComputed {
+		t.Errorf("WorkloadRecommendations = %+v, want one, Computed", wlrs.Items)
 	}
 }
 

@@ -143,6 +143,7 @@ Live pods of the identity with a change the last apply pass chose not to make, b
 |---|---|
 | `last-ready` | Evicting the pod would leave its workload with no Ready pod (see [Eviction safeguards](../concepts/update-modes.md#eviction-safeguards)). |
 | `quota` | The namespace's ResourceQuotas have no room for what the pod, or its replacement, would become (see [Changes the quota has no room for](../concepts/update-modes.md#changes-the-quota-has-no-room-for)). |
+| `maintenance` | No [maintenance window](../concepts/update-modes.md#maintenance-windows) of the policy allows the change, or a part of it, at this hour. |
 
 A reason that withholds nothing has no series. A pod counted here is usually stale too, but not always: a change too small to evict a pod for can be withheld from an in-place resize. Same lifecycle as `workload_pods`. An identity whose increases have waited on a quota for an hour:
 

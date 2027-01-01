@@ -49,7 +49,7 @@ var (
 
 	workloadWithheldPods = prometheus.NewGaugeVec(prometheus.GaugeOpts{
 		Name: "k8s_sustain_workload_withheld_pods",
-		Help: "Live pods of the workload identity with a change the last reconcile chose not to make, by reason (last-ready, quota), summed over its members; absent for a reason that withholds nothing.",
+		Help: "Live pods of the workload identity with a change the last reconcile chose not to make, by reason (last-ready, quota, maintenance), summed over its members; absent for a reason that withholds nothing.",
 	}, []string{"namespace", "owner_kind", "owner_name", "reason"})
 
 	workloadRetryState = prometheus.NewGaugeVec(prometheus.GaugeOpts{

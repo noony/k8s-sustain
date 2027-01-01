@@ -186,6 +186,17 @@ func New(clk clock.PassiveClock) *Ledger {
 	}
 }
 
+// Withheld reports whether the pass left a change undone for why on a pod of
+// any identity.
+func (v Verdict) Withheld(why workload.Withholding) bool {
+	for _, h := range v.Identities {
+		if h.Withheld[why] > 0 {
+			return true
+		}
+	}
+	return false
+}
+
 // MayRun reports whether member may be applied this pass: false while its
 // transient failure backs off.
 func (l *Ledger) MayRun(member MemberKey) bool {

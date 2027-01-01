@@ -73,6 +73,10 @@ type podPlan struct {
 	// moves between passes must not hide a request the pod never got
 	// (docs/adr/0011).
 	staged stagedResize
+	// submit is what of recs the Policy's maintenance windows let an in-place
+	// resize apply now, and held whether that leaves a change out.
+	submit map[string]ContainerRecommendation
+	held   bool
 	// small lists the request increases below the upsize threshold: those
 	// applying recs makes, and those of a staged resize the kubelet reports a
 	// verdict on.
@@ -90,6 +94,7 @@ type smallIncrease struct {
 // containers count: a classic init container has already exited.
 func planFor(pod *corev1.Pod, recs map[string]ContainerRecommendation, tol Tolerance) podPlan {
 	pl := podPlan{recs: clampRecsToTolerance(podContainers(pod), recs, tol.Downsize)}
+	pl.submit = pl.recs
 	pl.staged.verdict, pl.staged.since = resizeVerdict(pod)
 	enacted := enactedResources(pod)
 	for _, c := range resizable(pod) {
@@ -143,9 +148,9 @@ func (pl podPlan) heldIncreases(written []string) []corev1.ResourceName {
 
 // settledByResize reports whether a resize submitted on the plan leaves the
 // pod counted as fixed for the pass. One submitted onto a request the kubelet
-// had not enacted does not: the pod still runs something else, and the count
-// after the pass reads it again.
-func (pl podPlan) settledByResize() bool { return !pl.staged.unenacted() }
+// had not enacted does not, nor one that left a change out: the pod still runs
+// something else, and the count after the pass reads it again.
+func (pl podPlan) settledByResize() bool { return !pl.staged.unenacted() && !pl.held }
 
 // resizable returns the containers of pod a resize can change: the regular
 // ones and the sidecars.

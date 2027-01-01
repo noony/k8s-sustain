@@ -9,6 +9,7 @@ import { useListQuery } from '../composables/useListQuery'
 import { formatBytes, timeAgo } from '../lib/format'
 import { outcomeLabel } from '../lib/outcomes'
 import { limitsLabel } from '../lib/limits'
+import { maintenanceLabel } from '../lib/maintenance'
 import { getKinds, updateModes, type WorkloadKind } from '../lib/kinds'
 import { rangeQueryParams, resolveRange } from '../lib/timerange'
 import StatusBadge from '../components/StatusBadge.vue'
@@ -344,6 +345,12 @@ function renderYaml(p: typeof policy.value): string {
           <span class="label">Last Ready pod</span>
           <span class="value">{{
             eviction().lastReadyPod === 'Evict' ? 'evicted' : 'never evicted'
+          }}</span>
+        </div>
+        <div class="rec-row">
+          <span class="label">Applied to running pods</span>
+          <span class="value" data-test="maintenance">{{
+            maintenanceLabel(policy.maintenance)
           }}</span>
         </div>
         <div class="rec-row">

@@ -96,6 +96,25 @@ export interface EvictionPolicy {
   lastReadyPod?: 'Keep' | 'Evict'
 }
 
+export type MaintenanceAllow = 'Everything' | 'ResizeInPlace' | 'IncreaseInPlace'
+
+export interface Maintenance {
+  timeZone?: string
+  windows?: { days?: string[]; start: string; duration: string; allow?: MaintenanceAllow }[]
+}
+
+export type MaintenanceAllowed = MaintenanceAllow | 'Nothing'
+
+/** How far a policy's maintenance windows let the controller disturb a running pod. */
+export interface MaintenanceStatus {
+  allowed: MaintenanceAllowed
+  /** When that changes, on the wall clock of timeZone, and to what; absent when it never does. */
+  changesAt?: string
+  changesTo?: MaintenanceAllowed
+  timeZone: string
+  error?: string
+}
+
 export interface AutoscalerCoordination {
   enabled?: boolean
   replicaBudgetAnchor?: number
@@ -114,6 +133,7 @@ export interface PolicySpec {
         // Keyed by each served WorkloadKind's updateField.
         types?: Record<string, string>
         eviction?: EvictionPolicy
+        maintenance?: Maintenance
       }
       autoscalerCoordination?: AutoscalerCoordination
       excludeInitContainers?: boolean
@@ -122,6 +142,8 @@ export interface PolicySpec {
       keepIntegerCPU?: boolean
     }
   }
+  /** Absent for a policy that sets no maintenance window. */
+  maintenance?: MaintenanceStatus
   // top-level update map is also exposed by the backend (flat snapshot of spec.rightSizing.update.types)
   update?: Record<string, string>
   conditions?: Condition[]

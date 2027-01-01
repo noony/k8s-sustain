@@ -144,6 +144,9 @@ func (r *PolicyReconciler) reconcileWorkload(
 	if kept := res.Withheld[workload.WithheldQuota]; len(kept) > 0 {
 		logger.Info("change withheld: the namespace's quota has no room for it", "pods", kept)
 	}
+	if kept := res.Withheld[workload.WithheldMaintenance]; len(kept) > 0 {
+		logger.Info("change withheld: no maintenance window of the Policy allows it now", "pods", kept)
+	}
 	return resultOf(t, res)
 }
 

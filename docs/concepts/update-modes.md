@@ -89,6 +89,7 @@ The controller never patches workload templates (Deployment, StatefulSet, CronJo
 | Existing workloads, k8s ≥ 1.33 | `Ongoing` — in-place updates, zero restarts |
 | Single-replica workloads, k8s ≥ 1.33 | `Ongoing` — resized in place; when a resize falls back to eviction, the only Ready pod is kept and the workload shows as Drifted |
 | Single-replica workloads, k8s < 1.33 | `Ongoing` keeps the only Ready pod: the workload shows as Drifted and is right-sized when the pod is replaced for another reason (rollout, node drain). Set `eviction.lastReadyPod: Evict` to accept the downtime of an eviction, or use `OnCreate` |
+| Workloads that may be restarted at some hours only | `Ongoing` with [maintenance windows](#maintenance-windows): evictions and container restarts wait for a window |
 | CronJob pods (ephemeral per-run) | `OnCreate` — each run gets fresh recommendations |
 | Long-running standalone Jobs (k8s ≥ 1.35) | `Ongoing` — resizes the running pod in place mid-run |
 | Short-lived standalone Jobs | `OnCreate` — pods finish before a reconcile would touch them |
@@ -119,6 +120,7 @@ See the Policy reference: [`downsizeThreshold`](../reference/policy.md#downsize-
 
 Whenever the controller evicts a pod — on k8s < 1.33, or on newer clusters as the fallback for a failed in-place resize or for a pod not Running yet — it applies these guards:
 
+- **Maintenance windows.** When the policy sets `update.maintenance`, no pod is evicted unless an open window allows `Everything`. This is checked before every other guard. See [Maintenance windows](#maintenance-windows).
 - **Ownership check.** Pods are listed by the workload's selector and then kept only when their controller ownerRef chain resolves to the target workload's UID (directly for StatefulSet/DaemonSet/Job, via the ReplicaSet for Deployment/Argo Rollout). A bystander pod that merely shares the labels is never touched. The same check gates in-place resizes.
 - **PodDisruptionBudgets.** Evictions go through the Eviction API; a PDB-blocked pod is skipped and retried next reconcile.
 - **`safe-to-evict` annotation.** Pods annotated `cluster-autoscaler.kubernetes.io/safe-to-evict: "false"` are never evicted. Set `spec.rightSizing.update.eviction.ignoreAutoscalerSafeToEvictAnnotations: true` to evict them anyway. In-place resizes are not gated by it.
@@ -130,6 +132,62 @@ Whenever the controller evicts a pod — on k8s < 1.33, or on newer clusters as 
 - **StatefulSet ordering.** StatefulSet pods are evicted in descending ordinal order (`web-2 → web-1 → web-0`); other kinds in name order.
 
 CronJob, Job and bare-pod pods are never evicted — see [Kinds that are never evicted](in-place-updates.md#kinds-that-are-never-evicted). More detail on the wait is in [Eviction fallback](in-place-updates.md#eviction-fallback).
+
+---
+
+## Maintenance windows
+
+By default the controller applies a recommendation to running pods at any time. `spec.rightSizing.update.maintenance` restricts that to windows of the week, and each window says what it allows:
+
+```yaml
+spec:
+  rightSizing:
+    update:
+      maintenance:
+        timeZone: Europe/Paris
+        windows:
+          - days: [Mon, Tue, Wed, Thu, Fri]
+            start: "22:00"
+            duration: 8h
+            allow: Everything
+          - days: [Mon, Tue, Wed, Thu, Fri]
+            start: "06:00"
+            duration: 16h
+            allow: IncreaseInPlace
+```
+
+Here everything is applied on weeknights, only increases that restart nothing during the day, and nothing from Saturday 06:00 to Monday 06:00.
+
+| Change to a running pod | `Everything` | `ResizeInPlace` | `IncreaseInPlace` | No window open |
+|---|---|---|---|---|
+| Eviction | applied | withheld | withheld | withheld |
+| In-place resize that restarts a container | applied | withheld | withheld | withheld |
+| In-place increase, no restart | applied | applied | applied | withheld |
+| In-place decrease, no restart | applied | applied | withheld | withheld |
+
+- **Outside every window nothing is applied to a running pod.** When several windows are open, the one that allows the most wins.
+- **An in-place resize restarts a container** when the container's `resizePolicy` says `RestartContainer` for a resource the resize changes. That resource then waits, its request and its limit, while the container's other resource is still resized.
+- **Under `IncreaseInPlace`**, each request or limit that would fall, and each limit that would be set where there was none or removed, stays as it is. What rises on the same container is applied.
+- **New pods are not concerned.** A pod created at any time gets the recommendation from the webhook: it is starting anyway.
+- **The recommendation is still computed and stored** on every reconcile.
+- **There is no exception.** A pod that was OOM-killed waits for a window that allows its memory increase, like any other.
+
+!!! warning "A rise is not answered outside every window"
+    With no window open, a pod whose usage rises above its request, whose container is capped at its limit, or that was OOM-killed keeps what it runs. To keep that answer at all hours, add a window that is always open and allows only increases:
+
+    ```yaml
+    - start: "00:00"
+      duration: 24h
+      allow: IncreaseInPlace
+    ```
+
+A change that waits for a window is **withheld**, not failed: the workload is Drifted when a request differs, and not Blocked, the policy stays `Ready` and no event is emitted. `k8s_sustain_workload_withheld_pods{reason="maintenance"}` counts the pods, and the dashboard shows the reason next to the drift.
+
+When a reconcile withheld a change, the next one starts no later than the moment the windows allow more. What is allowed is checked again before each change: when a window closes during a reconcile, the wait for the replacement of a pod already evicted runs to its end, and no other pod is evicted. A workload with many pods can therefore need several windows.
+
+On a cluster without in-place resize every change to a running pod is an eviction, so only windows that allow `Everything` have an effect there.
+
+See the [Policy reference](../reference/policy.md#specrightsizingupdatemaintenance) for the fields.
 
 ---
 

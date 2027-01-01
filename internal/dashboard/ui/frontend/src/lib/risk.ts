@@ -58,6 +58,10 @@ const withholdings: Record<string, Pick<WithheldReason, 'label' | 'detail'>> = {
     label: 'last Ready pod',
     detail: 'evicting them would leave the workload with no Ready pod',
   },
+  maintenance: {
+    label: 'outside maintenance window',
+    detail: "the policy's maintenance windows do not allow the change now",
+  },
   quota: {
     label: 'no quota room',
     detail: "the namespace's ResourceQuota has no room for their new resources",

@@ -23,6 +23,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	"github.com/noony/k8s-sustain/internal/capacity"
+	"github.com/noony/k8s-sustain/internal/maintenance"
 	"github.com/noony/k8s-sustain/internal/quota"
 )
 
@@ -306,11 +307,14 @@ func (c *changes) heldIncreases(plan podPlan, written []string) {
 // it resized the containers written. A pod kept as the last Ready one is asked
 // again later in the pass, and recorded then.
 func (c *changes) settled(pod *corev1.Pod, plan podPlan, written []string, outcome podOutcome) {
+	if plan.held && outcome != evictionCreated {
+		c.res.withhold(pod, WithheldMaintenance)
+	}
 	switch why, ok := outcome.withheld(); {
 	case outcome == evictionCreated:
 	case ok && why != WithheldLastReady:
 		c.res.withhold(pod, why)
-	default:
+	case !plan.held:
 		c.heldIncreases(plan, written)
 	}
 }
@@ -355,6 +359,7 @@ func (p *Patcher) resizeInPlaceOnly(ctx context.Context, pods []*corev1.Pod, t t
 			logger.Info("staged in-place resize of a request given up on, the pod keeps its resources until it ends", "pod", pod.Name, "reason", why)
 			continue
 		}
+		plan.submit, plan.held = allowedOn(pod, plan.recs, s.Maintenance.At(p.clock.Now()))
 		written, outcome, err := p.resizePodInPlaceNoEvict(ctx, pod, plan)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("pod %s: %w", pod.Name, err))
@@ -403,9 +408,13 @@ func (p *Patcher) resizePodInPlaceWith(ctx context.Context, pod *corev1.Pod, pla
 	logger := log.FromContext(ctx).WithValues("pod", pod.Name, "namespace", pod.Namespace)
 
 	base := pod.DeepCopy()
-	r := resized(logger, pod, plan.recs)
+	r := resized(logger, pod, plan.submit)
+	if plan.held {
+		logger.Info("in-place resize withheld, or a part of it: no maintenance window allows it now", "resized", slices.Concat(r.regular, r.sidecars))
+	}
 	if len(r.regular) == 0 && len(r.sidecars) == 0 {
 		switch staged := plan.staged; {
+		case plan.held:
 		case staged.unenacted():
 			logger.Info("staged in-place resize of a request not enacted, left to the kubelet", "verdict", staged.verdict)
 		case staged.verdict != "":
@@ -567,6 +576,7 @@ func (p *Patcher) recycle(ctx context.Context, rule applyRule, m Member, pods []
 		var givenUp string
 		if inPlace {
 			givenUp = p.givenUp(plan)
+			plan.submit, plan.held = allowedOn(pod, plan.recs, s.Maintenance.At(p.clock.Now()))
 		}
 		why := cmp.Or(givenUp, staleResources)
 		switch {
@@ -735,6 +745,8 @@ type evictionGate struct {
 	// noRoom names the ResourceQuota that has no room for the replacement of
 	// pod, or "".
 	noRoom func(ctx context.Context, pod *corev1.Pod) string
+	// maintenance says whether an eviction is allowed when it is asked for.
+	maintenance maintenance.Schedule
 }
 
 // podOutcome is what became of a pod the pass asked a change of, beside the
@@ -754,6 +766,9 @@ const (
 	// withheldNoRoom: the pod was neither resized nor evicted, its namespace's
 	// quotas having no room for what it would become.
 	withheldNoRoom
+	// withheldForWindow: no eviction was created, no maintenance window
+	// allowing one now.
+	withheldForWindow
 )
 
 func (o podOutcome) withheld() (Withholding, bool) {
@@ -762,6 +777,8 @@ func (o podOutcome) withheld() (Withholding, bool) {
 		return WithheldLastReady, true
 	case withheldNoRoom:
 		return WithheldQuota, true
+	case withheldForWindow:
+		return WithheldMaintenance, true
 	}
 	return "", false
 }
@@ -772,6 +789,12 @@ func (o podOutcome) withheld() (Withholding, bool) {
 func (p *Patcher) submitEviction(ctx context.Context, pod *corev1.Pod, why string, gate evictionGate) (podOutcome, error) {
 	logger := log.FromContext(ctx).WithValues("pod", pod.Name, "namespace", pod.Namespace)
 
+	// First, so a pass neither fails on its gate nor lists pods for an eviction
+	// it may not make at this hour.
+	if gate.maintenance.At(p.clock.Now()) != maintenance.Everything {
+		logger.Info("eviction withheld: no maintenance window allows one now", "reason", why)
+		return withheldForWindow, nil
+	}
 	if !gate.ignoreSafeToEvict && pod.Annotations[SafeToEvictAnnotation] == "false" {
 		logger.Info("eviction skipped: pod annotated safe-to-evict=false",
 			"reason", why,
@@ -891,6 +914,7 @@ var (
 func (p *Patcher) evictionGateFor(ctx context.Context, rule applyRule, m Member, pods []*corev1.Pod, t targets, s ApplySettings) evictionGate {
 	gate := evictionGate{
 		ignoreSafeToEvict: s.IgnoreSafeToEvict,
+		maintenance:       s.Maintenance,
 		noRoom: func(ctx context.Context, pod *corev1.Pod) string {
 			return p.roomToReplace(ctx, pod, m.declares(pod), t.of(pod), rule.overlaps)
 		},

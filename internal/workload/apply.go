@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 
 	rolloutsv1alpha1 "github.com/argoproj/argo-rollouts/pkg/apis/rollouts/v1alpha1"
 	appsv1 "k8s.io/api/apps/v1"
@@ -15,6 +16,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	sustainv1alpha1 "github.com/noony/k8s-sustain/api/v1alpha1"
+	"github.com/noony/k8s-sustain/internal/maintenance"
 )
 
 // ErrRefused is wrapped by every error Apply returns for a member it will not
@@ -67,6 +69,9 @@ type ApplySettings struct {
 	// EvictLastReady evicts a pod even when that leaves the member with no
 	// Ready pod. Unset, such an eviction is withheld (docs/adr/0013).
 	EvictLastReady bool
+	// Maintenance says how far a running pod may be disturbed at an instant.
+	// The zero value allows everything at any time.
+	Maintenance maintenance.Schedule
 }
 
 // ApplySettingsFor maps policy to its choices for a member of kind.
@@ -82,6 +87,9 @@ func ApplySettingsFor(policy *sustainv1alpha1.Policy, kind string, recommendOnly
 	case rs.RecommendOnly:
 		why = RecommendOnlyPolicy
 	}
+	// Windows that cannot be read allow nothing, and the Policy's condition
+	// says why.
+	windows, _ := maintenance.Of(rs.Update.Maintenance)
 	return ApplySettings{
 		RecommendOnly: why,
 		// Only Ongoing touches running pods; under OnCreate the webhook
@@ -90,6 +98,7 @@ func ApplySettingsFor(policy *sustainv1alpha1.Policy, kind string, recommendOnly
 		Tolerance:         toleranceOf(rs.ResourcesConfigs),
 		IgnoreSafeToEvict: rs.Update.Eviction.IgnoreAutoscalerSafeToEvictAnnotations,
 		EvictLastReady:    rs.Update.Eviction.LastReadyPod == sustainv1alpha1.LastReadyPodEvict,
+		Maintenance:       windows,
 	}
 }
 
@@ -162,6 +171,9 @@ const (
 	// WithheldQuota: the namespace's ResourceQuotas have no room for the pod
 	// as it would become (docs/adr/0023).
 	WithheldQuota Withholding = "quota"
+	// WithheldMaintenance: no maintenance window of the Policy allows the
+	// change now, or a part of it (docs/adr/0024).
+	WithheldMaintenance Withholding = "maintenance"
 )
 
 // Suppression is a change the Tolerance withheld from a pod: a decrease below
@@ -185,6 +197,9 @@ const (
 func (r Result) Changed() int { return len(r.Resized) + len(r.Evicted) }
 
 func (r *Result) withhold(pod *corev1.Pod, why Withholding) {
+	if slices.Contains(r.Withheld[why], pod.Name) {
+		return
+	}
 	if r.Withheld == nil {
 		r.Withheld = map[Withholding][]string{}
 	}

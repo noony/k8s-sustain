@@ -9,6 +9,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	sustainv1alpha1 "github.com/noony/k8s-sustain/api/v1alpha1"
+	"github.com/noony/k8s-sustain/internal/maintenance"
 	promclient "github.com/noony/k8s-sustain/internal/prometheus"
 )
 
@@ -33,7 +34,38 @@ type conditionSummary struct {
 
 type policyDetail struct {
 	policyListItem
-	Spec sustainv1alpha1.PolicySpec `json:"spec"`
+	// Maintenance is absent for a Policy that sets no window.
+	Maintenance *maintenanceStatus         `json:"maintenance,omitempty"`
+	Spec        sustainv1alpha1.PolicySpec `json:"spec"`
+}
+
+// maintenanceStatus is how far a Policy's maintenance windows let the
+// controller disturb a running pod.
+type maintenanceStatus struct {
+	// Allowed is what they allow now: Nothing, or a window's allow value.
+	Allowed string `json:"allowed"`
+	// ChangesAt is when that changes, on the wall clock of TimeZone, and
+	// ChangesTo to what. Both are empty when it never does.
+	ChangesAt string `json:"changesAt,omitempty"`
+	ChangesTo string `json:"changesTo,omitempty"`
+	TimeZone  string `json:"timeZone"`
+	// Error is why the windows cannot be read; nothing is allowed then.
+	Error string `json:"error,omitempty"`
+}
+
+func maintenanceStatusOf(m *sustainv1alpha1.Maintenance, now time.Time) *maintenanceStatus {
+	windows, err := maintenance.Of(m)
+	if !windows.Restricted() {
+		return nil
+	}
+	out := &maintenanceStatus{Allowed: windows.At(now).String(), TimeZone: windows.Zone().String()}
+	if err != nil {
+		out.TimeZone, out.Error = m.TimeZone, err.Error()
+	}
+	if at, to, ok := windows.Next(now); ok {
+		out.ChangesAt, out.ChangesTo = at.Format(time.RFC3339), to.String()
+	}
+	return out
 }
 
 // policyRollups holds the four per-policy gauge maps the list/detail handlers
@@ -139,6 +171,7 @@ func (s *Server) handlePolicyDetail(w http.ResponseWriter, r *http.Request, name
 	}{
 		policyDetail: policyDetail{
 			policyListItem: policyListItemFor(*policy, rollups),
+			Maintenance:    maintenanceStatusOf(policy.Spec.RightSizing.Update.Maintenance, s.Clock.Now()),
 			Spec:           policy.Spec,
 		},
 		EffectivenessSeries: map[string][]promclient.TimeValue{"cpu": cpuSeries, "memory": memSeries},

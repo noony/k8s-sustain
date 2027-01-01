@@ -342,6 +342,61 @@ func (p *Policy) EffectiveRecommendOnly(global bool) bool {
 	return global || p.Spec.RightSizing.RecommendOnly
 }
 
+// MaintenanceAllow is how far applying a recommendation may disturb a running
+// pod. Each value allows what the next one does, and more.
+// +kubebuilder:validation:Enum=Everything;ResizeInPlace;IncreaseInPlace
+type MaintenanceAllow string
+
+const (
+	// MaintenanceAllowEverything allows evictions and every in-place resize.
+	MaintenanceAllowEverything MaintenanceAllow = "Everything"
+	// MaintenanceAllowResizeInPlace allows the in-place resizes that restart
+	// no container.
+	MaintenanceAllowResizeInPlace MaintenanceAllow = "ResizeInPlace"
+	// MaintenanceAllowIncreaseInPlace allows, of those, the increases alone.
+	MaintenanceAllowIncreaseInPlace MaintenanceAllow = "IncreaseInPlace"
+)
+
+// Weekday is a day of the week.
+// +kubebuilder:validation:Enum=Mon;Tue;Wed;Thu;Fri;Sat;Sun
+type Weekday string
+
+// MaintenanceWindow is hours of the week, and what is applied to running pods during them.
+// +kubebuilder:validation:XValidation:rule="duration(self.duration) >= duration('5m') && duration(self.duration) <= duration('168h')",message="duration must be at least 5m and at most 168h"
+type MaintenanceWindow struct {
+	// Days lists the days the window opens on; every day when unset.
+	// +optional
+	// +listType=set
+	// +kubebuilder:validation:MaxItems=7
+	Days []Weekday `json:"days,omitempty"`
+	// Start is when the window opens on each of its days, as HH:MM on the wall clock of the time zone.
+	// +kubebuilder:validation:Pattern=`^([01][0-9]|2[0-3]):[0-5][0-9]$`
+	Start string `json:"start"`
+	// Duration is how long it stays open, in minutes or hours on the same wall clock (e.g. "90m", "8h"), from 5m to 168h. It may pass midnight.
+	// +kubebuilder:validation:Pattern=`^[1-9][0-9]*(m|h)$`
+	// +kubebuilder:validation:MaxLength=6
+	Duration string `json:"duration"`
+	// Allow is what is applied to running pods while the window is open: Everything (the default, also when unset), ResizeInPlace (the in-place resizes that restart no container) or IncreaseInPlace (the increases among those). When several windows are open, the one that allows the most wins.
+	// +optional
+	// +kubebuilder:default=Everything
+	Allow MaintenanceAllow `json:"allow,omitempty"`
+}
+
+// Maintenance says when applying a recommendation may disturb running pods.
+// +kubebuilder:validation:XValidation:rule="!has(self.timeZone) || (has(self.windows) && size(self.windows) > 0)",message="timeZone requires windows"
+type Maintenance struct {
+	// TimeZone is the IANA name of the time zone the windows are read in (e.g. "Europe/Paris"); UTC when unset.
+	// +optional
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=64
+	TimeZone string `json:"timeZone,omitempty"`
+	// Windows are the hours during which recommendations are applied to running pods. Outside all of them no running pod is changed; with none, they are applied at any time.
+	// +optional
+	// +listType=atomic
+	// +kubebuilder:validation:MaxItems=8
+	Windows []MaintenanceWindow `json:"windows,omitempty"`
+}
+
 // UpdateSpec defines which workload types are managed and how, plus eviction behaviour.
 type UpdateSpec struct {
 	// Types lists the workload types and their update modes.
@@ -350,6 +405,9 @@ type UpdateSpec struct {
 	// Eviction controls eviction behaviour during right-sizing.
 	// +optional
 	Eviction EvictionPolicy `json:"eviction,omitempty"`
+	// Maintenance restricts the hours at which running pods are resized or evicted. Pods being created get their recommendation at any time.
+	// +optional
+	Maintenance *Maintenance `json:"maintenance,omitempty"`
 }
 
 // PolicySelector defines which namespaces and workloads a Policy applies to.

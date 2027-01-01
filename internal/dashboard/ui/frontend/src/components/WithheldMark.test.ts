@@ -18,6 +18,15 @@ describe('WithheldMark', () => {
     ])
   })
 
+  it('names a change that waits for a maintenance window', () => {
+    expect(marks({ maintenance: 2 })).toEqual([
+      [
+        'outside maintenance window',
+        "2 pod(s) wait: the policy's maintenance windows do not allow the change now",
+      ],
+    ])
+  })
+
   it('shows a reason it does not know as it came', () => {
     expect(marks({ other: 1 })).toEqual([['other', '1 pod(s) wait: other']])
   })

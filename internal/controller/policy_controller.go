@@ -29,6 +29,7 @@ import (
 	"github.com/noony/k8s-sustain/internal/governance"
 	"github.com/noony/k8s-sustain/internal/inventory"
 	"github.com/noony/k8s-sustain/internal/ledger"
+	"github.com/noony/k8s-sustain/internal/maintenance"
 	promclient "github.com/noony/k8s-sustain/internal/prometheus"
 	"github.com/noony/k8s-sustain/internal/recommender"
 	"github.com/noony/k8s-sustain/internal/wlrcache"
@@ -279,7 +280,8 @@ func (r *PolicyReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 		"blocked", blocked,
 		"concurrency", r.WorkloadConcurrencyLimit)
 
-	cond := passCondition(processed, failed, blocked)
+	windows, windowsErr := maintenance.Of(policy.Spec.RightSizing.Update.Maintenance)
+	cond := passCondition(processed, failed, blocked, windowsErr)
 	cond.ObservedGeneration = policy.Generation
 	_ = r.setCondition(ctx, policy, cond)
 	eventType, result := corev1.EventTypeNormal, "success"
@@ -289,7 +291,24 @@ func (r *PolicyReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	r.recorder.Eventf(policy, nil, eventType, cond.Reason, cond.Reason, "%s", cond.Message)
 	r.series.reconciled(policy.Name, result, time.Since(start))
 
-	return ctrl.Result{RequeueAfter: r.ledger.RequeueAfter(policy.Name, r.ReconcileInterval)}, nil
+	requeue := r.ledger.RequeueAfter(policy.Name, r.ReconcileInterval)
+	if verdict.Withheld(workload.WithheldMaintenance) {
+		requeue = min(requeue, r.untilMoreIsAllowed(windows, snap.TakenAt, requeue))
+	}
+	return ctrl.Result{RequeueAfter: requeue}, nil
+}
+
+// untilMoreIsAllowed is how long until the maintenance windows allow more than
+// they did at since, the start of the pass, or otherwise. A window that opened
+// during the pass counts as one about to: the pass may have held changes
+// before it did.
+func (r *PolicyReconciler) untilMoreIsAllowed(windows maintenance.Schedule, since time.Time, otherwise time.Duration) time.Duration {
+	at, ok := windows.NextWider(since)
+	if !ok {
+		return otherwise
+	}
+	// Zero would mean no requeue at all.
+	return max(at.Sub(r.Clock.Now()), time.Second)
 }
 
 func (r *PolicyReconciler) forget(policy string) {
@@ -323,8 +342,17 @@ func (r *PolicyReconciler) warn(ctx context.Context, report passReport, events m
 // passCondition is the Ready condition a pass leaves: True only when no
 // identity failed this pass and none is Blocked, which also covers the
 // members the pass skipped in backoff. Its counts are of identities, as every
-// count of workloads is.
-func passCondition(processed, failed, blocked int) metav1.Condition {
+// count of workloads is. Maintenance windows that cannot be read come first:
+// they keep every running pod of the Policy as it is.
+func passCondition(processed, failed, blocked int, windowsErr error) metav1.Condition {
+	if windowsErr != nil {
+		return metav1.Condition{
+			Type:    "Ready",
+			Status:  metav1.ConditionFalse,
+			Reason:  "InvalidTimeZone",
+			Message: fmt.Sprintf("No running pod is changed: %v.", windowsErr),
+		}
+	}
 	if failed == 0 && blocked == 0 {
 		return metav1.Condition{
 			Type:    "Ready",
