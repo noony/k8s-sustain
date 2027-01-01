@@ -2442,6 +2442,11 @@ line, since a public-CA ingress on the same address would then fail with
 <td><code>10000000</code></td>
 <td>Projected Prometheus sample budget (containers × samples per container, summed across a shard's workloads: window-minutes for the CPU and memory queries, one per rule for the OOM query) a single batched shard query is allowed to reach before a new shard is started. Keep this under Prometheus's own <code>--query.max-samples</code> (default <code>50000000</code>): that server-side limit <em>rejects</em> an over-budget query outright, failing every workload sharing the shard, not just the excess ones. The default leaves a 5x margin.</td>
 </tr>
+<tr>
+<td><code>--surge-trigger</code></td>
+<td><code>true</code></td>
+<td>Start a Policy's pass within about a minute when one of its containers holds a level more than 20% above the request its pods run with (and more than 10m CPU or 15Mi memory above it), instead of waiting for <code>--reconcile-interval</code>. One instant Prometheus query a minute; a Policy is sent at most once per 2 minutes, and a container starts a pass once per level it reaches. Has no effect under <code>--recommend-only</code> or on a cluster without in-place resize. See <a href="../../concepts/architecture/#surge-watcher">Surge watcher</a>.</td>
+</tr>
 </tbody>
 </table>
 <h3 id="log-verbosity">Log verbosity<a class="headerlink" href="#log-verbosity" title="Permanent link">&para;</a></h3>

@@ -1681,6 +1681,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#surge-watcher" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Surge watcher
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#drift-retry-autoscaler" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2003,6 +2014,17 @@
     <span class="md-ellipsis">
       
         Recommendations
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#surge-watcher" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Surge watcher
       
     </span>
   </a>
@@ -2369,6 +2391,33 @@
 <li><code>oom_floor_applied_total</code> — memory recommendations whose final request the OOM floor (<code>max(peak_24h, oom_time_limit × 1.20)</code> plus headroom, after an OOM in the last 24h) determined: it beat the percentile and no min/max clamp, before or after autoscaler coordination, replaced it. Read from the <code>determined</code> fact of the <code>oomFloor</code> stage in the <a href="../../concepts/recommendation-pipeline/#trace">trace</a>.</li>
 <li><code>oom_observed_total</code>, <code>oom_reaction_latency_seconds</code>, <code>oom_cache_entries</code> — from the <a href="../../concepts/architecture/#pod-oom-watcher">Pod OOM watcher</a>: deduped OOM kills of pods a Policy governs, delay from <code>TerminatedAt</code> to the responding recommendation, and current cache size.</li>
 </ul>
+<h3 id="surge-watcher">Surge watcher<a class="headerlink" href="#surge-watcher" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>Name</th>
+<th>Type</th>
+<th>Labels</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>k8s_sustain_surge_triggers_total</code></td>
+<td>counter</td>
+<td><code>resource</code></td>
+</tr>
+<tr>
+<td><code>k8s_sustain_surge_watch_failures_total</code></td>
+<td>counter</td>
+<td>—</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li><code>surge_triggers_total</code> — Policy passes the <a href="../../concepts/architecture/#surge-watcher">surge watcher</a> started ahead of <code>--reconcile-interval</code>, by the resource (<code>cpu</code>, <code>memory</code>) a container rose on. A pass started for rises on both resources counts once under each. A trigger held back by the 2 minutes between two sends of a Policy, or dropped because the trigger channel was full, is not counted. A rate that stays high means containers keep reaching new levels a pass does not answer: look at the Policies the controller logs with <code>Surge trigger sent</code>.</li>
+<li><code>surge_watch_failures_total</code> — ticks of the watcher that could not read Prometheus. It asks again a minute later, and the regular passes run meanwhile.</li>
+</ul>
+<p>Both are process-wide: they carry no <code>policy</code> label and are never deleted.</p>
 <h3 id="drift-retry-autoscaler">Drift, retry, autoscaler<a class="headerlink" href="#drift-retry-autoscaler" title="Permanent link">&para;</a></h3>
 <table>
 <thead>
@@ -2476,7 +2525,7 @@
 <li><code>oom_observed_total</code> is counted by the OOM watcher as a kill happens, between reconciles. It joins the identity's series under the Policy the watcher found governing the pod, and is deleted with them if the next reconcile of that Policy to finish does not include the identity, or finds that Policy deleted. That reconcile can be one already running when the kill happened, whose view of the cluster predates it: the kill of an identity it did not see yet (a workload just created or opted in) is then dropped, even though the reconcile the kill triggers includes the identity.</li>
 <li><strong>Deleting a Policy</strong> removes every series with its <code>policy</code> label and the series of every identity no other Policy includes: through its <code>k8s.sustain.io/cleanup</code> finalizer, together with its <code>WorkloadRecommendation</code>s, or, when the finalizer was removed by hand, at the reconcile its deletion triggers. Recreating a Policy under the same name restarts its counters from zero.</li>
 </ul>
-<p><code>wlr_refresh_total</code> (labelled by namespace and kind only) and <code>oom_cache_entries</code> are never deleted. A restarted controller publishes a Policy's series again at its first reconcile.</p>
+<p><code>wlr_refresh_total</code> (labelled by namespace and kind only), <code>oom_cache_entries</code> and the two <a href="#surge-watcher">surge watcher</a> counters are never deleted. A restarted controller publishes a Policy's series again at its first reconcile.</p>
 <h4 id="k8s_sustain_wlr_refresh_total"><code>k8s_sustain_wlr_refresh_total</code><a class="headerlink" href="#k8s_sustain_wlr_refresh_total" title="Permanent link">&para;</a></h4>
 <p>Refresh outcomes, once per reconcile, for <strong>departed</strong> identities only — a <code>WorkloadRecommendation</code> with no live workload object (a finished Job, a bare-pod group between runs). Live workloads are covered by the batch counters above.</p>
 <table>

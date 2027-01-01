@@ -2307,7 +2307,7 @@ requests apply on next pod creation via webhook injection.</p>
 </tr>
 </tbody>
 </table>
-<p>Then comes the next pass, <code>--reconcile-interval</code> later at most (5m by default). A container restarted inside its pod, and a pod replaced under the same name (a StatefulSet's), are not told from a pod that kept running: their start-up CPU counts if it lasts 9 minutes.</p>
+<p>Then comes the pass. Where pods are resized in place, the <a href="../architecture/#surge-watcher">surge watcher</a> starts it within about a minute for a container whose level is more than 20% above the request its pods run with; otherwise it is the regular one, <code>--reconcile-interval</code> later at most (5m by default). A container restarted inside its pod, and a pod replaced under the same name (a StatefulSet's), are not told from a pod that kept running: their start-up CPU counts if it lasts 9 minutes.</p>
 <p><strong>What it changes.</strong> The higher of the percentile and the surge sets the request, before the OOM floor, headroom and every later stage, so a request a surge set still gets its headroom and stays within <code>maxAllowed</code>, the node fit and the namespace's LimitRanges. The <a href="#node-fit">node fit</a> never trims a request below it.</p>
 <ul>
 <li>A daily CPU peak of 9 minutes or more stays reserved all day. p95 over 7 days leaves 72 minutes a day above the request; the level held in the last 24 hours leaves none. A shorter daily spike reserves nothing.</li>

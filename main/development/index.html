@@ -2362,6 +2362,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#surge-watcher" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Surge watcher
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#webhook" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -3188,6 +3199,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#surge-watcher" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Surge watcher
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#webhook" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -3420,7 +3442,7 @@
 <a id="__codelineno-1-3" name="__codelineno-1-3" href="#__codelineno-1-3"></a>make<span class="w"> </span>coverage<span class="w">     </span><span class="c1"># go test -race -shuffle=on -coverprofile=coverage.out ./...</span>
 </code></pre></div>
 <p>CI runs the race detector and goroutine-leak detection (via <code>go.uber.org/goleak</code>
-on the <code>dashboard</code>, <code>k8s</code>, <code>oomwatch</code>, <code>prometheus</code>, and <code>webhook</code> packages), so
+on the <code>dashboard</code>, <code>k8s</code>, <code>oomwatch</code>, <code>prometheus</code>, <code>surgewatch</code>, and <code>webhook</code> packages), so
 flakes or leaks introduced by new tests surface in the test job.</p>
 <h3 id="recommendation-inputs-in-tests">Recommendation inputs in tests<a class="headerlink" href="#recommendation-inputs-in-tests" title="Permanent link">&para;</a></h3>
 <p>The controller and the dashboard read Prometheus recommendation inputs only
@@ -3525,23 +3547,24 @@ runs. The full posture and the verification commands are documented in
 <a id="__codelineno-5-22" name="__codelineno-5-22" href="#__codelineno-5-22"></a>│   ├── prometheus/        # Prometheus HTTP API client + metric name constants
 <a id="__codelineno-5-23" name="__codelineno-5-23" href="#__codelineno-5-23"></a>│   ├── recommender/       # The one Request assembly per identity, recommendation signals (one module each), Compute composing their stages, and the batch-inputs port with its Prometheus adapter
 <a id="__codelineno-5-24" name="__codelineno-5-24" href="#__codelineno-5-24"></a>│   │   └── recommendertest/  # In-memory inputs, capacity and LimitRange adapters for tests
-<a id="__codelineno-5-25" name="__codelineno-5-25" href="#__codelineno-5-25"></a>│   ├── version/           # Build version
-<a id="__codelineno-5-26" name="__codelineno-5-26" href="#__codelineno-5-26"></a>│   ├── webhook/           # Admission webhook HTTP handler
-<a id="__codelineno-5-27" name="__codelineno-5-27" href="#__codelineno-5-27"></a>│   ├── wlrcache/          # WorkloadRecommendation lifecycle: every write (Request, Ensure, Record), verdict (Read, Held, Expired) and delete (Sweep, Release, Reap)
-<a id="__codelineno-5-28" name="__codelineno-5-28" href="#__codelineno-5-28"></a>│   └── workload/          # Applying a Recommendation: the Policy's apply choices, the classified apply result, container injection (requests never above limits), the patcher (one rule per kind), template/owner-ref helpers
-<a id="__codelineno-5-29" name="__codelineno-5-29" href="#__codelineno-5-29"></a>├── charts/
-<a id="__codelineno-5-30" name="__codelineno-5-30" href="#__codelineno-5-30"></a>│   ├── k8s-sustain/          # Operator chart
-<a id="__codelineno-5-31" name="__codelineno-5-31" href="#__codelineno-5-31"></a>│   └── k8s-sustain-policies/ # Policy objects chart
-<a id="__codelineno-5-32" name="__codelineno-5-32" href="#__codelineno-5-32"></a>├── hack/
-<a id="__codelineno-5-33" name="__codelineno-5-33" href="#__codelineno-5-33"></a>│   ├── docscheck/         # Docs drift guards (run by go test)
-<a id="__codelineno-5-34" name="__codelineno-5-34" href="#__codelineno-5-34"></a>│   ├── kindcontract/      # Every place a workload kind is registered in, checked against workload.SupportedKinds (run by go test)
-<a id="__codelineno-5-35" name="__codelineno-5-35" href="#__codelineno-5-35"></a>│   ├── signalcontract/    # The chart checked against every recommendation signal's Prometheus contract (run by go test)
-<a id="__codelineno-5-36" name="__codelineno-5-36" href="#__codelineno-5-36"></a>│   └── scenarios/         # kind end-to-end scenarios
-<a id="__codelineno-5-37" name="__codelineno-5-37" href="#__codelineno-5-37"></a>├── docs/                  # This documentation
-<a id="__codelineno-5-38" name="__codelineno-5-38" href="#__codelineno-5-38"></a>├── Dockerfile
-<a id="__codelineno-5-39" name="__codelineno-5-39" href="#__codelineno-5-39"></a>├── Makefile
-<a id="__codelineno-5-40" name="__codelineno-5-40" href="#__codelineno-5-40"></a>├── Makefile.scenarios     # kind end-to-end harness
-<a id="__codelineno-5-41" name="__codelineno-5-41" href="#__codelineno-5-41"></a>└── main.go
+<a id="__codelineno-5-25" name="__codelineno-5-25" href="#__codelineno-5-25"></a>│   ├── surgewatch/        # Asks Prometheus once a minute for containers above the request their pods run with, starts their Policy's pass
+<a id="__codelineno-5-26" name="__codelineno-5-26" href="#__codelineno-5-26"></a>│   ├── version/           # Build version
+<a id="__codelineno-5-27" name="__codelineno-5-27" href="#__codelineno-5-27"></a>│   ├── webhook/           # Admission webhook HTTP handler
+<a id="__codelineno-5-28" name="__codelineno-5-28" href="#__codelineno-5-28"></a>│   ├── wlrcache/          # WorkloadRecommendation lifecycle: every write (Request, Ensure, Record), verdict (Read, Held, Expired, GoverningPolicy) and delete (Sweep, Release, Reap)
+<a id="__codelineno-5-29" name="__codelineno-5-29" href="#__codelineno-5-29"></a>│   └── workload/          # Applying a Recommendation: the Policy's apply choices, the classified apply result, container injection (requests never above limits), the patcher (one rule per kind), template/owner-ref helpers
+<a id="__codelineno-5-30" name="__codelineno-5-30" href="#__codelineno-5-30"></a>├── charts/
+<a id="__codelineno-5-31" name="__codelineno-5-31" href="#__codelineno-5-31"></a>│   ├── k8s-sustain/          # Operator chart
+<a id="__codelineno-5-32" name="__codelineno-5-32" href="#__codelineno-5-32"></a>│   └── k8s-sustain-policies/ # Policy objects chart
+<a id="__codelineno-5-33" name="__codelineno-5-33" href="#__codelineno-5-33"></a>├── hack/
+<a id="__codelineno-5-34" name="__codelineno-5-34" href="#__codelineno-5-34"></a>│   ├── docscheck/         # Docs drift guards (run by go test)
+<a id="__codelineno-5-35" name="__codelineno-5-35" href="#__codelineno-5-35"></a>│   ├── kindcontract/      # Every place a workload kind is registered in, checked against workload.SupportedKinds (run by go test)
+<a id="__codelineno-5-36" name="__codelineno-5-36" href="#__codelineno-5-36"></a>│   ├── signalcontract/    # The chart checked against every recommendation signal's Prometheus contract (run by go test)
+<a id="__codelineno-5-37" name="__codelineno-5-37" href="#__codelineno-5-37"></a>│   └── scenarios/         # kind end-to-end scenarios
+<a id="__codelineno-5-38" name="__codelineno-5-38" href="#__codelineno-5-38"></a>├── docs/                  # This documentation
+<a id="__codelineno-5-39" name="__codelineno-5-39" href="#__codelineno-5-39"></a>├── Dockerfile
+<a id="__codelineno-5-40" name="__codelineno-5-40" href="#__codelineno-5-40"></a>├── Makefile
+<a id="__codelineno-5-41" name="__codelineno-5-41" href="#__codelineno-5-41"></a>├── Makefile.scenarios     # kind end-to-end harness
+<a id="__codelineno-5-42" name="__codelineno-5-42" href="#__codelineno-5-42"></a>└── main.go
 </code></pre></div>
 <h2 id="running-locally-against-a-cluster">Running locally against a cluster<a class="headerlink" href="#running-locally-against-a-cluster" title="Permanent link">&para;</a></h2>
 <h3 id="start-the-controller">Start the controller<a class="headerlink" href="#start-the-controller" title="Permanent link">&para;</a></h3>
@@ -4346,7 +4369,8 @@ size and a TTL, not a new mechanism.</p>
 <h4 id="identity-health">Identity health<a class="headerlink" href="#identity-health" title="Permanent link">&para;</a></h4>
 <p>An identity's health (its pod counts, the step it is Blocked on, and how many of its members failed this pass) is the ledger's answer to <code>Settle</code>, aggregated from its state of each of the identity's members. Settling a pass also makes its members the ones the Policy claims; members are unioned across Policies, so an identity moving between two keeps one aggregate while both claim it, and the ledger forgets a member once no Policy claims it, whether a Policy's pass leaves it out or the Policy is forgotten (<code>Ledger.Forget</code>, next to the publisher's, on the Policy's deletion branch and when it is found gone). A Conflicted identity is governed by no Policy, so no Policy reports it; the dashboard shows its Conflicted state from the inventory instead.</p>
 <h4 id="metric-series">Metric series<a class="headerlink" href="#metric-series" title="Permanent link">&para;</a></h4>
-<p>The series publisher (<code>publisher.go</code>) is the only code that writes or deletes the controller's per-Policy, per-identity and per-member series. <code>metrics.go</code> declares the vectors, and writes only the two series no Policy or identity owns, which nothing deletes: <code>k8s_sustain_oom_cache_entries</code> (<code>SetOOMCacheEntries</code>, the OOM cache's size observer) and <code>k8s_sustain_wlr_refresh_total</code>, labelled by namespace and kind only (<code>EmitWLRRefresh</code>, counted from each departed identity's report entry). Each pass hands it a <code>publication</code> built from the report and the ledger's answer (<code>passReport.publication</code>): the Policy's rollup and fetch coverage, and per identity its health and failed members, what computing it found, whether it was Too young, and per live member the Recommendation it holds narrowed to its containers. Outside a pass, <code>Reconcile</code> reports each reconcile's result and duration, and the OOM watcher's handler reports each kill (<code>PolicyReconciler.ObserveOOM</code>) under the Policy it found governing the pod. <code>ObserveOOM</code> also triggers a pass of that Policy, waiting for room in the trigger channel rather than dropping the trigger: that pass is what forgets a Policy deleted by the time its kill is counted.</p>
+<p>The series publisher (<code>publisher.go</code>) is the only code that writes or deletes the controller's per-Policy, per-identity and per-member series. <code>metrics.go</code> declares the vectors, and writes only the series no Policy or identity owns, which nothing deletes: <code>k8s_sustain_oom_cache_entries</code> (<code>SetOOMCacheEntries</code>, the OOM cache's size observer), <code>k8s_sustain_wlr_refresh_total</code>, labelled by namespace and kind only (<code>EmitWLRRefresh</code>, counted from each departed identity's report entry), and the <a href="#surge-watcher">surge watcher</a>'s two counters (<code>CountSurgeTrigger</code>, <code>CountSurgeWatchFailure</code>, which it is handed as hooks). Each pass hands it a <code>publication</code> built from the report and the ledger's answer (<code>passReport.publication</code>): the Policy's rollup and fetch coverage, and per identity its health and failed members, what computing it found, whether it was Too young, and per live member the Recommendation it holds narrowed to its containers. Outside a pass, <code>Reconcile</code> reports each reconcile's result and duration, and the OOM watcher's handler reports each kill (<code>PolicyReconciler.ObserveOOM</code>) under the Policy it found governing the pod. <code>ObserveOOM</code> also triggers a pass of that Policy, waiting for room in the trigger channel rather than dropping the trigger: that pass is what forgets a Policy deleted by the time its kill is counted.</p>
+<p>There is one trigger channel, <code>PolicyReconciler.Triggers</code>, which <code>SetupWithManager</code> watches with <code>source.Channel</code>, and one place that puts a Policy on it, <code>PolicyReconciler.send</code>. <code>ObserveOOM</code> sends and waits for room until its context ends; <code>Trigger(policy)</code>, the surge watcher's, never waits and reports whether the Policy was sent. A new reason to start a pass ahead of the interval calls one of the two: it adds no channel.</p>
 <p>The publisher remembers every series it wrote, by owner, and deletes exactly those that nothing desires any more, so there is no hand-kept list of vectors to delete:</p>
 <ul>
 <li>A Policy owns its own series and its members' (<code>policy</code> label). Each publication replaces the gauges of the last one; <code>forget</code> deletes them all, on the Policy's deletion branch and at every reconcile that finds the Policy gone (its finalizer removed by hand, or a kill counted after it was forgotten).</li>
@@ -4366,6 +4390,19 @@ size and a TTL, not a new mechanism.</p>
 <p>One function, <code>oomKills</code>, turns a pod into the OOM kills its status shows, by the definition the <code>k8s_sustain:container_oom_kills</code> recording rule counts: a container's last termination that is <code>OOMKilled</code> (it restarted after the kill), or, in a pod whose <code>restartPolicy</code> is <code>Never</code>, its current <code>OOMKilled</code> termination. Under <code>Always</code> or <code>OnFailure</code> a current termination is only the moment before the restart, which counts the kill. Each kill carries its container, restart count, terminated-at and the limit it was killed at; the event predicate, the dedup and the record all read these kills and nothing else of the pod's status.</p>
 <p>The event predicate is local (no apiserver calls): a pod is queued when it carries the <code>k8s.sustain.io/policy</code> annotation itself or shows an OOM kill. The OOM arm is sticky — a kill stays in the pod's status for the rest of its life — so every later event for such a pod re-queues a reconcile. Before resolving the owner or Namespace, the watcher checks whether each kill (pod UID + container + restart count + terminated-at) was already resolved, so a chronically restarting pod's owner resolution runs once per distinct kill, not once per status write, including for pods managed by no Policy.</p>
 <p>A kill is marked resolved only once every read its pass needed succeeded. When the pod's owner chain cannot be read (its ReplicaSet or Job Get fails), the watcher records nothing and marks nothing, and requeues the pod (<code>ownerRetryAfter</code>): a terminated <code>restartPolicy: Never</code> pod may get no further status event to retry on. The requeue waits as long as the newest unresolved kill has waited so far, at least 5 seconds, so retries back off geometrically without counting attempts, and stops once that kill is older than <code>recommender.LiveOOMWindow</code> (<code>Watcher.Window</code>), past which a kill adds nothing to what the recording rules counted. Whichever of the requeue and a status event comes first retries the walk, and the kill is recorded once: the other finds it resolved. It never falls back to the pod's immediate controller, an identity the inventory does not hold for a Deployment's or a CronJob's pods. A failed read of the Policies or an annotation level is returned, so controller-runtime requeues with backoff.</p>
+<h3 id="surge-watcher">Surge watcher<a class="headerlink" href="#surge-watcher" title="Permanent link">&para;</a></h3>
+<p><code>internal/surgewatch</code> is a manager Runnable (<code>Watcher</code>, on the leader) that asks Prometheus once a minute which containers are in a watched condition and sends the Policy governing each on the <a href="#metric-series">trigger channel</a>. <code>cmd/controller/start.go</code> adds it only when <code>--surge-trigger</code> is on, <code>--recommend-only</code> is off and the cluster resizes pods in place (<code>surgeTriggerOff</code>). It takes everything it needs as ports: the querier, a <code>client.Reader</code>, a clock with a ticker (required: the ticks, the two minutes between sends of a Policy and the records all run on it, and tests drive them with a fake one), the reconciler's <code>Trigger</code>, and two optional hooks the controller's counters are wired to.</p>
+<p>What it asks is not its own. A <strong>watched condition</strong> is declared by the module of the signal that answers it, in <code>internal/recommender</code>: the surge's is <code>surge.aboveRequest</code> (<code>signal_surge.go</code>), next to the rules the signal reads, and <code>watchedConditions</code> (<code>watch.go</code>) lists them. A condition is its name and resource, a PromQL expression holding one series per identity and container in it, valued at the level the container reached, the rule that says when a level is past one already served (<code>past</code>: for the surge, more than <code>surgeStep</code> above it), and its <code>PromContract</code>. From that list <code>watch.go</code> builds the one query (<code>WatchQuery</code>, each condition's series labelled with its resource and name), the contracts <code>hack/signalcontract</code> holds the chart to (<code>WatchContracts</code>), and <code>ReadWatch</code>, which runs the query through <code>QueryByLabels</code> and returns <code>Reached</code> values; <code>Reached.Past(served)</code> applies the condition's own rule. The watcher therefore holds no rule name, no threshold and no rule of its own about levels: a second condition, with another kind of level, is one more declaration and one more entry in <code>watchedConditions</code>, plus its promtool fixture. The absolute minimum of the surge's condition is <code>workload.DefaultThresholdFloor</code>, the one definition of the default <code>upsizeThreshold.minIncrease</code>.</p>
+<p><code>hack/signalcontract</code> also fails when no promtool fixture evaluates <code>WatchQuery()</code> itself with expected samples (<code>TestAFixtureEvaluatesTheWatchQuery</code>): <code>charts/k8s-sustain/tests/promtool/surge_watch_test.yaml</code> holds the query's text, so a change to a threshold or a label changes the fixture in the same commit.</p>
+<p>The watcher finds a container's Policy with <code>wlrcache.GoverningPolicy</code>, the one read of <code>spec.policy</code>: none for an identity without an object, an object no Policy claimed, or a Conflicted one. It reads through the manager's cache, once per identity per tick. A read that fails is logged and leaves the identity for the next tick.</p>
+<p>Each tick (<code>Watcher.tick</code>) groups the containers by Policy and, per Policy (<code>send</code>):</p>
+<ul>
+<li>nothing is sent unless one of its containers has no record, or is past its recorded level;</li>
+<li>a Policy sent less than <code>cooldown</code> (2 minutes) ago is held back, and nothing is recorded. The comparison leaves half a period of slack (<code>tickSlack</code>): ticks are a minute apart give or take the scheduler, and a tick that began a moment early would otherwise wait a whole period more;</li>
+<li><code>Trigger</code> refusing the Policy (a full channel) records nothing either and does not start the two minutes;</li>
+<li>once sent, every container of the Policy read at that tick is recorded at its level, never lower than the level it already had, and the hooks count the send once per resource that rose.</li>
+</ul>
+<p>The records are a <code>cache.LRU</code> of <code>servedFor</code> (one hour), renewed at every tick the container is read, so a record lasts while its container stays in its condition and an hour after; it is bounded by <code>maxServed</code>. Nothing is persisted and there is no timer per identity: the only state is that LRU and the last send of each Policy. A tick never returns an error, and recovers a panic as a failure, since the manager stops on a Runnable's error and recovers no Runnable's panic. Tests run ticks one fake minute at a time (<code>watch.minute</code> in <code>watcher_test.go</code>) against a fake Prometheus keyed as <code>QueryByLabels</code> keys its answer.</p>
 <h3 id="webhook">Webhook<a class="headerlink" href="#webhook" title="Permanent link">&para;</a></h3>
 <h4 id="admission-decision">Admission decision<a class="headerlink" href="#admission-decision" title="Permanent link">&para;</a></h4>
 <p><code>admit</code> (<code>internal/webhook/handler.go</code>) is decode → decide → run effects → respond. <code>decide</code> (<code>decide.go</code>) works out what admitting a pod does from reads alone; its only writes are the owner caches those reads fill, from read-through fetches that can outlive it. It covers the governance decision, the <code>WorkloadRecommendation</code> read and its verdict, for a DaemonSet holding <a href="#variants">variants</a> the size of the pod's node, and <a href="#container-injection">container injection</a>. The 4s <code>admissionTimeout</code> is split by where the reads go (<code>handler.go</code>): only governance's owner chain reaches the apiserver, so governance gets 3s (<code>governanceTimeout</code>), and the <code>WorkloadRecommendation</code> read, an informer-cache read, keeps a 1s reserve (<code>recommendationReadTimeout</code>) that a slow owner Get cannot eat into; the Node read, from the same cache, runs within it. It returns an <code>admission</code>: the reason (one of a closed set: a <code>governance.Refusal</code>, the <code>source</code> label of a verdict that injects nothing, <code>no-container-matches</code>, <code>recommend-only</code>, <code>at-recommendation</code>, <code>injected</code>, <code>governance-failed</code>, <code>recommendation-unreadable</code>, <code>panic</code>, <code>undecodable</code>), the identity, the Policy and the mode it manages the kind in, the <code>source</code> label <code>admit</code> counts on <code>k8s_sustain_webhook_recommendation_source_total</code> and the read's verdict, the container writes to inject, and the one effect it can call for, a stub request. <code>admit</code> logs it once (<code>logAdmission</code>), with the reason, the opt-in and its level, the identity, the mode, the verdict and the node size whose variant was served, and the pod's container counts when nothing matches. A panic anywhere after decode (deciding, the stub claim, counting or logging) is recovered into the <code>panic</code> reason, counted under <code>admit</code>, and responded to like any other admission.</p>

@@ -788,6 +788,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#surge-watcher" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Surge watcher
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -1964,6 +1975,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#surge-watcher" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Surge watcher
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -2171,7 +2193,7 @@
 <li>On transient failure (Prometheus error or timeout, API 5xx, 404 Not Found, 409 Conflict or 429), back the workload off exponentially (30s base, doubling with each consecutive transient failure, 5min cap) and emit a <code>ReconciliationRetryScheduled</code> warning event on the workload at every attempt, naming the step that failed and its error. The attempt and the time of the retry are in the controller log. The policy's next reconcile is scheduled for the earliest such retry when it comes before <code>--reconcile-interval</code>, so a retry runs when it is due</li>
 <li>On permanent failure (an API rejection such as 403, 401 or Invalid, typically missing RBAC on <code>pods/eviction</code> or <code>pods/resize</code>, or a workload the controller refuses to apply to, such as one without a UID or a valid selector), emit a <code>ReconciliationFailed</code> warning event once, when the workload enters the failure, and retry it on every reconcile without backoff, so a fix is picked up without a restart</li>
 <li>A workload whose last failure, transient or permanent, has not been followed by a success is <strong>Blocked</strong>, and so is its identity. A workload left alone because its identity's recommendation could not be stored counts as a failure of the <code>store</code> step. Only shutdown, never a timeout of a single call, ends a reconcile without counting its failures</li>
-<li>The policy is <code>Ready</code> only when no workload failed this reconcile and none of its identities is Blocked, including those whose workloads this reconcile set aside in backoff (see <a href="../../reference/policy/#status">Policy status</a>). The controller's own status writes do not trigger a reconcile; only a new <code>generation</code> (a spec change or a deletion), the interval, a due retry or a live OOM kill does</li>
+<li>The policy is <code>Ready</code> only when no workload failed this reconcile and none of its identities is Blocked, including those whose workloads this reconcile set aside in backoff (see <a href="../../reference/policy/#status">Policy status</a>). The controller's own status writes do not trigger a reconcile; only a new <code>generation</code> (a spec change or a deletion), the interval, a due retry, a live OOM kill or a <a href="#surge-watcher">surge</a> does</li>
 </ul>
 <p>Up to <code>--policy-concurrency-limit</code> policies (10 by default) fetch at once, each running up to 8 shard queries concurrently, more while a failed shard is re-queried one identity at a time — enough to burst well past Prometheus's own <code>--query.max-concurrency</code> (default 20, shared with every other consumer of that server: Grafana dashboards, alerting rules). <code>--prometheus-max-inflight</code> (default 8) is a separate, global cap on concurrent Prometheus queries across the whole controller process — it throttles the client itself rather than the fan-out, so it protects Prometheus even if the concurrency limits are turned up.</p>
 <h3 id="pod-oom-watcher">Pod OOM watcher<a class="headerlink" href="#pod-oom-watcher" title="Permanent link">&para;</a></h3>
@@ -2184,6 +2206,25 @@
 </ul>
 <p>The controller's recommendation inputs merge the cache's kills into each identity's OOM inputs after the Prometheus fetch, and the <a href="../recommendation-pipeline/#signals">OOM floor signal</a> reads them together with the Prometheus 24h window: a kill the watcher saw in the last 30 minutes counts as a recent OOM for that container only — equivalent to the per-container <code>workload_oom_24h</code> recency signal — and feeds the OOM-floor stage of the <a href="../recommendation-pipeline/#stages">Recommendation Pipeline</a>. The math and bump factor are unchanged — the watcher only makes the trigger and the signal source fresher.</p>
 <p><strong>Operational notes.</strong> The cache is in-memory and lives only for the lifetime of the controller process; it keeps a kill for the same 30 minutes the OOM floor counts it as recent. On restart, the 24h Prometheus history (<code>k8s_sustain:workload_oom_24h</code>, <code>k8s_sustain:container_oom_limit_24h:bytes</code>) repopulates the floor on the next reconcile. The watcher is leader-elected like other controllers — non-leaders idle.</p>
+<h3 id="surge-watcher">Surge watcher<a class="headerlink" href="#surge-watcher" title="Permanent link">&para;</a></h3>
+<p>A <a href="../recommendation-pipeline/#surge">surge</a> is read by a pass, and a pass runs every <code>--reconcile-interval</code>: a rise the signal reads after 9 minutes would wait up to 5 more for its request. The surge watcher starts the pass instead. It runs in the controller, on the leader, and asks Prometheus once a minute, in one instant query for the whole cluster and both resources, which containers hold a level above the request their pods run with:</p>
+<ul>
+<li>on CPU, the level the busiest started replica has held for 9 of the last 11 minutes (<a href="../../reference/recording-rules/#k8s_sustainworkload_held_pod_cpucores"><code>k8s_sustain:workload_held_pod_cpu:cores</code></a>), so a spike or a pod's start triggers nothing; on memory, the busiest replica's working set</li>
+<li>against the highest request among the identity's pods (<a href="../../reference/recording-rules/#k8s_sustaincontainer_cpu_requests_by_workloadcores"><code>k8s_sustain:container_cpu_requests_by_workload:cores</code></a> and its memory counterpart)</li>
+<li>by more than 20%, and by more than 10m CPU or 15Mi memory, the defaults of <a href="../../reference/policy/#upsize-threshold"><code>upsizeThreshold.minIncrease</code></a>. Below that, headroom absorbs the rise and the regular pass follows it. A container whose pods run without a request of the resource has none to be above</li>
+</ul>
+<p>For each such container the watcher reads the identity's <a href="../workload-recommendations/"><code>WorkloadRecommendation</code></a> and sends the Policy it names (<code>spec.policy</code>) to the Policy reconciler, on the channel the <a href="#pod-oom-watcher">OOM watcher</a> uses. It reads no Policy and no workload. An identity without a <code>WorkloadRecommendation</code>, and a <a href="../workload-recommendations/#conflicted-identities">Conflicted</a> one, are skipped.</p>
+<p>A triggered pass is a whole pass of the Policy, and it does not replace the regular one. It cannot help every container above its request: a kind in <code>OnCreate</code> mode is never resized, a request can be held by <code>maxAllowed</code>, the <a href="../recommendation-pipeline/#node-fit">node fit</a> or a LimitRange, a surge adds nothing on a resource the identity's autoscaler scales on, a resize can stay deferred. So a container starts a pass once per level it reaches, not once per minute:</p>
+<ul>
+<li>The watcher remembers the level each container was at when its Policy was last sent. A container sends its Policy when it has no such record, or when its level is more than 20% above the recorded one</li>
+<li>Sending a Policy records every container of that Policy above its request at that minute, whichever of them rose: the pass covers them all</li>
+<li>A Policy is sent at most once per 2 minutes. A container held back by that is not recorded, and sends its Policy a minute later</li>
+<li>A record lasts while its container stays above its request and one hour after, so a level that crosses the threshold back and forth starts one pass. It is never lowered</li>
+<li>The records are in memory. After a controller restart, each Policy with a container above its request gets one pass</li>
+<li>A trigger that finds the channel full is dropped and asked again a minute later. A query that fails is counted in <code>k8s_sustain_surge_watch_failures_total</code> and asked again a minute later. A triggered pass that fails is not retried by the watcher: the regular pass follows within the interval</li>
+</ul>
+<p>The watcher is on by default (<code>--surge-trigger</code>). It is not started under <code>--recommend-only</code>, nor on a cluster without <a href="../in-place-updates/">in-place resize</a>: there the answer to a rise is an eviction, which the regular pass still makes and nothing hurries. Each pass it starts is counted in <a href="../../reference/metrics/#surge-watcher"><code>k8s_sustain_surge_triggers_total</code></a>.</p>
+<p><strong>Cost.</strong> The watcher's own query reads four recording rules as instant vectors. A triggered pass fetches the inputs of every identity of its Policy, like any pass, so the trigger weighs most on a Policy with many identities: at most one more pass per 2 minutes, and only while its containers keep reaching new levels.</p>
 <h2 id="admission-webhook-k8s-sustain-webhook">Admission Webhook (<code>k8s-sustain webhook</code>)<a class="headerlink" href="#admission-webhook-k8s-sustain-webhook" title="Permanent link">&para;</a></h2>
 <p>The webhook is a <a href="https://kubernetes.io/docs/reference/access-authn-authz/admission-controllers/#mutatingadmissionwebhook">mutating admission webhook</a> that intercepts <code>pods/CREATE</code> requests.</p>
 <p><strong>Admission flow:</strong></p>
