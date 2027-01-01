@@ -150,8 +150,8 @@ A container held at its limit cannot use more. Its usage stops rising there, so 
 
 **At most doubled.** The stage never contributes more than twice what it starts from, and the trace records `bounded: ceiling` when that held it. A workload that uses whatever it is given, a busy loop or a runtime that sizes its heap to the limit, is capped at any limit, and without a ceiling each raise would call for the next.
 
-- **A kept limit** starts from the limit the container declares. A limit of 1 CPU rises to 1200m, then, if the container is capped there too, to 1440m, 1728m and 2, where it stops.
-- **A derived limit** starts from what the percentile and the surge set. As usage rises into a raised limit those rise with it, and the stage starts from there: past the double only the rest of the chain moves the request, within `maxAllowed`, the [node fit](#node-fit) and the namespace's [LimitRanges](#limitranges).
+- **A kept limit** starts from the limit the container declares. A limit of 1 CPU rises to 1200m, then, if the container is capped there too, to 1440m, 1728m and 2, where it stops. Past that only the [guard](#stages) lifts it, when the request itself lands above it: a container that fills its limit reads a fraction of a millicore over it, so the limit can gain a millicore at a time.
+- **A derived limit** starts from what the percentile and the surge set. As usage rises into a raised limit those rise with it, and the stage starts from there: the double is no fixed stop, and a container that fills any limit is raised again at each step. What bounds it is [`maxAllowed`](../reference/policy.md#cpurequests-memoryrequests), the [node fit](#node-fit) and the namespace's [LimitRanges](#limitranges). Set `maxAllowed` on a resource whose containers use whatever they are given.
 
 **A day.** A limit is recorded only while the container is capped at it, so the raise ends 24 h after the last time it was. A container capped again is raised again. Once a raise of a kept limit has ended, the Recommendation sets no limit: running pods keep the one they have, and new pods get the one their template declares.
 
