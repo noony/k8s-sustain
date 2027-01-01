@@ -884,6 +884,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#surge" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Surge
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#detection-rules" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1893,6 +1904,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#surge" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Surge
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#detection-rules" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2027,8 +2049,7 @@ request by <code>safetyMargin / hpa_target_pct</code>, where <code>safetyMargin 
 <li>Adjusted request = <code>100 × 110 / 70 ≈ 158m</code>.</li>
 <li>Steady-state utilisation = <code>usage / request = 100 / 158 ≈ 63%</code> — about
   <strong>7 percentage points below the 70% HPA target</strong> (≈ 9% relative).</li>
-<li>A 10% load bump pushes per-pod usage to 110m → utilisation <code>110 / 158 ≈
-  70%</code> → HPA scales out.</li>
+<li>A 10% load bump pushes per-pod usage to 110m → utilisation <code>110 / 158 ≈ 70%</code> → HPA scales out.</li>
 </ul>
 <p>That 7-percentage-point cushion is what stops the feedback loop in the
 section above: real load growth — not request inflation — is what
@@ -2070,8 +2091,7 @@ leaving room to scale out. Workloads above the target get denser pods
 (factor &gt; 1); workloads below get thinner pods (factor &lt; 1). Memory is not
 adjusted because memory consumption doesn't track requests the way CPU
 does.</p>
-<p><strong>Worked example.</strong> A workload with <code>minReplicas=3, maxReplicas=30,
-anchor=0.10</code>:</p>
+<p><strong>Worked example.</strong> A workload with <code>minReplicas=3, maxReplicas=30, anchor=0.10</code>:</p>
 <ul>
 <li><code>target_replicas = round(3 + 0.10 × 27) = round(5.7) = 6</code>.</li>
 <li>Workload currently at 12 replicas (above target): <code>factor = clamp(12/6, 0.5, 2.0) = 2.0</code>. CPU request doubles → bigger pods, fewer of them as the HPA scales in toward 6.</li>
@@ -2080,6 +2100,24 @@ anchor=0.10</code>:</p>
 </ul>
 <p>The clamp <code>[0.5, 2.0]</code> exists so a single reconcile can't catastrophically up- or down-size a pod. Steady-state convergence takes a few reconcile cycles, which is fine for a knob that's optimising for monthly cost rather than real-time response.</p>
 <p><strong>Computed on the controller's reconcile.</strong> The factor uses the replica count as of the controller's last reconcile, and the webhook injects that cached value. A reconcile that lands mid-scale-out can cache a transient factor until the next cycle corrects it.</p>
+<h2 id="surge">Surge<a class="headerlink" href="#surge" title="Permanent link">&para;</a></h2>
+<p>A resource the identity's autoscaler targets on <code>averageUtilization</code> has no
+<a href="../recommendation-pipeline/#surge">surge</a>: its request comes from the
+percentile alone, whether or not <code>autoscalerCoordination.enabled</code> is set.</p>
+<p>The autoscaler is the answer to that rise: load that stays is met with
+replicas. A request raised to the level the busiest replica held would lower
+the utilization the autoscaler scales on, and scale the workload in while
+its load is up.</p>
+<ul>
+<li>The other resource keeps its surge: under an HPA on CPU alone, the memory
+  request still follows a rise.</li>
+<li>An autoscaler that targets neither resource on <code>averageUtilization</code>
+  (<code>averageValue</code>, an external metric, a queue length) leaves both their
+  surge.</li>
+<li>An autoscaler at its maximum is no exception. A contribution made only
+  then would lower the utilization the autoscaler reads; it would scale in,
+  the contribution would end and the request fall back, in a loop.</li>
+</ul>
 <h2 id="detection-rules">Detection rules<a class="headerlink" href="#detection-rules" title="Permanent link">&para;</a></h2>
 <ul>
 <li>HPA matched by <code>scaleTargetRef</code>; <code>ScaledObject</code> by <code>spec.scaleTargetRef</code>.</li>

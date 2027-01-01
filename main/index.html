@@ -2129,7 +2129,7 @@ One annotation opts a workload into a <code>Policy</code>. From there the pipeli
 </div>
 <div>
 <h3 id="recommend">Recommend<a class="headerlink" href="#recommend" title="Permanent link">&para;</a></h3>
-<p>The controller takes a configurable percentile over the lookback window, adds headroom, respects min/max clamps, OOM floors and autoscaler targets.</p>
+<p>The controller takes a configurable percentile over the lookback window, follows a rise that stays within minutes, adds headroom, respects min/max clamps, OOM floors and autoscaler targets.</p>
 </div>
 <div>
 <h3 id="apply">Apply<a class="headerlink" href="#apply" title="Permanent link">&para;</a></h3>
@@ -2173,7 +2173,7 @@ Every safeguard a platform team expects, and nothing that touches your GitOps-ma
 <li>
 <p><span class="twemoji lg middle"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M4 19v1h18v2H2V2h2v15c3 0 6-2 8.1-5.6 3-5 6.3-7.4 9.9-7.4v2c-2.8 0-5.5 2.1-8.1 6.5C11.3 16.6 7.7 19 4 19"/></svg></span> <strong>Percentile-based recommendations</strong></p>
 <hr />
-<p>Any percentile from 1 to 100, configurable per policy and per resource, with a headroom buffer on top of the observed value.</p>
+<p>Any percentile from 1 to 100, configurable per policy and per resource, with a headroom buffer on top of the observed value. A rise that stays reaches the request minutes later and is held for a day, where short spikes and a pod's start-up do not.</p>
 </li>
 <li>
 <p><span class="twemoji lg middle"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M13 9v6h3l-4 4-4-4h3V9H8l4-4 4 4zM4 2h16v2H4zm0 18h16v2H4z"/></svg></span> <strong>In-place pod updates</strong></p>

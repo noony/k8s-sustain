@@ -3438,7 +3438,8 @@ through the <code>recommender.InputsFetcher</code> port. Their tests inject
 <a id="__codelineno-2-9" name="__codelineno-2-9" href="#__codelineno-2-9"></a><span class="w">    </span><span class="nx">Fail</span><span class="p">(</span><span class="nx">otherID</span><span class="p">,</span><span class="w"> </span><span class="nx">errors</span><span class="p">.</span><span class="nx">New</span><span class="p">(</span><span class="s">"prometheus down"</span><span class="p">))</span>
 </code></pre></div>
 <p>Each signal's module exports the option that sets its values
-(<code>WithCPUUsage</code>, <code>WithMemoryUsage</code>, <code>WithOOMKills</code>). <code>Set</code> builds the
+(<code>WithCPUUsage</code>, <code>WithMemoryUsage</code>, <code>WithCPUSurge</code>, <code>WithMemorySurge</code>,
+<code>WithOOMKills</code>). <code>Set</code> builds the
 identity's inputs with <code>recommender.NewInputs</code>, which gives every signal it
 is not given its values from no samples, so they read exactly as the inputs
 <code>PromInputs</code> fetches. <code>SetHistory</code> serves a history built with
@@ -3728,7 +3729,8 @@ what fails:</p>
 <h2 id="adding-a-recommendation-signal">Adding a recommendation signal<a class="headerlink" href="#adding-a-recommendation-signal" title="Permanent link">&para;</a></h2>
 <p>A <a href="../concepts/recommendation-pipeline/#signals">signal</a> is one module of
 <code>internal/recommender</code> (<code>signal_usage.go</code> holds the CPU and memory usage
-signals, <code>signal_oom.go</code> the OOM floor) implementing the <code>signal</code> interface in
+signals, <code>signal_surge.go</code> the CPU and memory surges, <code>signal_oom.go</code> the OOM
+floor) implementing the <code>signal</code> interface in
 <code>signal.go</code>: its query and shard cost, what its history reads besides
 (<code>historyQuery</code>), its Prometheus contract (<code>contract</code>),
 how it collects samples into its values (<code>collect</code>), its failure policy, where
@@ -3755,7 +3757,9 @@ identity's inputs, the resource's Policy config, the container as the
 identity holds it (the union of its members', with the requests and limits it
 declares, completed with its namespace's defaults, not a live pod's), what its
 namespace's LimitRanges ask of the resource, the instant the Request computes
-as of, and on the limit side the final request. Each role combines its contributions its
+as of, the <code>averageUtilization</code> target the identity's autoscaler has on the
+resource (0 for none: the surge contributes nothing under one, and
+coordination reads it there too), and on the limit side the final request. Each role combines its contributions its
 own way: base contributions by taking the highest, a tie going to the first in
 <code>signals</code> order (<code>requestOf</code>); an adjuster's only when it is above the value
 so far; a limit adjuster's only when, rounded up to a whole millicore or MiB,
@@ -3790,9 +3794,11 @@ average: the signal line and the OOM markers. To add a signal:</p>
 <ol>
 <li>Write <code>internal/recommender/signal_&lt;name&gt;.go</code>. Build its PromQL from the
    <code>internal/prometheus</code> primitives (<code>Shard.Selector</code>, <code>Shard.MetricsSelector</code>,
-   <code>QuantileOverTime</code>, <code>WindowMinutes</code>); <code>PromInputs</code> runs it through
-   <code>Client.QueryShard</code>, with the batching, retry and one-identity fallback
-   every signal shares. Give its values a type of their own implementing
+   <code>QuantileOverTime</code>, <code>MaxOverTime</code>, <code>WindowMinutes</code>); <code>PromInputs</code> runs it
+   through <code>Client.QueryShard</code>, with the batching, retry and one-identity
+   fallback every signal shares. A <code>query</code> that returns nothing is not run:
+   the settings turn the signal off, as a <code>surgeHold</code> of <code>"0"</code> does the
+   surge, and its values are those of no samples. Give its values a type of their own implementing
    <code>signalValues</code>, whose zero value holds nothing, and export the
    <code>InputsOption</code> that sets them (<code>WithOOMKills</code> does, through <code>setting</code>):
    it is how <code>recommendertest.StaticInputs</code> serves them, at one instant
@@ -3847,8 +3853,8 @@ average: the signal line and the OOM markers. To add a signal:</p>
    rule and the contract in <a href="../reference/recording-rules/#signal-contracts">Recording Rules</a>,
    and the series in <a href="../getting-started/prerequisites/#prometheus">Prerequisites</a>
    for users who bring their own Prometheus</li>
-<li>Test it at its own interface, next to <code>signal_usage_test.go</code> and
-   <code>signal_oom_test.go</code>: the query built from settings, the values collected
+<li>Test it at its own interface, next to <code>signal_usage_test.go</code>,
+   <code>signal_surge_test.go</code> and <code>signal_oom_test.go</code>: the query built from settings, the values collected
    from <code>ShardSample</code>s, its failure policy, and its contribution and trace
    stage from a <code>stageContext</code> the test builds (<code>stageFor</code>), with no
    Request. Test what it does to a whole recommendation through <code>Compute</code>,
