@@ -2445,7 +2445,7 @@ line, since a public-CA ingress on the same address would then fail with
 <tr>
 <td><code>--surge-trigger</code></td>
 <td><code>true</code></td>
-<td>Start a Policy's pass within about a minute when one of its containers holds a level more than 20% above the request its pods run with (and more than 10m CPU or 15Mi memory above it), instead of waiting for <code>--reconcile-interval</code>. One instant Prometheus query a minute; a Policy is sent at most once per 2 minutes, and a container starts a pass once per level it reaches. Has no effect under <code>--recommend-only</code> or on a cluster without in-place resize. See <a href="../../concepts/architecture/#surge-watcher">Surge watcher</a>.</td>
+<td>Start a Policy's pass within about a minute when one of its containers holds a level more than 20% above the request its pods run with (and more than 10m CPU or 15Mi memory above it), or is capped at the limit its pods run with, instead of waiting for <code>--reconcile-interval</code>. One instant Prometheus query a minute; a Policy is sent at most once per 2 minutes, and a container starts a pass once per level it reaches. Has no effect under <code>--recommend-only</code> or on a cluster without in-place resize. See <a href="../../concepts/architecture/#surge-watcher">Surge watcher</a>.</td>
 </tr>
 </tbody>
 </table>

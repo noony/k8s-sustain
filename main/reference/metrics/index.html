@@ -2414,7 +2414,7 @@
 </tbody>
 </table>
 <ul>
-<li><code>surge_triggers_total</code> — Policy passes the <a href="../../concepts/architecture/#surge-watcher">surge watcher</a> started ahead of <code>--reconcile-interval</code>, by the resource (<code>cpu</code>, <code>memory</code>) a container rose on. A pass started for rises on both resources counts once under each. A trigger held back by the 2 minutes between two sends of a Policy, or dropped because the trigger channel was full, is not counted. A rate that stays high means containers keep reaching new levels a pass does not answer: look at the Policies the controller logs with <code>Surge trigger sent</code>.</li>
+<li><code>surge_triggers_total</code> — Policy passes the <a href="../../concepts/architecture/#surge-watcher">surge watcher</a> started ahead of <code>--reconcile-interval</code>, by the resource (<code>cpu</code>, <code>memory</code>) a container rose on or was <a href="../../concepts/recommendation-pipeline/#capped">capped</a> on. A pass started for both resources counts once under each. A trigger held back by the 2 minutes between two sends of a Policy, or dropped because the trigger channel was full, is not counted. A rate that stays high means containers keep reaching new levels a pass does not answer: look at the Policies the controller logs with <code>Surge trigger sent</code>.</li>
 <li><code>surge_watch_failures_total</code> — ticks of the watcher that could not read Prometheus. It asks again a minute later, and the regular passes run meanwhile.</li>
 </ul>
 <p>Both are process-wide: they carry no <code>policy</code> label and are never deleted.</p>

@@ -2416,7 +2416,7 @@ chart's <a href="#extra-manifests"><code>extraManifests</code></a>.</p>
 <tr>
 <td><code>controller.surgeTrigger</code></td>
 <td><code>true</code></td>
-<td>Start a Policy's pass within about a minute when one of its containers holds a level more than 20% above the request its pods run with, instead of waiting for <code>controller.reconcileInterval</code> (<code>--surge-trigger</code>). One instant Prometheus query a minute, plus the passes it starts: at most one per Policy per 2 minutes. Has no effect with <code>recommendOnly</code> or on a cluster without in-place resize. See <a href="../../concepts/architecture/#surge-watcher">Surge watcher</a>.</td>
+<td>Start a Policy's pass within about a minute when one of its containers holds a level more than 20% above the request its pods run with, or is capped at the limit its pods run with, instead of waiting for <code>controller.reconcileInterval</code> (<code>--surge-trigger</code>). One instant Prometheus query a minute, plus the passes it starts: at most one per Policy per 2 minutes. Has no effect with <code>recommendOnly</code> or on a cluster without in-place resize. See <a href="../../concepts/architecture/#surge-watcher">Surge watcher</a>.</td>
 </tr>
 <tr>
 <td><code>controller.logLevel</code></td>

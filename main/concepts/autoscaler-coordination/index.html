@@ -895,6 +895,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#capped" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Capped
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#detection-rules" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1915,6 +1926,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#capped" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Capped
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#detection-rules" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2118,6 +2140,13 @@ its load is up.</p>
   then would lower the utilization the autoscaler reads; it would scale in,
   the contribution would end and the request fall back, in a loop.</li>
 </ul>
+<h2 id="capped">Capped<a class="headerlink" href="#capped" title="Permanent link">&para;</a></h2>
+<p>For the same reason, a container <a href="../recommendation-pipeline/#capped">capped</a>
+at its limit gets no request raise on a resource the autoscaler targets on
+<code>averageUtilization</code>. A limit the container keeps is still raised: a limit is
+no part of the utilization the autoscaler reads. A limit derived from the
+request (<code>equalsToRequest</code>, <code>requestsLimitsRatio</code>, <code>keepLimitRequestRatio</code>)
+is not, since it could only be raised through the request.</p>
 <h2 id="detection-rules">Detection rules<a class="headerlink" href="#detection-rules" title="Permanent link">&para;</a></h2>
 <ul>
 <li>HPA matched by <code>scaleTargetRef</code>; <code>ScaledObject</code> by <code>spec.scaleTargetRef</code>.</li>
