@@ -6,10 +6,12 @@ import (
 
 	"github.com/go-logr/logr"
 	corev1 "k8s.io/api/core/v1"
+	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	sustainv1alpha1 "github.com/noony/k8s-sustain/api/v1alpha1"
 	"github.com/noony/k8s-sustain/internal/governance"
 	promclient "github.com/noony/k8s-sustain/internal/prometheus"
+	"github.com/noony/k8s-sustain/internal/quota"
 	"github.com/noony/k8s-sustain/internal/wlrcache"
 	"github.com/noony/k8s-sustain/internal/workload"
 )
@@ -32,7 +34,10 @@ const (
 	// reasonAtRecommendation: the pod already declares the resources the
 	// Recommendation would set.
 	reasonAtRecommendation reason = "at-recommendation"
-	reasonInjected         reason = "injected"
+	// reasonOverQuota: a ResourceQuota of the namespace has no room for the
+	// pod with the Recommendation, and would have the apiserver refuse it.
+	reasonOverQuota reason = "over-quota"
+	reasonInjected  reason = "injected"
 )
 
 type admission struct {
@@ -64,7 +69,10 @@ type admission struct {
 	// stub is the request for a Recommendation admit runs, nil when there is
 	// nothing to ask for.
 	stub *stubRequest
-	err  error
+	// quota names the ResourceQuota that left no room, for an over-quota
+	// admission.
+	quota string
+	err   error
 }
 
 // decide works out what admitting pod does. It writes nothing but the owner
@@ -91,8 +99,8 @@ func (h *Handler) decide(ctx context.Context, pod *corev1.Pod) admission {
 	policy := g.Policy
 	a.policy, a.mode = policy.Name, g.Mode
 
-	// One deadline for the WorkloadRecommendation and the Node: both are
-	// informer-cache reads.
+	// One deadline for the WorkloadRecommendation, the Node and the
+	// ResourceQuotas: all are informer-cache reads.
 	readCtx, readCancel := context.WithTimeout(ctx, recommendationReadTimeout)
 	defer readCancel()
 	known, err := h.storedRecommendation(readCtx, g.Identity)
@@ -123,9 +131,24 @@ func (h *Handler) decide(ctx context.Context, pod *corev1.Pod) admission {
 	case len(inj.Writes) == 0:
 		a.reason = reasonAtRecommendation
 	default:
+		if a.quota = h.quotaRefusing(readCtx, inj.On(pod)); a.quota != "" {
+			a.reason = reasonOverQuota
+			return a
+		}
 		a.reason, a.writes = reasonInjected, inj.Writes
 	}
 	return a
+}
+
+// quotaRefusing names the ResourceQuota with no room for the pod as injected,
+// or "". Quotas that cannot be read hold nothing back (docs/adr/0023).
+func (h *Handler) quotaRefusing(ctx context.Context, injected *corev1.Pod) string {
+	room, err := quota.RoomIn(ctx, h.Client, injected.Namespace)
+	if err != nil {
+		log.FromContext(ctx).Error(err, "failed to read the namespace's ResourceQuotas; injecting without regard to them", "namespace", injected.Namespace)
+		return ""
+	}
+	return room.ForNew(injected)
 }
 
 // logAdmission logs one admission: an error for a failed read, info for what
@@ -166,6 +189,9 @@ func (h *Handler) logAdmission(logger logr.Logger, pod *corev1.Pod, a admission)
 			source = "flag"
 		}
 		logger.Info("recommend-only: would inject resources", "source", source, "containers", len(a.recs), "recommendations", a.recs)
+	case reasonOverQuota:
+		logger.Info("the namespace's quota has no room for the recommended resources; allowing pod with the resources it declares",
+			"quota", a.quota, "recommendations", a.recs)
 	case reasonInjected:
 		logger.Info("injecting resources", "containers", len(a.writes))
 		logger.V(1).Info("injection details", "recommendations", a.recs)

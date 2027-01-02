@@ -29,6 +29,7 @@ import (
 	"github.com/noony/k8s-sustain/internal/governance"
 	"github.com/noony/k8s-sustain/internal/inventory"
 	"github.com/noony/k8s-sustain/internal/ledger"
+	"github.com/noony/k8s-sustain/internal/maintenance"
 	promclient "github.com/noony/k8s-sustain/internal/prometheus"
 	"github.com/noony/k8s-sustain/internal/recommender"
 	"github.com/noony/k8s-sustain/internal/wlrcache"
@@ -251,6 +252,7 @@ func (r *PolicyReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 
 	start := time.Now()
 	logger.Info("starting reconcile cycle")
+	windows, windowsErr := maintenance.Of(policy.Spec.RightSizing.Update.Maintenance)
 
 	snap, listErr := inventory.TakeForPolicy(ctx, r.Client, policy, inventory.Basis{Policies: r.Policies, Clock: r.Clock})
 	if listErr != nil {
@@ -258,7 +260,13 @@ func (r *PolicyReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 		_ = r.failCondition(ctx, policy, "ListFailed", listErr)
 		r.recorder.Eventf(policy, nil, corev1.EventTypeWarning, "ListFailed", "ListFailed", "%s", listErr.Error())
 		r.series.reconciled(policy.Name, "error", time.Since(start))
-		return ctrl.Result{RequeueAfter: r.ledger.RequeueAfterListFailure(policy.Name, r.ReconcileInterval)}, nil
+		requeue := r.ledger.RequeueAfterListFailure(policy.Name, r.ReconcileInterval)
+		now := r.Clock.Now()
+		// An open window may be closed by the next regular pass.
+		if windows.Restricted() && windows.At(now) != maintenance.Nothing {
+			requeue = min(requeue, ledger.BaseRetryDelay)
+		}
+		return ctrl.Result{RequeueAfter: r.byNextOpening(windows, now, requeue)}, nil
 	}
 
 	report := r.runPass(ctx, policy, snap)
@@ -279,7 +287,7 @@ func (r *PolicyReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 		"blocked", blocked,
 		"concurrency", r.WorkloadConcurrencyLimit)
 
-	cond := passCondition(processed, failed, blocked)
+	cond := passCondition(processed, failed, blocked, windowsErr)
 	cond.ObservedGeneration = policy.Generation
 	_ = r.setCondition(ctx, policy, cond)
 	eventType, result := corev1.EventTypeNormal, "success"
@@ -289,7 +297,22 @@ func (r *PolicyReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	r.recorder.Eventf(policy, nil, eventType, cond.Reason, cond.Reason, "%s", cond.Message)
 	r.series.reconciled(policy.Name, result, time.Since(start))
 
-	return ctrl.Result{RequeueAfter: r.ledger.RequeueAfter(policy.Name, r.ReconcileInterval)}, nil
+	requeue := r.ledger.RequeueAfter(policy.Name, r.ReconcileInterval)
+	return ctrl.Result{RequeueAfter: r.byNextOpening(windows, snap.TakenAt, requeue)}, nil
+}
+
+// byNextOpening is requeue, or how long until the first time after since, the
+// start of the pass, that the maintenance windows allow more than just before,
+// if that is sooner. It does not ask whether the pass held a change: a failed
+// one cannot tell. An opening during the pass counts as one about to come: the
+// pass may have held changes before it.
+func (r *PolicyReconciler) byNextOpening(windows maintenance.Schedule, since time.Time, requeue time.Duration) time.Duration {
+	at, ok := windows.NextWider(since)
+	if !ok {
+		return requeue
+	}
+	// Zero would mean no requeue at all.
+	return min(requeue, max(at.Sub(r.Clock.Now()), time.Second))
 }
 
 func (r *PolicyReconciler) forget(policy string) {
@@ -323,8 +346,17 @@ func (r *PolicyReconciler) warn(ctx context.Context, report passReport, events m
 // passCondition is the Ready condition a pass leaves: True only when no
 // identity failed this pass and none is Blocked, which also covers the
 // members the pass skipped in backoff. Its counts are of identities, as every
-// count of workloads is.
-func passCondition(processed, failed, blocked int) metav1.Condition {
+// count of workloads is. Maintenance windows that cannot be read come first:
+// they keep every running pod of the Policy as it is.
+func passCondition(processed, failed, blocked int, windowsErr error) metav1.Condition {
+	if windowsErr != nil {
+		return metav1.Condition{
+			Type:    "Ready",
+			Status:  metav1.ConditionFalse,
+			Reason:  "InvalidTimeZone",
+			Message: fmt.Sprintf("No running pod is changed: %v.", windowsErr),
+		}
+	}
 	if failed == 0 && blocked == 0 {
 		return metav1.Condition{
 			Type:    "Ready",

@@ -33,7 +33,8 @@ const admissionTimeout = 4 * time.Second
 // The admission budget is split by where its reads go. Only governance's
 // owner chain reaches the apiserver, up to two Gets one after the other (the
 // pod's ReplicaSet or Job, then its workload's own annotations); the Policies,
-// the Namespace and the WorkloadRecommendation are informer-cache reads. So
+// the Namespace, the WorkloadRecommendation and the ResourceQuotas are
+// informer-cache reads. So
 // governance gets most of the budget, and the WorkloadRecommendation read
 // keeps a reserve a slow owner Get cannot eat into.
 const (

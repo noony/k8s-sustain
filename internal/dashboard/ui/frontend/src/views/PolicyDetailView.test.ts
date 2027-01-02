@@ -78,6 +78,37 @@ describe('PolicyDetailView', () => {
     expect(limits).toEqual(['Keep existing limit', 'Multiple of request (×1.5)'])
   })
 
+  it("says what the policy's maintenance windows allow now", async () => {
+    ;(api.api as any).mockImplementation((path: string) => {
+      if (path.startsWith('/api/policies/p/workloads'))
+        return Promise.resolve({ items: [], total: 0, pageSize: 50 })
+      return Promise.resolve({
+        name: 'p',
+        conditions: [],
+        spec: { rightSizing: {} },
+        maintenance: {
+          allowed: 'Nothing',
+          changesAt: '2027-01-04T22:00:00+01:00',
+          changesTo: 'Everything',
+          timeZone: 'Europe/Paris',
+        },
+        effectivenessSeries: { cpu: [], memory: [] },
+      })
+    })
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [{ path: '/:catchAll(.*)', component: { template: '<div/>' } }],
+    })
+    const w = mount(PolicyDetailView, {
+      props: { name: 'p' },
+      global: { plugins: [router], stubs: ['router-link', 'StatusBadge', 'TrendChart'] },
+    })
+    await flushPromises()
+    expect(w.find('[data-test="maintenance"]').text()).toBe(
+      'nothing now, everything from 2027-01-04 22:00 (Europe/Paris)',
+    )
+  })
+
   it("shows each resource's surge hold: the default, or off", async () => {
     ;(api.api as any).mockImplementation((path: string) => {
       if (path.startsWith('/api/policies/p/workloads'))

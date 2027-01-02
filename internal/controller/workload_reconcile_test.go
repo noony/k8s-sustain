@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -17,6 +18,7 @@ import (
 	"k8s.io/client-go/tools/events"
 	clocktesting "k8s.io/utils/clock/testing"
 	"k8s.io/utils/ptr"
+	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
@@ -308,6 +310,165 @@ func TestReconcile_FailedApplyBlocksOnItsStep(t *testing.T) {
 	state := seriesForWorkload(t, "k8s_sustain_workload_retry_state", ns, "Job", "batch-1")
 	if len(state) != 1 || labelOf(state[0], "reason") != string(workload.StepResize) {
 		t.Errorf("retry_state = %v, want Blocked on %s", state, workload.StepResize)
+	}
+}
+
+// A pass comes back when the Policy's windows allow more than just before, if
+// that is before the interval, whether or not it held a change.
+func TestReconcile_RequeuesWhenAWindowOpens(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Minute)
+	windowAt := func(in time.Duration, allow sustainv1alpha1.MaintenanceAllow) sustainv1alpha1.MaintenanceWindow {
+		return sustainv1alpha1.MaintenanceWindow{Start: now.Add(in).Format("15:04"), Duration: "1h", Allow: allow}
+	}
+	for _, tc := range []struct {
+		name         string
+		windows      []sustainv1alpha1.MaintenanceWindow
+		want         time.Duration
+		wantWithheld bool
+	}{
+		{"a window opens before the interval", []sustainv1alpha1.MaintenanceWindow{windowAt(10*time.Minute, "")}, 10 * time.Minute, true},
+		{"a window opens after the interval", []sustainv1alpha1.MaintenanceWindow{windowAt(3*time.Hour, "")}, time.Hour, true},
+		{"nothing was held", []sustainv1alpha1.MaintenanceWindow{windowAt(0, "IncreaseInPlace"), windowAt(10*time.Minute, "")}, 10 * time.Minute, false},
+		{"one closes before the next opens", []sustainv1alpha1.MaintenanceWindow{{Start: now.Add(-50 * time.Minute).Format("15:04"), Duration: "55m"}, windowAt(10*time.Minute, "")}, 10 * time.Minute, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ns := "window-" + strings.ReplaceAll(tc.name, " ", "-")
+			policy := ongoingDeployments("p")
+			policy.Spec.RightSizing.Update.Maintenance = &sustainv1alpha1.Maintenance{Windows: tc.windows}
+			r := reconcilerWithInputs(t, usageFor(ns, "Deployment", "web"), true, policy, establishedDeployment(ns, "web", "p"), runningPod(ns, "web-pod", "web"))
+			clk := clocktesting.NewFakeClock(now)
+			r.Clock, r.patcher = clk, workload.New(r.Client, true, workload.WithClock(clk))
+
+			res, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: types.NamespacedName{Name: "p"}})
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if res.RequeueAfter != tc.want {
+				t.Errorf("requeue after %v, want %v", res.RequeueAfter, tc.want)
+			}
+			series := seriesForWorkload(t, "k8s_sustain_workload_withheld_pods", ns, "Deployment", "web")
+			if held := len(series) == 1 && labelOf(series[0], "reason") == "maintenance"; held != tc.wantWithheld {
+				t.Errorf("withheld series = %v, want one for maintenance: %v", series, tc.wantWithheld)
+			}
+			if ready := readyCondition(t, r, "p"); ready.Status != metav1.ConditionTrue {
+				t.Errorf("Ready = %s %q, want True: a change that waits is no failure", ready.Status, ready.Message)
+			}
+		})
+	}
+}
+
+// A pass that could not list its workloads applied nothing: it is run again
+// while the window is open, or when one opens.
+func TestReconcile_ListFailureDoesNotMissAWindow(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Minute)
+	for _, tc := range []struct {
+		name string
+		in   time.Duration
+		want time.Duration
+	}{
+		{"open", 0, ledger.BaseRetryDelay},
+		{"about to open", 10 * time.Minute, 10 * time.Minute},
+		{"opening after the interval", 3 * time.Hour, time.Hour},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			policy := ongoingDeployments("p")
+			policy.Spec.RightSizing.Update.Maintenance = &sustainv1alpha1.Maintenance{
+				Windows: []sustainv1alpha1.MaintenanceWindow{{Start: now.Add(tc.in).Format("15:04"), Duration: "30m"}},
+			}
+			scheme := testFullScheme(t)
+			c := fakeClientBuilder(scheme, policy).WithInterceptorFuncs(interceptor.Funcs{
+				List: func(ctx context.Context, cl client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+					if _, ok := list.(*appsv1.DeploymentList); ok {
+						return apierrors.NewServiceUnavailable("apiserver unavailable")
+					}
+					return cl.List(ctx, list, opts...)
+				},
+			}).Build()
+			r := reconcilerOn(c, scheme, recommendertest.NewStaticInputs(), true)
+			r.Clock = clocktesting.NewFakeClock(now)
+
+			res, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: types.NamespacedName{Name: "p"}})
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if got := readyCondition(t, r, "p").Reason; got != "ListFailed" {
+				t.Fatalf("Ready reason = %q, want ListFailed", got)
+			}
+			if res.RequeueAfter != tc.want {
+				t.Errorf("requeue after %v, want %v", res.RequeueAfter, tc.want)
+			}
+		})
+	}
+}
+
+// Windows in a time zone nobody knows open never: no pod is changed, the
+// Policy says so, and its Recommendations are still computed and stored.
+func TestReconcile_UnknownMaintenanceTimeZone(t *testing.T) {
+	const ns = "unknown-zone"
+	policy := ongoingDeployments("p")
+	policy.Spec.RightSizing.Update.Maintenance = &sustainv1alpha1.Maintenance{
+		TimeZone: "Europe/Atlantis", Windows: []sustainv1alpha1.MaintenanceWindow{{Start: "00:00", Duration: "24h"}},
+	}
+	r := reconcilerWithInputs(t, usageFor(ns, "Deployment", "web"), true, policy, establishedDeployment(ns, "web", "p"), runningPod(ns, "web-pod", "web"))
+
+	reconcileOnce(t, r, "p")
+
+	if ready := readyCondition(t, r, "p"); ready.Status != metav1.ConditionFalse || ready.Reason != "InvalidTimeZone" || !strings.Contains(ready.Message, "Europe/Atlantis") {
+		t.Errorf("Ready = %s %s %q, want False for InvalidTimeZone naming it", ready.Status, ready.Reason, ready.Message)
+	}
+	if got := podCPU(t, r, ns, "web-pod"); got != "10m" {
+		t.Errorf("pod CPU = %s, want 10m untouched", got)
+	}
+	var wlrs sustainv1alpha1.WorkloadRecommendationList
+	if err := r.List(context.Background(), &wlrs); err != nil {
+		t.Fatal(err)
+	}
+	if len(wlrs.Items) != 1 || wlrs.Items[0].Status.Outcome != sustainv1alpha1.OutcomeComputed {
+		t.Errorf("WorkloadRecommendations = %+v, want one, Computed", wlrs.Items)
+	}
+}
+
+// What the namespace's quota has no room for is drift with a reason, not a
+// failure, and its series goes once the quota is raised.
+func TestReconcile_NoRoomInTheQuota(t *testing.T) {
+	const ns = "no-room"
+	limits := corev1.ResourceList{corev1.ResourceRequestsMemory: resource.MustParse("32Mi")}
+	compute := &corev1.ResourceQuota{
+		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "compute"},
+		Status:     corev1.ResourceQuotaStatus{Hard: limits, Used: corev1.ResourceList{corev1.ResourceRequestsMemory: resource.MustParse("32Mi")}},
+	}
+	r := reconcilerWithInputs(t, usageFor(ns, "Deployment", "web"), true,
+		ongoingDeployments("p"), establishedDeployment(ns, "web", "p"), runningPod(ns, "web-pod", "web"), compute)
+	withheld := func() map[string]float64 {
+		out := map[string]float64{}
+		for _, m := range seriesForWorkload(t, "k8s_sustain_workload_withheld_pods", ns, "Deployment", "web") {
+			out[labelOf(m, "reason")] = m.GetGauge().GetValue()
+		}
+		return out
+	}
+
+	reconcileOnce(t, r, "p")
+
+	if got := withheld(); len(got) != 1 || got["quota"] != 1 {
+		t.Errorf("withheld pods = %v, want 1 for the quota", got)
+	}
+	if got := gaugeOf(t, "k8s_sustain_workload_stale_pods", ns, "Deployment", "web"); got != 1 {
+		t.Errorf("stale pods = %v, want 1", got)
+	}
+	if step := blockedOn(t, ns, "Deployment", "web"); step != "" {
+		t.Errorf("identity Blocked on %q, want it not Blocked", step)
+	}
+	if ready := readyCondition(t, r, "p"); ready.Status != metav1.ConditionTrue {
+		t.Errorf("Ready = %s %q, want True", ready.Status, ready.Message)
+	}
+
+	update(t, r, compute, func() { compute.Status.Hard[corev1.ResourceRequestsMemory] = resource.MustParse("1Gi") })
+	reconcileOnce(t, r, "p")
+
+	if got := withheld(); len(got) != 0 {
+		t.Errorf("withheld pods = %v, want no series once the quota has room", got)
 	}
 }
 

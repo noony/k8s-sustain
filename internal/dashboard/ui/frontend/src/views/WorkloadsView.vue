@@ -7,6 +7,7 @@ import { useRowLink } from '../composables/useRowLink'
 import { useListQuery } from '../composables/useListQuery'
 import { workloadPath } from '../lib/routes'
 import RiskBadge from '../components/RiskBadge.vue'
+import WithheldMark from '../components/WithheldMark.vue'
 import PageHeader from '../components/PageHeader.vue'
 import LoadingState from '../components/LoadingState.vue'
 import ErrorState from '../components/ErrorState.vue'
@@ -240,6 +241,7 @@ function hasCoordinationFactors(cf?: CoordinationFactors): boolean {
                     w.totalPods ? `${w.stalePods}/${w.totalPods}` : w.stalePods
                   }}</code>
                   <span v-else class="text-dim">-</span>
+                  <WithheldMark :withheld="w.withheld" />
                 </td>
                 <td data-label="Policy">
                   <RouterLink

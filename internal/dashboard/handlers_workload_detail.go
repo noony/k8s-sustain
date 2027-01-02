@@ -22,12 +22,15 @@ type workloadDetailResponse struct {
 	PolicyName string `json:"policyName,omitempty"`
 	// ConflictingPolicies names the Policies a Conflicted identity's members
 	// opt into.
-	ConflictingPolicies []string               `json:"conflictingPolicies,omitempty"`
-	Departed            bool                   `json:"departed"`
-	UpdateMode          string                 `json:"updateMode,omitempty"`
-	RiskState           riskState              `json:"riskState"`
-	StalePods           int                    `json:"stalePods"`
-	TotalPods           int                    `json:"totalPods"`
+	ConflictingPolicies []string  `json:"conflictingPolicies,omitempty"`
+	Departed            bool      `json:"departed"`
+	UpdateMode          string    `json:"updateMode,omitempty"`
+	RiskState           riskState `json:"riskState"`
+	StalePods           int       `json:"stalePods"`
+	TotalPods           int       `json:"totalPods"`
+	// Withheld counts the pods with a change the controller chose not to
+	// make, by reason.
+	Withheld            map[string]int         `json:"withheld,omitempty"`
 	OOM24h              int                    `json:"oom24h"`
 	Blocked             *workloadDetailBlocked `json:"blocked,omitempty"`
 	RecentEvents        []activityItem         `json:"recentEvents"`
@@ -84,6 +87,7 @@ func (s *Server) handleWorkloadDetail(w http.ResponseWriter, r *http.Request, na
 		RiskState:           st.risk,
 		StalePods:           st.health.StalePods,
 		TotalPods:           st.health.TotalPods,
+		Withheld:            st.health.Withheld,
 		OOM24h:              st.health.OOM24h,
 		CoordinationFactors: st.coordination,
 		Recommendation:      s.storedRecommendation(ctx, id.Recommendation),

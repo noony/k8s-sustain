@@ -26,6 +26,7 @@ const (
 	MetricWorkloadOOM24h              = "k8s_sustain:workload_oom_24h"
 	MetricWorkloadPods                = "k8s_sustain_workload_pods"
 	MetricWorkloadStalePods           = "k8s_sustain_workload_stale_pods"
+	MetricWorkloadWithheldPods        = "k8s_sustain_workload_withheld_pods"
 	MetricWorkloadRetryState          = "k8s_sustain_workload_retry_state"
 	MetricWorkloadRetryAttempts       = "k8s_sustain_workload_retry_attempts"
 	MetricWorkloadTemplateCPUCores    = "k8s_sustain_workload_template_cpu_cores"

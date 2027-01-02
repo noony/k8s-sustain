@@ -459,9 +459,9 @@ func TestApply_LastReadyPodIsJudgedAgainstItsOwnVariant(t *testing.T) {
 
 			out := New(c, false, testEvictionOpts()...).Apply(context.Background(), m, sizedRec(), ApplySettings{})
 
-			if out.Kind != ResultDone || len(evicted) != 0 || !slices.Equal(out.KeptLastReady, tc.wantKept) || out.Pods != tc.want {
+			if out.Kind != ResultDone || len(evicted) != 0 || !slices.Equal(out.Withheld[WithheldLastReady], tc.wantKept) || out.Pods != tc.want {
 				t.Errorf("result = kind %v err %v, evicted %v, kept %v, pods %+v; want kept %v and %+v",
-					out.Kind, out.Err, evicted, out.KeptLastReady, out.Pods, tc.wantKept, tc.want)
+					out.Kind, out.Err, evicted, out.Withheld[WithheldLastReady], out.Pods, tc.wantKept, tc.want)
 			}
 		})
 	}

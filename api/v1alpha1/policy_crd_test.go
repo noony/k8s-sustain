@@ -12,6 +12,7 @@ import (
 	structuralschema "k8s.io/apiextensions-apiserver/pkg/apiserver/schema"
 	"k8s.io/apiextensions-apiserver/pkg/apiserver/schema/cel"
 	structuraldefaulting "k8s.io/apiextensions-apiserver/pkg/apiserver/schema/defaulting"
+	"k8s.io/apiextensions-apiserver/pkg/apiserver/schema/listtype"
 	apiservervalidation "k8s.io/apiextensions-apiserver/pkg/apiserver/validation"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/util/validation/field"
@@ -233,5 +234,74 @@ func TestPolicySurgeHoldIsZeroOrAtLeastFiveMinutes(t *testing.T) {
 	}
 	if errs := refusals("cpu", "{keepRequest: true}"); len(errs) > 0 {
 		t.Errorf("a kept request without a surgeHold: errors = %v, want none", errs)
+	}
+}
+
+// update.maintenance: every bound of a window, unique days, what it allows, and
+// a time zone only beside windows.
+func TestPolicyMaintenance(t *testing.T) {
+	crd := policyCRD(t)
+	document := func(maintenance string) string {
+		return "apiVersion: k8s.sustain.io/v1alpha1\nkind: Policy\nmetadata: {name: p}\nspec: {rightSizing: {update: {maintenance: " + maintenance + "}}}"
+	}
+	validator, _, err := apiservervalidation.NewSchemaValidator(crd.Spec.Validation.OpenAPIV3Schema)
+	if err != nil {
+		t.Fatalf("schema validator: %v", err)
+	}
+	s, err := structuralschema.NewStructural(crd.Spec.Validation.OpenAPIV3Schema)
+	if err != nil {
+		t.Fatalf("structural schema: %v", err)
+	}
+	parsed := func(maintenance string) map[string]any {
+		var obj map[string]any
+		if err := yaml.Unmarshal([]byte(document(maintenance)), &obj); err != nil {
+			t.Fatalf("parse Policy: %v", err)
+		}
+		return obj
+	}
+	refused := func(maintenance string) bool {
+		obj := parsed(maintenance)
+		return len(apiservervalidation.ValidateCustomResource(nil, obj, validator))+
+			len(listtype.ValidateListSetsAndMaps(nil, s, obj))+
+			len(validatePolicy(t, crd, document(maintenance))) > 0
+	}
+	window := func(fields string) string { return "{windows: [{" + fields + "}]}" }
+	nine := strings.TrimSuffix(strings.Repeat(`{start: "00:00", duration: 1h}, `, 9), ", ")
+	for maintenance, valid := range map[string]bool{
+		"{}":                                   true,
+		window(`start: "22:00", duration: 8h`): true,
+		window(`start: "00:00", duration: 24h, days: [Mon, Sun], allow: ResizeInPlace`): true,
+		window(`start: "23:59", duration: 168h, allow: IncreaseInPlace`):                true,
+		window(`start: "06:00", duration: 5m, allow: Everything`):                       true,
+		`{timeZone: Europe/Paris, windows: [{start: "22:00", duration: 8h}]}`:           true,
+		"{windows: [" + nine + "]}":                                                     false,
+		"{timeZone: Europe/Paris}":                                                      false,
+		"{timeZone: Europe/Paris, windows: []}":                                         false,
+		window(`duration: 8h`):                                                          false,
+		window(`start: "22:00"`):                                                        false,
+		window(`start: "24:00", duration: 1h`):                                          false,
+		window(`start: "9:00", duration: 1h`):                                           false,
+		window(`start: "22:60", duration: 1h`):                                          false,
+		window(`start: "22:00", duration: 4m`):                                          false,
+		window(`start: "22:00", duration: 169h`):                                        false,
+		window(`start: "22:00", duration: 1h30m`):                                       false,
+		window(`start: "22:00", duration: 1d`):                                          false,
+		window(`start: "22:00", duration: 1h, days: [Mon, Mon]`):                        false,
+		window(`start: "22:00", duration: 1h, days: [Monday]`):                          false,
+		window(`start: "22:00", duration: 1h, allow: Nothing`):                          false,
+		window(`start: "22:00", duration: 1h, allow: evictionsToo`):                     false,
+	} {
+		t.Run(maintenance, func(t *testing.T) {
+			if refused(maintenance) == valid {
+				t.Errorf("refused = %v, want %v", !valid, !valid)
+			}
+		})
+	}
+
+	obj := parsed(window(`start: "22:00", duration: 8h`))
+	structuraldefaulting.Default(obj, s)
+	windows, _, err := unstructured.NestedSlice(obj, "spec", "rightSizing", "update", "maintenance", "windows")
+	if err != nil || len(windows) != 1 || windows[0].(map[string]any)["allow"] != "Everything" {
+		t.Errorf("windows stored as %v (err %v), want allow: Everything", windows, err)
 	}
 }

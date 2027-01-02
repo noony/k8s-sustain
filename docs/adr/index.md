@@ -25,3 +25,5 @@ Decisions that shape how the code is structured, recorded when they were made. A
 | [0019](0019-the-node-fit-reads-a-pods-placement-from-its-pods.md) | The node fit reads a pod's placement from its pods | Accepted |
 | [0020](0020-a-request-follows-a-sustained-rise-and-holds-it-for-a-day.md) | A request follows a sustained rise and holds it for a day | Accepted |
 | [0021](0021-a-container-capped-at-its-limit-gets-a-higher-one.md) | A container capped at its limit gets a higher one, at most doubled | Accepted |
+| [0023](0023-a-change-the-quota-has-no-room-for-is-withheld.md) | A change the namespace's quota has no room for is withheld | Accepted |
+| [0024](0024-a-policy-says-when-its-pods-may-be-disturbed.md) | A Policy says when its pods may be disturbed | Accepted |

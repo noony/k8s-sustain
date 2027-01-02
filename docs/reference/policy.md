@@ -39,6 +39,16 @@ spec:
       eviction:
         ignoreAutoscalerSafeToEvictAnnotations: false
         lastReadyPod: Keep
+      maintenance:              # leave out to apply at any time
+        timeZone: Europe/Paris
+        windows:
+          - days: [Mon, Tue, Wed, Thu, Fri]
+            start: "22:00"
+            duration: 8h
+            allow: Everything
+          - start: "00:00"      # always open: increases in place at any time
+            duration: 24h
+            allow: IncreaseInPlace
     autoscalerCoordination:
       enabled: true
       replicaBudgetAnchor: 0.10
@@ -160,6 +170,26 @@ See [Update Modes](../concepts/update-modes.md) for the difference between `OnCr
 |-------|------|---------|-------------|
 | `ignoreAutoscalerSafeToEvictAnnotations` | bool | `false` | Evict pods even when annotated `cluster-autoscaler.kubernetes.io/safe-to-evict: "false"`. By default such pods are never evicted; in-place resizes are unaffected either way |
 | `lastReadyPod` | `Keep` \| `Evict` | `Keep` | What happens to an eviction that would leave the workload with no Ready pod: the pod is Ready and no other live pod of the workload is. `Keep` withholds it: the pod stays on its current resources, the workload shows as Drifted, and the recommendation reaches the pod through an in-place resize or its next replacement (a rollout, a node drain). `Evict` goes ahead, and the workload serves nothing until the replacement is Ready. A pod that is not Ready is evicted either way, PodDisruptionBudgets are not read for this rule, and in-place resizes are unaffected. See [Eviction safeguards](../concepts/update-modes.md#eviction-safeguards) |
+
+#### `spec.rightSizing.update.maintenance`
+
+When a recommendation may be applied to running pods. Without it, or with no
+window, at any time. See
+[Maintenance windows](../concepts/update-modes.md#maintenance-windows) for what
+each value of `allow` lets through.
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `timeZone` | string | `UTC` | IANA name of the time zone the windows are read in, such as `Europe/Paris`. Requires `windows`. With a name that does not exist no window opens, nothing is applied to running pods, and the policy's `Ready` condition is False with the reason `InvalidTimeZone` |
+| `windows` | list, at most 8 | none | The windows. Outside all of them nothing is applied to a running pod; when several are open, the one that allows the most wins |
+| `windows[].days` | list of `Mon` … `Sun` | every day | The days the window opens on |
+| `windows[].start` | `HH:MM` | required | When it opens, on the wall clock of the time zone |
+| `windows[].duration` | minutes or hours | required | How long it stays open, from `5m` to `168h`. It may pass midnight. The end is read on the wall clock too: `00:00` for `24h` covers the whole day also when the clocks change. A start or an end in the hour the clocks skip is the moment they change, and a window that lies wholly in that hour does not open that day |
+| `windows[].allow` | `Everything` \| `ResizeInPlace` \| `IncreaseInPlace` | `Everything` | What is applied while it is open: everything, evictions included; the in-place resizes that restart no container; or only the increases among those |
+
+With no window open, a pod whose usage rises or that was OOM-killed keeps what
+it runs. A window with `start: "00:00"`, `duration: 24h` and
+`allow: IncreaseInPlace` keeps in-place increases at all hours.
 
 ### `spec.rightSizing.autoscalerCoordination`
 
@@ -344,13 +374,14 @@ so does each departed identity whose retained recommendation the cycle
 recomputed. An identity counts as processed when the cycle worked on at
 least one of its workloads, and as failed when at least one of them failed.
 
-These three reasons are the complete set the controller writes to
+These four reasons are the complete set the controller writes to
 `Policy.status.conditions`:
 
 | Reason | Status | Meaning |
 |--------|--------|---------|
 | `ReconciliationSucceeded` | True | Every matching workload was processed, and no workload identity is Blocked |
 | `PartialFailure` | False | Some workloads failed this cycle and/or some workload identities are Blocked (including those whose workloads this cycle skipped in retry backoff); see `message`, which names only what actually happened |
+| `InvalidTimeZone` | False | The time zone of [`update.maintenance`](#specrightsizingupdatemaintenance) does not exist. No running pod is resized or evicted; recommendations are still computed, stored and given to new pods. It is reported in place of `PartialFailure` |
 | `ListFailed` | False | The cycle could not even build its work list — listing the matching workloads failed, or listing the policy's `WorkloadRecommendation` objects did. No workload was processed. The next cycle runs at the earliest retry an earlier cycle scheduled, but no sooner than 30s: a retry already due cannot run until a cycle lists again. It never waits longer than `--reconcile-interval` |
 
 A workload fails when its Prometheus inputs cannot be read, when evicting or

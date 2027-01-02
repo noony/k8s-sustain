@@ -23,6 +23,9 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	"github.com/noony/k8s-sustain/internal/capacity"
+	"github.com/noony/k8s-sustain/internal/limitrange"
+	"github.com/noony/k8s-sustain/internal/maintenance"
+	"github.com/noony/k8s-sustain/internal/quota"
 )
 
 // ContainerRecommendation holds computed resource changes for a single
@@ -244,10 +247,12 @@ func newChanges() *changes {
 }
 
 // resized records an in-place resize of pod that changed containers, planned
-// by plan.
-func (c *changes) resized(pod *corev1.Pod, containers []string, plan podPlan) {
+// by plan. One that withheld a part of it, by outcome, leaves the pod to be
+// counted by what it still runs.
+func (c *changes) resized(pod *corev1.Pod, containers []string, plan podPlan, outcome podOutcome) {
+	_, withheld := outcome.withheld()
 	c.res.Resized = append(c.res.Resized, pod.Name)
-	c.fixed[pod.UID] = plan.settledByResize()
+	c.fixed[pod.UID] = plan.settledByResize() && !withheld
 	for _, name := range containers {
 		c.resizedContainers[name] = true
 	}
@@ -301,6 +306,22 @@ func (c *changes) heldIncreases(plan podPlan, written []string) {
 	}
 }
 
+// settled records what the pass left undone on pod, planned by plan, of which
+// it resized the containers written. A pod kept as the last Ready one is asked
+// again later in the pass, and recorded then.
+func (c *changes) settled(pod *corev1.Pod, plan podPlan, written []string, outcome podOutcome) {
+	if plan.held && outcome != evictionCreated {
+		c.res.withhold(pod, WithheldMaintenance)
+	}
+	switch why, ok := outcome.withheld(); {
+	case outcome == evictionCreated:
+	case ok && why != WithheldLastReady:
+		c.res.withhold(pod, why)
+	case !plan.held:
+		c.heldIncreases(plan, written)
+	}
+}
+
 // result is the pass's Result, counted against pods unless it failed.
 func (c *changes) result(pods []*corev1.Pod, t targets, tol Tolerance, err error) (Result, error) {
 	c.res.ResizedContainers = slices.Sorted(maps.Keys(c.resizedContainers))
@@ -341,13 +362,14 @@ func (p *Patcher) resizeInPlaceOnly(ctx context.Context, pods []*corev1.Pod, t t
 			logger.Info("staged in-place resize of a request given up on, the pod keeps its resources until it ends", "pod", pod.Name, "reason", why)
 			continue
 		}
-		written, err := p.resizePodInPlaceNoEvict(ctx, pod, plan)
+		plan.submit, plan.held = allowedOn(pod, plan.recs, s.Maintenance.At(p.clock.Now()))
+		written, outcome, err := p.resizePodInPlaceNoEvict(ctx, pod, plan)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("pod %s: %w", pod.Name, err))
 		}
-		c.heldIncreases(plan, written)
+		c.settled(pod, plan, written, outcome)
 		if len(written) > 0 {
-			c.resized(pod, written, plan)
+			c.resized(pod, written, plan, outcome)
 		}
 	}
 	logger.Info("in-place resize pass complete", "processed", processed, "skipped", skipped, "resized", len(c.res.Resized), "errors", len(errs))
@@ -365,33 +387,37 @@ func (p *Patcher) givenUp(plan podPlan) string {
 // eviction it fell back to, if it did.
 type unapplyStrategy struct {
 	unappliedLog string
-	onUnapplied  func(ctx context.Context, pod *corev1.Pod) (evictionOutcome, error)
+	onUnapplied  func(ctx context.Context, pod *corev1.Pod) (podOutcome, error)
 }
 
 // resizePodInPlaceNoEvict mirrors patchPodInPlace but never evicts, for
 // in-place-only kinds and for a change that never evicts: a pod it cannot
 // resize keeps its resources until it is replaced.
-func (p *Patcher) resizePodInPlaceNoEvict(ctx context.Context, pod *corev1.Pod, plan podPlan) ([]string, error) {
-	written, _, err := p.resizePodInPlaceWith(ctx, pod, plan, unapplyStrategy{
+func (p *Patcher) resizePodInPlaceNoEvict(ctx context.Context, pod *corev1.Pod, plan podPlan) ([]string, podOutcome, error) {
+	return p.resizePodInPlaceWith(ctx, pod, plan, unapplyStrategy{
 		unappliedLog: "in-place resize not applied, the pod keeps its resources until it is replaced",
-		onUnapplied: func(context.Context, *corev1.Pod) (evictionOutcome, error) {
+		onUnapplied: func(context.Context, *corev1.Pod) (podOutcome, error) {
 			return evictionNone, nil
 		},
 	})
-	return written, err
 }
 
 // resizePodInPlaceWith is the in-place resize body shared by patchPodInPlace
 // and resizePodInPlaceNoEvict, for a pod the pass has not given up resizing.
 // It returns the containers the resizes it submitted changed, what became of
-// the eviction it fell back to instead, if it did, and the error.
-func (p *Patcher) resizePodInPlaceWith(ctx context.Context, pod *corev1.Pod, plan podPlan, strat unapplyStrategy) (written []string, outcome evictionOutcome, err error) {
+// the eviction it fell back to instead, if it did, or why it withheld a
+// resize, and the error.
+func (p *Patcher) resizePodInPlaceWith(ctx context.Context, pod *corev1.Pod, plan podPlan, strat unapplyStrategy) (written []string, outcome podOutcome, err error) {
 	logger := log.FromContext(ctx).WithValues("pod", pod.Name, "namespace", pod.Namespace)
 
 	base := pod.DeepCopy()
-	r := resized(logger, pod, plan.recs)
+	r := resized(logger, pod, plan.submit)
+	if plan.held {
+		logger.Info("in-place resize withheld, or a part of it: no maintenance window allows it now", "resized", slices.Concat(r.regular, r.sidecars))
+	}
 	if len(r.regular) == 0 && len(r.sidecars) == 0 {
 		switch staged := plan.staged; {
+		case plan.held:
 		case staged.unenacted():
 			logger.Info("staged in-place resize of a request not enacted, left to the kubelet", "verdict", staged.verdict)
 		case staged.verdict != "":
@@ -402,27 +428,58 @@ func (p *Patcher) resizePodInPlaceWith(ctx context.Context, pod *corev1.Pod, pla
 		return nil, evictionNone, nil
 	}
 
+	// Each /resize call is judged on its own, as the apiserver judges it, and
+	// on one read: the second call must not count the first twice.
+	room := p.roomFor(ctx, pod)
+	fits := func(after *corev1.Pod) bool {
+		refusing := room.ForResize(base, after)
+		if refusing != "" {
+			logger.Info("in-place resize withheld: the namespace's quota has no room for it", "quota", refusing)
+		}
+		return refusing == ""
+	}
+
 	// Sidecars are resized in a separate /resize call: they need extra feature
 	// gates and a rejection must not block the regular containers.
-	if len(r.regular) > 0 {
+	after := base.DeepCopy()
+	after.Spec.Containers = r.containers
+	switch {
+	case len(r.regular) == 0:
+	case !fits(after):
+		outcome = withheldNoRoom
+	default:
 		pod.Spec.Containers = r.containers
 		switch answer, err := p.submitInPlaceResize(ctx, pod, base); {
 		case err != nil:
 			return nil, evictionNone, err
 		case answer == resizeGone:
 			return nil, evictionNone, nil
+		// Never an eviction instead: its replacement would not fit either.
+		case answer == resizeNoRoom:
+			outcome = withheldNoRoom
 		case answer == resizeInvalid:
 			logger.Info(strat.unappliedLog)
 			outcome, err = strat.onUnapplied(ctx, pod)
 			return nil, outcome, err
+		default:
+			written = r.regular
 		}
-		written = r.regular
 	}
 
-	if len(r.sidecars) > 0 && p.applySidecarResize(ctx, pod, base, r.initContainers) {
+	if len(r.sidecars) == 0 {
+		return written, outcome, nil
+	}
+	if outcome == withheldNoRoom {
+		after.Spec.Containers = base.Spec.Containers
+	}
+	after.Spec.InitContainers = r.initContainers
+	if !fits(after) {
+		return written, withheldNoRoom, nil
+	}
+	if p.applySidecarResize(ctx, pod, base, r.initContainers) {
 		written = append(written, r.sidecars...)
 	}
-	return written, evictionNone, nil
+	return written, outcome, nil
 }
 
 // staleResources is why a pod is evicted when the kubelet gave no verdict on
@@ -538,13 +595,14 @@ func (p *Patcher) recycle(ctx context.Context, rule applyRule, m Member, pods []
 		c.suppressedDecreases(recs, plan)
 		var (
 			written []string
-			outcome evictionOutcome
+			outcome podOutcome
 			err     error
 		)
 		inPlace := p.inPlace && pod.Status.Phase == corev1.PodRunning
 		var givenUp string
 		if inPlace {
 			givenUp = p.givenUp(plan)
+			plan.submit, plan.held = allowedOn(pod, plan.recs, s.Maintenance.At(p.clock.Now()))
 		}
 		why := cmp.Or(givenUp, staleResources)
 		switch {
@@ -553,7 +611,7 @@ func (p *Patcher) recycle(ctx context.Context, rule applyRule, m Member, pods []
 		case givenUp != "":
 			outcome, err = p.submitEviction(ctx, pod, why, gate)
 		case inPlace && plan.change == nonEvictingChange:
-			written, err = p.resizePodInPlaceNoEvict(ctx, pod, plan)
+			written, outcome, err = p.resizePodInPlaceNoEvict(ctx, pod, plan)
 		case inPlace:
 			written, outcome, err = p.patchPodInPlace(ctx, pod, plan, gate)
 		// A pod that is not Running cannot be resized in place, so one whose
@@ -566,9 +624,7 @@ func (p *Patcher) recycle(ctx context.Context, rule applyRule, m Member, pods []
 		default:
 			logger.V(1).Info("pod already running recommended resources, eviction skipped", "pod", pod.Name)
 		}
-		if outcome != evictionCreated {
-			c.heldIncreases(plan, written)
-		}
+		c.settled(pod, plan, written, outcome)
 		// The loop goes on past a refused eviction: the gate holds back
 		// evictions alone, and the pods after this one may resize in place.
 		if err != nil && errors.Is(err, gate.halted) {
@@ -584,9 +640,9 @@ func (p *Patcher) recycle(ctx context.Context, rule applyRule, m Member, pods []
 		}
 		processed++
 		if len(written) > 0 {
-			c.resized(pod, written, plan)
+			c.resized(pod, written, plan, outcome)
 		}
-		if outcome == evictionKeptLastReady {
+		if outcome == withheldLastReady {
 			kept = append(kept, keptPod{pod: pod, why: why})
 		}
 		if outcome == evictionCreated && !replaced(pod) {
@@ -603,22 +659,22 @@ func (p *Patcher) recycle(ctx context.Context, rule applyRule, m Member, pods []
 		if ctx.Err() != nil {
 			return c.result(judged, t, s.Tolerance, ctx.Err())
 		}
-		outcome := evictionKeptLastReady
+		outcome := withheldLastReady
 		if again {
 			var err error
 			if outcome, err = p.submitEviction(ctx, k.pod, k.why, gate); err != nil {
 				errs = append(errs, fmt.Errorf("pod %s: %w", k.pod.Name, err))
 			}
 		}
-		switch outcome {
-		case evictionKeptLastReady:
-			c.res.KeptLastReady = append(c.res.KeptLastReady, k.pod.Name)
-		case evictionCreated:
+		if why, ok := outcome.withheld(); ok {
+			c.res.withhold(k.pod, why)
+		}
+		if outcome == evictionCreated {
 			again = replaced(k.pod)
 		}
 	}
 	logger.Info("recycle pass complete", "processed", processed, "skipped", skipped,
-		"resized", len(c.res.Resized), "evicted", len(c.res.Evicted), "keptLastReady", len(c.res.KeptLastReady),
+		"resized", len(c.res.Resized), "evicted", len(c.res.Evicted), "withheld", c.res.Withheld,
 		"errors", len(errs), "strategy", strategy)
 	return c.result(judged, t, s.Tolerance, errors.Join(errs...))
 }
@@ -626,10 +682,10 @@ func (p *Patcher) recycle(ctx context.Context, rule applyRule, m Member, pods []
 // patchPodInPlace resizes a pod whose requests change in place, falling back
 // to eviction when the resize is rejected as Invalid. It returns what
 // resizePodInPlaceWith does.
-func (p *Patcher) patchPodInPlace(ctx context.Context, pod *corev1.Pod, plan podPlan, gate evictionGate) ([]string, evictionOutcome, error) {
+func (p *Patcher) patchPodInPlace(ctx context.Context, pod *corev1.Pod, plan podPlan, gate evictionGate) ([]string, podOutcome, error) {
 	return p.resizePodInPlaceWith(ctx, pod, plan, unapplyStrategy{
 		unappliedLog: "falling back to eviction",
-		onUnapplied: func(ctx context.Context, pod *corev1.Pod) (evictionOutcome, error) {
+		onUnapplied: func(ctx context.Context, pod *corev1.Pod) (podOutcome, error) {
 			return p.submitEviction(ctx, pod, staleResources, gate)
 		},
 	})
@@ -644,6 +700,8 @@ const (
 	resizeInvalid
 	// resizeGone: the pod no longer exists.
 	resizeGone
+	// resizeNoRoom: a ResourceQuota refuses it; the pod is reverted to base.
+	resizeNoRoom
 	// resizeFailed: the request failed otherwise; the error says why.
 	resizeFailed
 )
@@ -666,6 +724,11 @@ func (p *Patcher) submitInPlaceResize(ctx context.Context, pod, base *corev1.Pod
 	case apierrors.IsNotFound(err):
 		logger.Info("pod gone before in-place resize, skipping")
 		return resizeGone, nil
+	// Another pod took the room since the quotas were read.
+	case quota.IsRefusal(err):
+		logger.Info("in-place resize withheld: the namespace's quota has no room for it", "err", err.Error())
+		revertStagedResize(pod, base)
+		return resizeNoRoom, nil
 	default:
 		return resizeFailed, err
 	}
@@ -705,29 +768,59 @@ type evictionGate struct {
 	// ownPods, when set, lists the member's own pods, and an eviction that
 	// would take the last Ready one of them is withheld (docs/adr/0013).
 	ownPods func(context.Context) ([]*corev1.Pod, error)
+	// noRoom names the ResourceQuota that has no room for the replacement of
+	// pod, or "".
+	noRoom func(ctx context.Context, pod *corev1.Pod) string
+	// maintenance says whether an eviction is allowed when it is asked for.
+	maintenance maintenance.Schedule
 }
 
-// evictionOutcome is what became of an eviction a pass asked for.
-type evictionOutcome int
+// podOutcome is what became of a pod the pass asked a change of, beside the
+// resize it submitted.
+type podOutcome int
 
 const (
 	// evictionNone: none was created. The gate held it back, the pod is
 	// annotated safe-to-evict=false, a PodDisruptionBudget blocks it, the pod
 	// is gone, or the request failed.
-	evictionNone evictionOutcome = iota
+	evictionNone podOutcome = iota
 	// evictionCreated: the apiserver accepted the Eviction.
 	evictionCreated
-	// evictionKeptLastReady: none was created, the pod being Ready and no
+	// withheldLastReady: no eviction was created, the pod being Ready and no
 	// other live pod of its member.
-	evictionKeptLastReady
+	withheldLastReady
+	// withheldNoRoom: the pod was not evicted, and not resized or only in
+	// part, its namespace's quotas having no room for what it would become.
+	withheldNoRoom
+	// withheldForWindow: no eviction was created, no maintenance window
+	// allowing one now.
+	withheldForWindow
 )
+
+func (o podOutcome) withheld() (Withholding, bool) {
+	switch o {
+	case withheldLastReady:
+		return WithheldLastReady, true
+	case withheldNoRoom:
+		return WithheldQuota, true
+	case withheldForWindow:
+		return WithheldMaintenance, true
+	}
+	return "", false
+}
 
 // submitEviction creates the Eviction without a staleness gate: the caller
 // decided the pod's plan allows one. It is the single gate check for every
 // eviction trigger.
-func (p *Patcher) submitEviction(ctx context.Context, pod *corev1.Pod, why string, gate evictionGate) (evictionOutcome, error) {
+func (p *Patcher) submitEviction(ctx context.Context, pod *corev1.Pod, why string, gate evictionGate) (podOutcome, error) {
 	logger := log.FromContext(ctx).WithValues("pod", pod.Name, "namespace", pod.Namespace)
 
+	// First, so a pass neither fails on its gate nor lists pods for an eviction
+	// it may not make at this hour.
+	if gate.maintenance.At(p.clock.Now()) != maintenance.Everything {
+		logger.Info("eviction withheld: no maintenance window allows one now", "reason", why)
+		return withheldForWindow, nil
+	}
 	if !gate.ignoreSafeToEvict && pod.Annotations[SafeToEvictAnnotation] == "false" {
 		logger.Info("eviction skipped: pod annotated safe-to-evict=false",
 			"reason", why,
@@ -748,6 +841,10 @@ func (p *Patcher) submitEviction(ctx context.Context, pod *corev1.Pod, why strin
 		logger.Info("eviction withheld: the pod's node is not Ready", "reason", why, "node", pod.Spec.NodeName)
 		return evictionNone, nil
 	}
+	if refusing := gate.noRoom(ctx, pod); refusing != "" {
+		logger.Info("eviction withheld: the namespace's quota has no room for the replacement", "reason", why, "quota", refusing)
+		return withheldNoRoom, nil
+	}
 	// Listed at each eviction: after an eviction and its wait, the Ready pods
 	// are no longer those the pass listed.
 	if gate.ownPods != nil {
@@ -757,7 +854,7 @@ func (p *Patcher) submitEviction(ctx context.Context, pod *corev1.Pod, why strin
 		}
 		if isLastReady(pod, own) {
 			logger.V(1).Info("eviction withheld: the pod is the last Ready one of its workload", "reason", why)
-			return evictionKeptLastReady, nil
+			return withheldLastReady, nil
 		}
 	}
 
@@ -841,7 +938,13 @@ var (
 // withheld without failing for as long as a replacement may take to arrive,
 // and the pass fails past that.
 func (p *Patcher) evictionGateFor(ctx context.Context, rule applyRule, m Member, pods []*corev1.Pod, t targets, s ApplySettings) evictionGate {
-	gate := evictionGate{ignoreSafeToEvict: s.IgnoreSafeToEvict}
+	gate := evictionGate{
+		ignoreSafeToEvict: s.IgnoreSafeToEvict,
+		maintenance:       s.Maintenance,
+		noRoom: func(ctx context.Context, pod *corev1.Pod) string {
+			return p.roomToReplace(ctx, pod, m, t.of(pod))
+		},
+	}
 	if !s.EvictLastReady {
 		gate.ownPods = func(ctx context.Context) ([]*corev1.Pod, error) { return rule.podsOf(ctx, p.client, m) }
 	}
@@ -903,6 +1006,90 @@ func (p *Patcher) evictionGateFor(ctx context.Context, rule applyRule, m Member,
 		gate.held = fmt.Sprintf("%s already runs the recommendation and has been %s for %s", unready.Name, state, waited.Round(time.Second))
 	}
 	return gate
+}
+
+// quotaDeadline bounds what one judgment reads of a namespace. A list through
+// an informer that cannot sync fails only when its deadline expires. A
+// variable only for the tests, which cannot wait for it.
+var quotaDeadline = 2 * time.Second
+
+// roomFor is the Room of pod's namespace. Quotas that cannot be read refuse
+// nothing: the apiserver judges the change in any case.
+func (p *Patcher) roomFor(ctx context.Context, pod *corev1.Pod) quota.Room {
+	ctx, cancel := context.WithTimeout(ctx, quotaDeadline)
+	defer cancel()
+	room, err := quota.RoomIn(ctx, p.client, pod.Namespace)
+	if err != nil {
+		log.FromContext(ctx).Info("reading the namespace's quotas failed; they hold nothing back", "pod", pod.Name, "err", err.Error())
+		return quota.Room{}
+	}
+	return room
+}
+
+// roomToReplace names the ResourceQuota that has no room for the replacement
+// of pod, a pod of m, or "". The webhook injects recs into it only when the
+// quotas have room for the result.
+//
+// The replacement may be admitted while the quotas still charge pod: a
+// Deployment creates it while pod terminates, and any kind's can come before
+// the quotas' usage is lowered, some time after pod is gone. Had they room then
+// for what it declares and not for the Recommendation, it would start on its
+// template and be evicted again by the next pass, for ever. With room for
+// neither it is refused, and created again once pod is no longer charged.
+func (p *Patcher) roomToReplace(ctx context.Context, pod *corev1.Pod, m Member, recs map[string]ContainerRecommendation) string {
+	room := p.roomFor(ctx, pod)
+	if room.Unlimited() {
+		return ""
+	}
+	readCtx, cancel := context.WithTimeout(ctx, quotaDeadline)
+	defer cancel()
+	bounds, err := limitrange.NewReader(p.client).ForNamespace(readCtx, pod.Namespace)
+	if err != nil {
+		log.FromContext(ctx).Info("reading the namespace's LimitRanges failed; its quotas hold nothing back", "pod", pod.Name, "err", err.Error())
+		return ""
+	}
+	declared := m.declares(pod, bounds)
+	injected := Inject(declared.Spec.Containers, declared.Spec.InitContainers, false, recs).On(declared)
+	if refusing := room.ForReplacement(pod, injected); refusing != "" {
+		return refusing
+	}
+	if room.ForNew(declared) == "" {
+		return room.ForNew(injected)
+	}
+	return ""
+}
+
+// declares is pod as m's workload would create it again: with the CPU and
+// memory its template declares, completed as the apiserver completes them in a
+// namespace of bounds. What pod itself holds where the template declares
+// nothing may be an earlier Recommendation. A container the template lacks was
+// added at admission, and keeps what it has.
+func (m Member) declares(pod *corev1.Pod, bounds limitrange.Bounds) *corev1.Pod {
+	out := pod.DeepCopy()
+	out.Status = corev1.PodStatus{}
+	reset := func(cs, template []corev1.Container) {
+		for i := range cs {
+			at := slices.IndexFunc(template, func(c corev1.Container) bool { return c.Name == cs[i].Name })
+			if at < 0 {
+				continue
+			}
+			for _, name := range cpuAndMemory {
+				delete(cs[i].Resources.Requests, name)
+				delete(cs[i].Resources.Limits, name)
+				if q, ok := template[at].Resources.Limits[name]; ok {
+					setQuantity(&cs[i].Resources.Limits, name, &q)
+					setQuantity(&cs[i].Resources.Requests, name, &q)
+				}
+				if q, ok := template[at].Resources.Requests[name]; ok {
+					setQuantity(&cs[i].Resources.Requests, name, &q)
+				}
+			}
+			cs[i] = bounds.Defaulted(cs[i])
+		}
+	}
+	reset(out.Spec.Containers, m.Containers)
+	reset(out.Spec.InitContainers, m.InitContainers)
+	return out
 }
 
 // onBrokenNode reports whether pod is bound to a node that is not Ready or no

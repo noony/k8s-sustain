@@ -68,6 +68,7 @@ SKIP_CONTEXT_CHECK=1 make test-scenario-steady
 | `RESIZE_DEFERRED_TIMEOUT` | `1m`                  | Controller `--resize-deferred-timeout`, set via helm `--set`. Short, so [`resize-deferred`](#resize-deferred) shows its eviction quickly. |
 | `SURGE_TRIGGER`        | `true`                   | Controller `--surge-trigger`, set via helm `--set`. `false` leaves every rise to the reconcile interval. |
 | `TEST_IMG`             | `k8s-sustain:dev`        | Image built and loaded into kind.                          |
+| `MAINTENANCE_START`    | 20 minutes from now      | When the window of [`maintenance-window`](#maintenance-window) opens, `HH:MM` in UTC. |
 | `WAIT`                 | `0`                      | Optional pause between scenarios in `test-scenario-all`. Scenarios are isolated by namespace and don't interfere; only set this if you want staggered apply timing. |
 | `CLUSTER_NAME`         | `k8s-sustain`            | Kind cluster name (context becomes `kind-<name>`).         |
 | `CERT_MANAGER_VERSION` | `v1.16.2`                | cert-manager chart version installed by `test-kind-up`.    |
@@ -691,49 +692,71 @@ rejection on `/resize`) is never exercised.
 3-replica Deployment, **no PodDisruptionBudget**, requesting `100m` CPU per
 pod for ~`300m` of load, in a namespace whose ResourceQuota allows `400m` of
 CPU requests: room for the three pods as deployed, not for one of them at the
-recommended ~`330m`. The pods are Burstable and the policy sets every limit
-equal to its request, which would make them Guaranteed: the `/resize`
-subresource refuses a QoS class change, so the controller evicts on every
-Kubernetes version.
+recommended ~`330m`.
 
 **Expected:**
 
-- The controller evicts **one** pod, which a `ResourcesUpdated` event on the
-  Deployment reports (`Evicted pods …`) although the reconcile then fails.
-  The ReplicaSet's replacement, with the recommendation injected by the
-  webhook, is rejected by the API server for exceeding the quota
-  (`FailedCreate`), so no pod appears.
-- After `--recycle-replacement-timeout` the controller stops and the
-  workload is Blocked (`patch`), with a Warning event saying the replacement
-  was not created. The following reconciles find the Deployment short of a
-  pod and evict nothing.
-- Two pods keep running on their original `100m` request throughout.
+- **No pod is resized or evicted.** All three keep serving on their original
+  `100m` request.
+- The workload is **Drifted** (3 stale pods of 3), with `no quota room` beside
+  it in the dashboard, and not Blocked: no Warning event, and the policy stays
+  `Ready`.
+- A pod deleted by hand comes back on `100m`: the webhook admits it on its
+  template, with the reason `over-quota` in its log.
 
 ```bash
-# two pods left, still at 100m
+# three pods, still at 100m
 kubectl get pods -n scenario-quota-reject -l app=stress \
   -o custom-columns=NAME:.metadata.name,CPU:.spec.containers[0].resources.requests.cpu,PHASE:.status.phase
-# the eviction
-kubectl get events -n scenario-quota-reject --field-selector reason=ResourcesUpdated
-# why no replacement appears
-kubectl get events -n scenario-quota-reject --field-selector reason=FailedCreate
-# the controller stopping, and why
-kubectl get events -n scenario-quota-reject --field-selector reason=ReconciliationRetryScheduled
-kubectl logs -n k8s-sustain deploy/k8s-sustain --since=15m \
-  | grep -E 'replacement not created|fewer live pods'
+# why the controller leaves them alone
+kubectl logs -n k8s-sustain deploy/k8s-sustain --since=5m | grep 'no room'
+# a new pod starts on its template
+kubectl delete pod -n scenario-quota-reject "$(kubectl get pods \
+  -n scenario-quota-reject -l app=stress -o jsonpath='{.items[0].metadata.name}')"
+kubectl logs -n k8s-sustain deploy/k8s-sustain-webhook --since=5m | grep over-quota
 ```
 
-Raise the quota and the workload converges, one pod at a time:
+Raise the quota and the workload converges, one pod at a time. The pods are
+Burstable and the policy sets every limit equal to its request, which would
+make them Guaranteed: the `/resize` subresource refuses a QoS class change, so
+the controller evicts on every Kubernetes version.
 
 ```bash
 kubectl patch resourcequota -n scenario-quota-reject cpu-requests \
   --type merge -p '{"spec":{"hard":{"requests.cpu":"2"}}}'
 ```
 
-Allow several minutes: nothing tells the ReplicaSet controller that the quota
-changed, so the missing pod comes back at its next retry, and the controller
-evicts the next pod at its own next retry, both of which have backed off by
-then.
+### `maintenance-window`
+
+Two Deployments under a policy with two
+[maintenance windows](../concepts/update-modes.md#maintenance-windows): one
+always open that allows only increases in place, and one of 30 minutes that
+allows everything. The second opens 20 minutes after the scenario is applied:
+the harness writes its start, in UTC, in place of `__MAINTENANCE_START__`. Set
+`MAINTENANCE_START=HH:MM` to choose another.
+
+| Deployment | Pods | What the recommendation asks for |
+|---|---|---|
+| `evicted` | 3, `300m / 256Mi` with equal limits, for ~`100m` of load | lower requests and no limits. The pods would go from Guaranteed to Burstable, which `/resize` refuses, so it takes an eviction |
+| `restarting` | 1, `100m / 64Mi`, for ~`300m` of load | higher requests. Its container has `resizePolicy: RestartContainer` for memory |
+
+**Expected:**
+
+- From about minute 10, the first recommendation, to minute 20: the pods of
+  `evicted` are left alone; `restarting` gets its CPU request in place,
+  ~`330m`, keeps `64Mi` of memory and does not restart. Both are **Drifted**
+  with `outside maintenance window` beside it, and the policy stays `Ready`.
+- At minute 20 a reconcile starts as the window opens: the pods of `evicted`
+  are replaced one at a time, on ~`110m`, and the container of `restarting`
+  restarts once, with its memory request.
+
+```bash
+make test-scenario-maintenance-window WINDOW=5m
+kubectl get pods -n scenario-maintenance-window \
+  -o custom-columns=NAME:.metadata.name,CPU:.spec.containers[0].resources.requests.cpu,MEM:.spec.containers[0].resources.requests.memory,RESTARTS:.status.containerStatuses[0].restartCount,STARTED:.status.startTime
+# what waits for the window
+kubectl logs -n k8s-sustain deploy/k8s-sustain --since=5m | grep 'maintenance window'
+```
 
 ### `single-replica`
 

@@ -9,11 +9,13 @@ import { useListQuery } from '../composables/useListQuery'
 import { formatBytes, timeAgo } from '../lib/format'
 import { outcomeLabel } from '../lib/outcomes'
 import { limitsLabel } from '../lib/limits'
+import { maintenanceLabel } from '../lib/maintenance'
 import { getKinds, updateModes, type WorkloadKind } from '../lib/kinds'
 import { rangeQueryParams, resolveRange } from '../lib/timerange'
 import StatusBadge from '../components/StatusBadge.vue'
 import ResourceDiff from '../components/ResourceDiff.vue'
 import RiskBadge from '../components/RiskBadge.vue'
+import WithheldMark from '../components/WithheldMark.vue'
 import TrendChart from '../components/TrendChart.vue'
 import TimeRangePicker from '../components/TimeRangePicker.vue'
 import YamlPreviewModal from '../components/YamlPreviewModal.vue'
@@ -346,6 +348,12 @@ function renderYaml(p: typeof policy.value): string {
           }}</span>
         </div>
         <div class="rec-row">
+          <span class="label">Applied to running pods</span>
+          <span class="value" data-test="maintenance">{{
+            maintenanceLabel(policy.maintenance)
+          }}</span>
+        </div>
+        <div class="rec-row">
           <span class="label">Exclude init containers</span>
           <span class="value">{{ excludeInit() ? 'yes' : 'no' }}</span>
         </div>
@@ -566,6 +574,7 @@ function renderYaml(p: typeof policy.value): string {
                     w.totalPods ? `${w.stalePods}/${w.totalPods}` : w.stalePods
                   }}</code
                   ><span v-else style="color: var(--text-dim)">-</span>
+                  <WithheldMark :withheld="w.withheld" />
                 </td>
                 <td style="color: var(--text-dim)">
                   {{ w.containers.map((c) => c.name).join(', ') }}

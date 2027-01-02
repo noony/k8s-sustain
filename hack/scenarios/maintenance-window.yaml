@@ -1,0 +1,174 @@
+# scenario: maintenance-window
+# expected: two Deployments under a Policy with two maintenance windows: one
+# always open that allows only increases in place, and one of 30 minutes that
+# allows everything and opens 20 minutes after the scenario is applied
+# (__MAINTENANCE_START__, which the harness replaces, in UTC).
+#
+# The first recommendation comes at minute 10, once the workloads are old
+# enough. From then until the window opens:
+#   - "evicted" (3 over-provisioned pods) keeps its pods. Its change lowers
+#     requests and takes the limits off, and it could only be applied by an
+#     eviction: /resize refuses a change of QoS class.
+#   - "restarting" (1 under-provisioned pod whose container restarts for a
+#     memory resize) gets its CPU request in place, ~330m, and keeps its
+#     memory request. RESTARTS stays 0.
+#   - both are Drifted with the reason "maintenance", and the Policy is Ready.
+# As the window opens a pass starts:
+#   - the pods of "evicted" are replaced one at a time, each on ~110m;
+#   - the container of "restarting" restarts once, with ~125Mi of memory.
+#
+# Verify:
+#   kubectl get pods -n scenario-maintenance-window \
+#     -o custom-columns=NAME:.metadata.name,CPU:.spec.containers[0].resources.requests.cpu,MEM:.spec.containers[0].resources.requests.memory,RESTARTS:.status.containerStatuses[0].restartCount,STARTED:.status.startTime
+#   kubectl get policy scenario-maintenance-window \
+#     -o jsonpath='{.spec.rightSizing.update.maintenance}'
+#   kubectl logs -n k8s-sustain deploy/k8s-sustain --since=5m | grep 'maintenance window'
+
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: scenario-maintenance-window
+  labels:
+    k8s-sustain.io/scenario: maintenance-window
+---
+apiVersion: k8s.sustain.io/v1alpha1
+kind: Policy
+metadata:
+  name: scenario-maintenance-window
+spec:
+  selector:
+    namespaces: [scenario-maintenance-window]
+  rightSizing:
+    update:
+      types:
+        deployment: Ongoing
+      maintenance:
+        windows:
+          - start: "00:00"
+            duration: 24h
+            allow: IncreaseInPlace
+          - start: "__MAINTENANCE_START__"
+            duration: 30m
+            allow: Everything
+    resourcesConfigs:
+      cpu:
+        window: __WINDOW__
+        requests:
+          percentile: 95
+          headroom: 10
+        limits:
+          noLimit: true
+      memory:
+        window: __WINDOW__
+        requests:
+          percentile: 95
+          headroom: 15
+        limits:
+          noLimit: true
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: loadgen
+  namespace: scenario-maintenance-window
+data:
+  loadgen.py: |
+    import os, time
+    duty = float(os.environ.get('LOAD_DUTY', '0.2'))
+    mem_mb = int(os.environ.get('LOAD_MEM_MB', '50'))
+    buf = bytearray(mem_mb * 1024 * 1024)
+    for i in range(0, len(buf), 4096):
+        buf[i] = 1
+    period = 0.1
+    on = period * duty
+    off = period - on
+    while True:
+        s = time.monotonic()
+        while time.monotonic() - s < on:
+            pass
+        if off > 0:
+            time.sleep(off)
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: evicted
+  namespace: scenario-maintenance-window
+spec:
+  replicas: 3
+  selector:
+    matchLabels:
+      app: evicted
+  template:
+    metadata:
+      labels:
+        app: evicted
+      annotations:
+        k8s.sustain.io/policy: scenario-maintenance-window
+    spec:
+      containers:
+      - name: stress
+        image: python:3.12-alpine
+        command: ["python3", "/loadgen/loadgen.py"]
+        env:
+          - name: LOAD_DUTY
+            value: "0.10"
+          - name: LOAD_MEM_MB
+            value: "100"
+        volumeMounts:
+          - name: loadgen
+            mountPath: /loadgen
+        # Limits equal to requests -> Guaranteed QoS. The policy's noLimit would
+        # make the pod Burstable, which /resize refuses.
+        resources:
+          requests:
+            cpu: 300m
+            memory: 256Mi
+          limits:
+            cpu: 300m
+            memory: 256Mi
+      volumes:
+        - name: loadgen
+          configMap:
+            name: loadgen
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: restarting
+  namespace: scenario-maintenance-window
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: restarting
+  template:
+    metadata:
+      labels:
+        app: restarting
+      annotations:
+        k8s.sustain.io/policy: scenario-maintenance-window
+    spec:
+      containers:
+      - name: stress
+        image: python:3.12-alpine
+        command: ["python3", "/loadgen/loadgen.py"]
+        env:
+          - name: LOAD_DUTY
+            value: "0.30"
+          - name: LOAD_MEM_MB
+            value: "100"
+        volumeMounts:
+          - name: loadgen
+            mountPath: /loadgen
+        resizePolicy:
+          - resourceName: memory
+            restartPolicy: RestartContainer
+        resources:
+          requests:
+            cpu: 100m
+            memory: 64Mi
+      volumes:
+        - name: loadgen
+          configMap:
+            name: loadgen

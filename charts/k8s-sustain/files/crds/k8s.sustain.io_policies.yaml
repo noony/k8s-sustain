@@ -481,6 +481,88 @@ spec:
                             - Evict
                             type: string
                         type: object
+                      maintenance:
+                        description: Maintenance restricts the hours at which running
+                          pods are resized or evicted. Pods being created get their
+                          recommendation at any time.
+                        properties:
+                          timeZone:
+                            description: TimeZone is the IANA name of the time zone
+                              the windows are read in (e.g. "Europe/Paris"); UTC when
+                              unset.
+                            maxLength: 64
+                            minLength: 1
+                            type: string
+                          windows:
+                            description: Windows are the hours during which recommendations
+                              are applied to running pods. Outside all of them no
+                              running pod is changed; with none, they are applied
+                              at any time.
+                            items:
+                              description: MaintenanceWindow is hours of the week,
+                                and what is applied to running pods during them.
+                              properties:
+                                allow:
+                                  default: Everything
+                                  description: 'Allow is what is applied to running
+                                    pods while the window is open: Everything (the
+                                    default, also when unset), ResizeInPlace (the
+                                    in-place resizes that restart no container) or
+                                    IncreaseInPlace (the increases among those). When
+                                    several windows are open, the one that allows
+                                    the most wins.'
+                                  enum:
+                                  - Everything
+                                  - ResizeInPlace
+                                  - IncreaseInPlace
+                                  type: string
+                                days:
+                                  description: Days lists the days the window opens
+                                    on; every day when unset.
+                                  items:
+                                    description: Weekday is a day of the week.
+                                    enum:
+                                    - Mon
+                                    - Tue
+                                    - Wed
+                                    - Thu
+                                    - Fri
+                                    - Sat
+                                    - Sun
+                                    type: string
+                                  maxItems: 7
+                                  type: array
+                                  x-kubernetes-list-type: set
+                                duration:
+                                  description: Duration is how long it stays open,
+                                    in minutes or hours on the same wall clock (e.g.
+                                    "90m", "8h"), from 5m to 168h. It may pass midnight.
+                                  maxLength: 6
+                                  pattern: ^[1-9][0-9]*(m|h)$
+                                  type: string
+                                start:
+                                  description: Start is when the window opens on each
+                                    of its days, as HH:MM on the wall clock of the
+                                    time zone.
+                                  pattern: ^([01][0-9]|2[0-3]):[0-5][0-9]$
+                                  type: string
+                              required:
+                              - duration
+                              - start
+                              type: object
+                              x-kubernetes-validations:
+                              - message: duration must be at least 5m and at most
+                                  168h
+                                rule: duration(self.duration) >= duration('5m') &&
+                                  duration(self.duration) <= duration('168h')
+                            maxItems: 8
+                            type: array
+                            x-kubernetes-list-type: atomic
+                        type: object
+                        x-kubernetes-validations:
+                        - message: timeZone requires windows
+                          rule: '!has(self.timeZone) || (has(self.windows) && size(self.windows)
+                            > 0)'
                       types:
                         description: Types lists the workload types and their update
                           modes.
