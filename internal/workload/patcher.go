@@ -23,6 +23,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	"github.com/noony/k8s-sustain/internal/capacity"
+	"github.com/noony/k8s-sustain/internal/limitrange"
 	"github.com/noony/k8s-sustain/internal/quota"
 )
 
@@ -245,10 +246,12 @@ func newChanges() *changes {
 }
 
 // resized records an in-place resize of pod that changed containers, planned
-// by plan.
-func (c *changes) resized(pod *corev1.Pod, containers []string, plan podPlan) {
+// by plan. One that withheld a part of it, by outcome, leaves the pod to be
+// counted by what it still runs.
+func (c *changes) resized(pod *corev1.Pod, containers []string, plan podPlan, outcome podOutcome) {
+	_, withheld := outcome.withheld()
 	c.res.Resized = append(c.res.Resized, pod.Name)
-	c.fixed[pod.UID] = plan.settledByResize()
+	c.fixed[pod.UID] = plan.settledByResize() && !withheld
 	for _, name := range containers {
 		c.resizedContainers[name] = true
 	}
@@ -361,7 +364,7 @@ func (p *Patcher) resizeInPlaceOnly(ctx context.Context, pods []*corev1.Pod, t t
 		}
 		c.settled(pod, plan, written, outcome)
 		if len(written) > 0 {
-			c.resized(pod, written, plan)
+			c.resized(pod, written, plan, outcome)
 		}
 	}
 	logger.Info("in-place resize pass complete", "processed", processed, "skipped", skipped, "resized", len(c.res.Resized), "errors", len(errs))
@@ -397,7 +400,7 @@ func (p *Patcher) resizePodInPlaceNoEvict(ctx context.Context, pod *corev1.Pod, 
 // resizePodInPlaceWith is the in-place resize body shared by patchPodInPlace
 // and resizePodInPlaceNoEvict, for a pod the pass has not given up resizing.
 // It returns the containers the resizes it submitted changed, what became of
-// the eviction it fell back to instead, if it did, or why it withheld the
+// the eviction it fell back to instead, if it did, or why it withheld a
 // resize, and the error.
 func (p *Patcher) resizePodInPlaceWith(ctx context.Context, pod *corev1.Pod, plan podPlan, strat unapplyStrategy) (written []string, outcome podOutcome, err error) {
 	logger := log.FromContext(ctx).WithValues("pod", pod.Name, "namespace", pod.Namespace)
@@ -416,14 +419,26 @@ func (p *Patcher) resizePodInPlaceWith(ctx context.Context, pod *corev1.Pod, pla
 		return nil, evictionNone, nil
 	}
 
-	if refusing := p.roomToResize(ctx, base, r); refusing != "" {
-		logger.Info("in-place resize withheld: the namespace's quota has no room for it", "quota", refusing)
-		return nil, withheldNoRoom, nil
+	// Each /resize call is judged on its own, as the apiserver judges it, and
+	// on one read: the second call must not count the first twice.
+	room := p.roomFor(ctx, pod)
+	fits := func(after *corev1.Pod) bool {
+		refusing := room.ForResize(base, after)
+		if refusing != "" {
+			logger.Info("in-place resize withheld: the namespace's quota has no room for it", "quota", refusing)
+		}
+		return refusing == ""
 	}
 
 	// Sidecars are resized in a separate /resize call: they need extra feature
 	// gates and a rejection must not block the regular containers.
-	if len(r.regular) > 0 {
+	after := base.DeepCopy()
+	after.Spec.Containers = r.containers
+	switch {
+	case len(r.regular) == 0:
+	case !fits(after):
+		outcome = withheldNoRoom
+	default:
 		pod.Spec.Containers = r.containers
 		switch answer, err := p.submitInPlaceResize(ctx, pod, base); {
 		case err != nil:
@@ -432,19 +447,30 @@ func (p *Patcher) resizePodInPlaceWith(ctx context.Context, pod *corev1.Pod, pla
 			return nil, evictionNone, nil
 		// Never an eviction instead: its replacement would not fit either.
 		case answer == resizeNoRoom:
-			return nil, withheldNoRoom, nil
+			outcome = withheldNoRoom
 		case answer == resizeInvalid:
 			logger.Info(strat.unappliedLog)
 			outcome, err = strat.onUnapplied(ctx, pod)
 			return nil, outcome, err
+		default:
+			written = r.regular
 		}
-		written = r.regular
 	}
 
-	if len(r.sidecars) > 0 && p.applySidecarResize(ctx, pod, base, r.initContainers) {
+	if len(r.sidecars) == 0 {
+		return written, outcome, nil
+	}
+	if outcome == withheldNoRoom {
+		after.Spec.Containers = base.Spec.Containers
+	}
+	after.Spec.InitContainers = r.initContainers
+	if !fits(after) {
+		return written, withheldNoRoom, nil
+	}
+	if p.applySidecarResize(ctx, pod, base, r.initContainers) {
 		written = append(written, r.sidecars...)
 	}
-	return written, evictionNone, nil
+	return written, outcome, nil
 }
 
 // staleResources is why a pod is evicted when the kubelet gave no verdict on
@@ -604,7 +630,7 @@ func (p *Patcher) recycle(ctx context.Context, rule applyRule, m Member, pods []
 		}
 		processed++
 		if len(written) > 0 {
-			c.resized(pod, written, plan)
+			c.resized(pod, written, plan, outcome)
 		}
 		if outcome == withheldLastReady {
 			kept = append(kept, keptPod{pod: pod, why: why})
@@ -751,8 +777,8 @@ const (
 	// withheldLastReady: no eviction was created, the pod being Ready and no
 	// other live pod of its member.
 	withheldLastReady
-	// withheldNoRoom: the pod was neither resized nor evicted, its namespace's
-	// quotas having no room for what it would become.
+	// withheldNoRoom: the pod was not evicted, and not resized or only in
+	// part, its namespace's quotas having no room for what it would become.
 	withheldNoRoom
 )
 
@@ -892,7 +918,7 @@ func (p *Patcher) evictionGateFor(ctx context.Context, rule applyRule, m Member,
 	gate := evictionGate{
 		ignoreSafeToEvict: s.IgnoreSafeToEvict,
 		noRoom: func(ctx context.Context, pod *corev1.Pod) string {
-			return p.roomToReplace(ctx, pod, m.declares(pod), t.of(pod), rule.overlaps)
+			return p.roomToReplace(ctx, pod, m, t.of(pod))
 		},
 	}
 	if !s.EvictLastReady {
@@ -958,48 +984,63 @@ func (p *Patcher) evictionGateFor(ctx context.Context, rule applyRule, m Member,
 	return gate
 }
 
-// roomToResize names the ResourceQuota that has no room for pod resized to r,
-// or "". Quotas that cannot be read refuse nothing: the apiserver judges the
-// resize in any case.
-func (p *Patcher) roomToResize(ctx context.Context, pod *corev1.Pod, r resize) string {
+// quotaDeadline bounds what one judgment reads of a namespace. A list through
+// an informer that cannot sync fails only when its deadline expires. A
+// variable only for the tests, which cannot wait for it.
+var quotaDeadline = 2 * time.Second
+
+// roomFor is the Room of pod's namespace. Quotas that cannot be read refuse
+// nothing: the apiserver judges the change in any case.
+func (p *Patcher) roomFor(ctx context.Context, pod *corev1.Pod) quota.Room {
+	ctx, cancel := context.WithTimeout(ctx, quotaDeadline)
+	defer cancel()
 	room, err := quota.RoomIn(ctx, p.client, pod.Namespace)
 	if err != nil {
 		log.FromContext(ctx).Info("reading the namespace's quotas failed; they hold nothing back", "pod", pod.Name, "err", err.Error())
-		return ""
+		return quota.Room{}
 	}
-	after := pod.DeepCopy()
-	after.Spec.Containers, after.Spec.InitContainers = r.containers, r.initContainers
-	return room.ForResize(pod, after)
+	return room
 }
 
 // roomToReplace names the ResourceQuota that has no room for the replacement
-// of pod, or "". declared is the replacement as its workload creates it, which
-// the webhook injects recs into only when the quotas have room for the result.
+// of pod, a pod of m, or "". The webhook injects recs into it only when the
+// quotas have room for the result.
 //
-// A replacement that overlaps pod is admitted while pod is still charged. Had
-// the quotas room then for what it declares and not for the Recommendation, it
-// would start on its template and be evicted again by the next pass, for ever.
-// With room for neither it is refused, and created again once pod is gone.
-func (p *Patcher) roomToReplace(ctx context.Context, pod, declared *corev1.Pod, recs map[string]ContainerRecommendation, overlaps bool) string {
-	room, err := quota.RoomIn(ctx, p.client, pod.Namespace)
-	if err != nil {
-		log.FromContext(ctx).Info("reading the namespace's quotas failed; they hold nothing back", "pod", pod.Name, "err", err.Error())
+// The replacement may be admitted while the quotas still charge pod: a
+// Deployment creates it while pod terminates, and any kind's can come before
+// the quotas' usage is lowered, some time after pod is gone. Had they room then
+// for what it declares and not for the Recommendation, it would start on its
+// template and be evicted again by the next pass, for ever. With room for
+// neither it is refused, and created again once pod is no longer charged.
+func (p *Patcher) roomToReplace(ctx context.Context, pod *corev1.Pod, m Member, recs map[string]ContainerRecommendation) string {
+	room := p.roomFor(ctx, pod)
+	if room.Unlimited() {
 		return ""
 	}
+	readCtx, cancel := context.WithTimeout(ctx, quotaDeadline)
+	defer cancel()
+	bounds, err := limitrange.NewReader(p.client).ForNamespace(readCtx, pod.Namespace)
+	if err != nil {
+		log.FromContext(ctx).Info("reading the namespace's LimitRanges failed; its quotas hold nothing back", "pod", pod.Name, "err", err.Error())
+		return ""
+	}
+	declared := m.declares(pod, bounds)
 	injected := Inject(declared.Spec.Containers, declared.Spec.InitContainers, false, recs).On(declared)
 	if refusing := room.ForReplacement(pod, injected); refusing != "" {
 		return refusing
 	}
-	if overlaps && room.ForNew(declared) == "" {
+	if room.ForNew(declared) == "" {
 		return room.ForNew(injected)
 	}
 	return ""
 }
 
 // declares is pod as m's workload would create it again: with the CPU and
-// memory its template declares, and what pod holds where the template declares
-// none, which the namespace defaulted.
-func (m Member) declares(pod *corev1.Pod) *corev1.Pod {
+// memory its template declares, completed as the apiserver completes them in a
+// namespace of bounds. What pod itself holds where the template declares
+// nothing may be an earlier Recommendation. A container the template lacks was
+// added at admission, and keeps what it has.
+func (m Member) declares(pod *corev1.Pod, bounds limitrange.Bounds) *corev1.Pod {
 	out := pod.DeepCopy()
 	out.Status = corev1.PodStatus{}
 	reset := func(cs, template []corev1.Container) {
@@ -1009,13 +1050,17 @@ func (m Member) declares(pod *corev1.Pod) *corev1.Pod {
 				continue
 			}
 			for _, name := range cpuAndMemory {
+				delete(cs[i].Resources.Requests, name)
+				delete(cs[i].Resources.Limits, name)
+				if q, ok := template[at].Resources.Limits[name]; ok {
+					setQuantity(&cs[i].Resources.Limits, name, &q)
+					setQuantity(&cs[i].Resources.Requests, name, &q)
+				}
 				if q, ok := template[at].Resources.Requests[name]; ok {
 					setQuantity(&cs[i].Resources.Requests, name, &q)
 				}
-				if q, ok := template[at].Resources.Limits[name]; ok {
-					setQuantity(&cs[i].Resources.Limits, name, &q)
-				}
 			}
+			cs[i] = bounds.Defaulted(cs[i])
 		}
 	}
 	reset(out.Spec.Containers, m.Containers)
