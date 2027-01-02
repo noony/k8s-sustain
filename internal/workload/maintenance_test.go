@@ -187,6 +187,52 @@ func TestApply_MaintenanceWindows(t *testing.T) {
 	}
 }
 
+// A resize the kubelet could not enact is eased to what still raises what the
+// pod runs while increases alone are allowed, and no lower.
+func TestApply_AStagedResizeIsEasedWhileOnlyIncreasesAreAllowed(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		verdict  string
+		runs     corev1.ResourceRequirements
+		rec      ContainerRecommendation
+		want     string
+		withheld bool
+	}{
+		{"still above what it runs", corev1.PodReasonInfeasible, sized("200m", "", "400m", ""), ContainerRecommendation{CPURequest: qtyp("500m"), CPULimit: qtyp("1")}, "500m/1 -/-", false},
+		{"deferred", corev1.PodReasonDeferred, sized("200m", "", "400m", ""), ContainerRecommendation{CPURequest: qtyp("500m"), CPULimit: qtyp("1")}, "500m/1 -/-", false},
+		{"back to what it runs", corev1.PodReasonInfeasible, sized("200m", "", "400m", ""), ContainerRecommendation{CPURequest: qtyp("200m"), CPULimit: qtyp("400m")}, "200m/400m -/-", false},
+		{"below what it runs", corev1.PodReasonInfeasible, sized("200m", "", "400m", ""), ContainerRecommendation{CPURequest: qtyp("100m"), CPULimit: qtyp("200m")}, "", true},
+		{"enacted, a decrease", "", sized("1", "", "2", ""), ContainerRecommendation{CPURequest: qtyp("500m"), CPULimit: qtyp("1")}, "", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pod := runningPod("p", nil)
+			pod.Spec.Containers[0].Resources = sized("1", "", "2", "")
+			pod.Status.ContainerStatuses = []corev1.ContainerStatus{{Name: "app", Resources: &tc.runs}}
+			if tc.verdict != "" {
+				pod.Status.Conditions = append(pod.Status.Conditions, corev1.PodCondition{Type: corev1.PodResizePending, Status: corev1.ConditionTrue, Reason: tc.verdict})
+			}
+			m := declaring(wanting(testMember(), 1), pod)
+			var acts podActions
+			got := resizes{}
+			p := New(got.client(t, &acts, m.Object, pod), true, WithClock(clocktesting.NewFakeClock(noon)))
+
+			out := p.Apply(context.Background(), m, Recommendation{AllNodes: map[string]ContainerRecommendation{"app": tc.rec}}, ApplySettings{
+				EvictLastReady: true, Maintenance: allowing(t, maintenance.IncreaseInPlace),
+			})
+
+			if out.Kind != ResultDone || len(acts.evicted) != 0 {
+				t.Fatalf("result = kind %v err %v evicted %v, want done with no eviction", out.Kind, out.Err, acts.evicted)
+			}
+			if got["app"] != tc.want {
+				t.Errorf("resized to %q, want %q", got["app"], tc.want)
+			}
+			if held := len(out.Withheld[WithheldMaintenance]) > 0; held != tc.withheld {
+				t.Errorf("withheld = %v, want withheld %v", out.Withheld, tc.withheld)
+			}
+		})
+	}
+}
+
 // Every way to an eviction waits for a window that allows everything, before
 // anything else is asked: the last Ready pod is not named as the reason.
 func TestApply_EvictionsWaitForAWindow(t *testing.T) {

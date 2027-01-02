@@ -35,9 +35,11 @@ func at(t *testing.T, zone, local string) time.Time {
 }
 
 // 2027-01-04 is a Monday. Paris changes its clocks on 2027-03-28 and
-// 2027-10-31, both Sundays.
+// 2027-10-31, both Sundays, and New York on 2027-03-14.
 func TestScheduleAt(t *testing.T) {
-	const paris = "Europe/Paris"
+	const paris, newYork = "Europe/Paris", "America/New_York"
+	skipped := windows{{Start: "02:30", Duration: "2h"}}
+	endSkipped := windows{{Start: "01:00", Duration: "90m"}}
 	day := windows{{Start: "09:00", Duration: "2h"}}
 	night := windows{{Days: []sustainv1alpha1.Weekday{"Mon"}, Start: "22:00", Duration: "8h"}}
 	weekend := windows{{Days: []sustainv1alpha1.Weekday{"Sat"}, Start: "00:00", Duration: "48h"}}
@@ -79,6 +81,13 @@ func TestScheduleAt(t *testing.T) {
 		{"no zone reads as UTC", "", day, "2027-01-04 09:00:00", maintenance.Everything},
 		{"hours of its zone in winter", paris, day, "2027-01-04 09:00:00", maintenance.Everything},
 		{"hours of its zone in summer", paris, day, "2027-07-05 10:59:59", maintenance.Everything},
+		{"a start the clocks skip, before", paris, skipped, "2027-03-28 01:59:59", maintenance.Nothing},
+		{"a start the clocks skip, as they do", paris, skipped, "2027-03-28 03:00:00", maintenance.Everything},
+		{"a start the clocks skip, its end", paris, skipped, "2027-03-28 04:30:00", maintenance.Nothing},
+		{"a start the clocks skip, before, west", newYork, skipped, "2027-03-14 01:59:59", maintenance.Nothing},
+		{"a start the clocks skip, as they do, west", newYork, skipped, "2027-03-14 03:00:00", maintenance.Everything},
+		{"an end the clocks skip", newYork, endSkipped, "2027-03-14 01:59:59", maintenance.Everything},
+		{"an end the clocks skip, closed", newYork, endSkipped, "2027-03-14 03:00:00", maintenance.Nothing},
 		{"all day, the day of 23 hours", paris, allDay, "2027-03-28 23:59:59", maintenance.Everything},
 		{"all day, the day of 25 hours", paris, allDay, "2027-10-31 23:59:59", maintenance.Everything},
 	} {
@@ -111,6 +120,20 @@ func TestScheduleAllDayHasNoGap(t *testing.T) {
 	}
 }
 
+// A window whose every hour the clocks skip does not open that day, whichever
+// way the zone resolves them.
+func TestScheduleWindowTheClocksSkipWhole(t *testing.T) {
+	for zone, day := range map[string]string{"Europe/Paris": "2027-03-28", "America/New_York": "2027-03-14"} {
+		s := scheduleOf(t, zone, windows{{Start: "02:15", Duration: "30m"}})
+		from := at(t, zone, day+" 00:00:00")
+		for m := range 23 * 60 {
+			if now := from.Add(time.Duration(m) * time.Minute); s.At(now) != maintenance.Nothing {
+				t.Fatalf("%s: open at %s", zone, now)
+			}
+		}
+	}
+}
+
 func TestScheduleNext(t *testing.T) {
 	weekly := windows{
 		{Days: weekdays, Start: "22:00", Duration: "8h"},
@@ -126,9 +149,9 @@ func TestScheduleNext(t *testing.T) {
 		wantWider string
 	}{
 		{"by day, the night", weekly, "2027-01-05 12:00:00", "2027-01-05 22:00:00", maintenance.Everything, "2027-01-05 22:00:00"},
-		{"by night, less is allowed next", weekly, "2027-01-05 23:00:00", "2027-01-06 06:00:00", maintenance.IncreaseInPlace, ""},
+		{"by night, less is allowed next", weekly, "2027-01-05 23:00:00", "2027-01-06 06:00:00", maintenance.IncreaseInPlace, "2027-01-06 22:00:00"},
 		{"at the weekend, Monday", weekly, "2027-01-09 12:00:00", "2027-01-11 06:00:00", maintenance.IncreaseInPlace, "2027-01-11 06:00:00"},
-		{"as it opens, its end", onceAWeek, "2027-01-04 10:00:00", "2027-01-04 11:00:00", maintenance.Nothing, ""},
+		{"as it opens, its end", onceAWeek, "2027-01-04 10:00:00", "2027-01-04 11:00:00", maintenance.Nothing, "2027-01-11 10:00:00"},
 		{"as it closes, a week later", onceAWeek, "2027-01-04 11:00:00", "2027-01-11 10:00:00", maintenance.Everything, "2027-01-11 10:00:00"},
 		{"always open", windows{{Start: "00:00", Duration: "24h", Allow: sustainv1alpha1.MaintenanceAllowResizeInPlace}}, "2027-01-04 11:00:00", "", 0, ""},
 	} {

@@ -184,7 +184,7 @@ each value of `allow` lets through.
 | `windows` | list, at most 8 | none | The windows. Outside all of them nothing is applied to a running pod; when several are open, the one that allows the most wins |
 | `windows[].days` | list of `Mon` … `Sun` | every day | The days the window opens on |
 | `windows[].start` | `HH:MM` | required | When it opens, on the wall clock of the time zone |
-| `windows[].duration` | minutes or hours | required | How long it stays open, from `5m` to `168h`. It may pass midnight. The end is read on the wall clock too: `00:00` for `24h` covers the whole day also when the clocks change |
+| `windows[].duration` | minutes or hours | required | How long it stays open, from `5m` to `168h`. It may pass midnight. The end is read on the wall clock too: `00:00` for `24h` covers the whole day also when the clocks change. A start or an end in the hour the clocks skip is the moment they change, and a window that lies wholly in that hour does not open that day |
 | `windows[].allow` | `Everything` \| `ResizeInPlace` \| `IncreaseInPlace` | `Everything` | What is applied while it is open: everything, evictions included; the in-place resizes that restart no container; or only the increases among those |
 
 With no window open, a pod whose usage rises or that was OOM-killed keeps what

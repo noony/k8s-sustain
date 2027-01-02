@@ -146,15 +146,33 @@ func (s Schedule) around(t time.Time) []span {
 	var out []span
 	for _, w := range s.windows {
 		for offset := -lookback; offset <= lookahead; offset++ {
-			from := time.Date(y, m, d+offset, w.hour, w.minute, 0, 0, s.zone)
 			if !w.days[time.Date(y, m, d+offset, 12, 0, 0, 0, s.zone).Weekday()] {
 				continue
 			}
-			to := time.Date(y, m, d+offset, w.hour, w.minute+int(w.length/time.Minute), 0, 0, s.zone)
+			from := wallClock(s.zone, y, m, d+offset, w.hour, w.minute)
+			to := wallClock(s.zone, y, m, d+offset, w.hour, w.minute+int(w.length/time.Minute))
 			out = append(out, span{from: from, to: to, allow: w.allow})
 		}
 	}
 	return out
+}
+
+// wallClock is the instant the clocks of zone show the given time. One they
+// skip, going forward, is the instant they do: time.Date would give one an
+// offset before or after it, whichever the zone makes it pick.
+func wallClock(zone *time.Location, year int, month time.Month, day, hour, minute int) time.Time {
+	t := time.Date(year, month, day, hour, minute, 0, 0, zone)
+	asked := time.Date(year, month, day, hour, minute, 0, 0, time.UTC)
+	_, offset := t.Zone()
+	shown := t.Add(time.Duration(offset) * time.Second)
+	before, after := t.ZoneBounds()
+	switch {
+	case shown.Before(asked):
+		return after
+	case shown.After(asked):
+		return before
+	}
+	return t
 }
 
 func levelAt(spans []span, t time.Time) Level {
@@ -179,22 +197,22 @@ func (s Schedule) At(t time.Time) Level {
 // Next is the first instant after t at which what is allowed changes, and what
 // it changes to. ok is false when it never does.
 func (s Schedule) Next(t time.Time) (at time.Time, to Level, ok bool) {
-	return s.first(t, func(now, then Level) bool { return then != now })
+	return s.first(t, func(before, then Level) bool { return then != before })
 }
 
-// NextWider is the first instant after t at which more is allowed than at t.
-// ok is false when there is none.
+// NextWider is the first instant after t at which more is allowed than just
+// before it, which may be less than at t. ok is false when there is none.
 func (s Schedule) NextWider(t time.Time) (at time.Time, ok bool) {
-	at, _, ok = s.first(t, func(now, then Level) bool { return then > now })
+	at, _, ok = s.first(t, func(before, then Level) bool { return then > before })
 	return at, ok
 }
 
-func (s Schedule) first(t time.Time, is func(now, then Level) bool) (time.Time, Level, bool) {
+func (s Schedule) first(t time.Time, is func(before, then Level) bool) (time.Time, Level, bool) {
 	if !s.restricted {
 		return time.Time{}, Everything, false
 	}
 	spans := s.around(t)
-	now := levelAt(spans, t)
+	before := levelAt(spans, t)
 	// The windows repeat every week, so what has not happened in the next one
 	// never does. The openings read past it are not all there.
 	y, m, d := t.In(s.zone).Date()
@@ -209,9 +227,11 @@ func (s Schedule) first(t time.Time, is func(now, then Level) bool) (time.Time, 
 	}
 	slices.SortFunc(edges, time.Time.Compare)
 	for _, e := range edges {
-		if then := levelAt(spans, e); is(now, then) {
+		then := levelAt(spans, e)
+		if is(before, then) {
 			return e, then, true
 		}
+		before = then
 	}
-	return time.Time{}, now, false
+	return time.Time{}, before, false
 }

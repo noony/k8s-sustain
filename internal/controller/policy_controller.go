@@ -252,6 +252,7 @@ func (r *PolicyReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 
 	start := time.Now()
 	logger.Info("starting reconcile cycle")
+	windows, windowsErr := maintenance.Of(policy.Spec.RightSizing.Update.Maintenance)
 
 	snap, listErr := inventory.TakeForPolicy(ctx, r.Client, policy, inventory.Basis{Policies: r.Policies, Clock: r.Clock})
 	if listErr != nil {
@@ -259,7 +260,13 @@ func (r *PolicyReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 		_ = r.failCondition(ctx, policy, "ListFailed", listErr)
 		r.recorder.Eventf(policy, nil, corev1.EventTypeWarning, "ListFailed", "ListFailed", "%s", listErr.Error())
 		r.series.reconciled(policy.Name, "error", time.Since(start))
-		return ctrl.Result{RequeueAfter: r.ledger.RequeueAfterListFailure(policy.Name, r.ReconcileInterval)}, nil
+		requeue := r.ledger.RequeueAfterListFailure(policy.Name, r.ReconcileInterval)
+		now := r.Clock.Now()
+		// An open window may be closed by the next regular pass.
+		if windows.Restricted() && windows.At(now) != maintenance.Nothing {
+			requeue = min(requeue, ledger.BaseRetryDelay)
+		}
+		return ctrl.Result{RequeueAfter: r.byNextOpening(windows, now, requeue)}, nil
 	}
 
 	report := r.runPass(ctx, policy, snap)
@@ -280,7 +287,6 @@ func (r *PolicyReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 		"blocked", blocked,
 		"concurrency", r.WorkloadConcurrencyLimit)
 
-	windows, windowsErr := maintenance.Of(policy.Spec.RightSizing.Update.Maintenance)
 	cond := passCondition(processed, failed, blocked, windowsErr)
 	cond.ObservedGeneration = policy.Generation
 	_ = r.setCondition(ctx, policy, cond)
@@ -292,23 +298,21 @@ func (r *PolicyReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	r.series.reconciled(policy.Name, result, time.Since(start))
 
 	requeue := r.ledger.RequeueAfter(policy.Name, r.ReconcileInterval)
-	if verdict.Withheld(workload.WithheldMaintenance) {
-		requeue = min(requeue, r.untilMoreIsAllowed(windows, snap.TakenAt, requeue))
-	}
-	return ctrl.Result{RequeueAfter: requeue}, nil
+	return ctrl.Result{RequeueAfter: r.byNextOpening(windows, snap.TakenAt, requeue)}, nil
 }
 
-// untilMoreIsAllowed is how long until the maintenance windows allow more than
-// they did at since, the start of the pass, or otherwise. A window that opened
-// during the pass counts as one about to: the pass may have held changes
-// before it did.
-func (r *PolicyReconciler) untilMoreIsAllowed(windows maintenance.Schedule, since time.Time, otherwise time.Duration) time.Duration {
+// byNextOpening is requeue, or how long until the first time after since, the
+// start of the pass, that the maintenance windows allow more than just before,
+// if that is sooner. It does not ask whether the pass held a change: a failed
+// one cannot tell. An opening during the pass counts as one about to come: the
+// pass may have held changes before it.
+func (r *PolicyReconciler) byNextOpening(windows maintenance.Schedule, since time.Time, requeue time.Duration) time.Duration {
 	at, ok := windows.NextWider(since)
 	if !ok {
-		return otherwise
+		return requeue
 	}
 	// Zero would mean no requeue at all.
-	return max(at.Sub(r.Clock.Now()), time.Second)
+	return min(requeue, max(at.Sub(r.Clock.Now()), time.Second))
 }
 
 func (r *PolicyReconciler) forget(policy string) {

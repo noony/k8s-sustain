@@ -167,7 +167,7 @@ Here everything is applied on weeknights, only increases that restart nothing du
 
 - **Outside every window nothing is applied to a running pod.** When several windows are open, the one that allows the most wins.
 - **An in-place resize restarts a container** when the container's `resizePolicy` says `RestartContainer` for a resource the resize changes. That resource then waits, its request and its limit, while the container's other resource is still resized.
-- **Under `IncreaseInPlace`**, each request or limit that would fall, and each limit that would be set where there was none or removed, stays as it is. What rises on the same container is applied.
+- **Under `IncreaseInPlace`**, each request or limit that would fall, and each limit that would be set where there was none or removed, stays as it is. What rises on the same container is applied. When the kubelet could not enact an earlier increase, lowering it to a value still above what the container runs counts as an increase.
 - **New pods are not concerned.** A pod created at any time gets the recommendation from the webhook: it is starting anyway.
 - **The recommendation is still computed and stored** on every reconcile.
 - **There is no exception.** A pod that was OOM-killed waits for a window that allows its memory increase, like any other.
@@ -183,7 +183,7 @@ Here everything is applied on weeknights, only increases that restart nothing du
 
 A change that waits for a window is **withheld**, not failed: the workload is Drifted when a request differs, and not Blocked, the policy stays `Ready` and no event is emitted. `k8s_sustain_workload_withheld_pods{reason="maintenance"}` counts the pods, and the dashboard shows the reason next to the drift.
 
-When a reconcile withheld a change, the next one starts no later than the moment the windows allow more. What is allowed is checked again before each change: when a window closes during a reconcile, the wait for the replacement of a pod already evicted runs to its end, and no other pod is evicted. A workload with many pods can therefore need several windows.
+The next reconcile starts no later than the moment the windows allow more than just before. What is allowed is checked again before each change: when a window closes during a reconcile, the wait for the replacement of a pod already evicted runs to its end, and no other pod is evicted. A workload with many pods can therefore need several windows.
 
 On a cluster without in-place resize every change to a running pod is an eviction, so only windows that allow `Everything` have an effect there.
 

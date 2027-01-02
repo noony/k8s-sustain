@@ -13,11 +13,11 @@ Applying a Recommendation to a running pod can disturb it: an eviction replaces 
 
 - **Three levels, in order**: `Everything`, `ResizeInPlace` (the resizes that restart no container), `IncreaseInPlace` (the increases among those). When several windows are open the one that allows the most wins: a window only ever adds to what is allowed.
 - **Creation is not concerned.** The webhook injects at any time: the pod is starting anyway.
-- **Resizes are held per container and resource.** A container that restarts for its memory still gets its CPU.
+- **Resizes are held per container and resource.** A container that restarts for its memory still gets its CPU. A decrease is one from what the container runs, not only from a resize the kubelet could not enact.
 - **Held is still drift.** The hold reduces what is submitted, not what the pod is judged by. The pod is Withheld with the reason `maintenance`, its identity Drifted, its Policy Ready.
 - **No exception**, not for an OOM-killed pod either. A window is a promise to the people who own the pods, and is worth what its exceptions leave of it.
 - **Judged at each change.** A pass that runs when a window closes finishes the wait it is in and starts nothing more.
-- **A pass starts when more is allowed**, if the last one held a change.
+- **A pass starts when more is allowed than just before**, whether or not the last one is known to have held a change: one that failed, or could not list its workloads, cannot tell. One that could not list them while a window is open is run again after 30 seconds.
 - **A time zone that does not exist opens no window**, and the Policy is not Ready: the hours asked for are unknown, and no guess at them is safe.
 
 ## Consequences

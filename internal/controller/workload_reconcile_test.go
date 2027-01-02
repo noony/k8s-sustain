@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -312,9 +313,8 @@ func TestReconcile_FailedApplyBlocksOnItsStep(t *testing.T) {
 	}
 }
 
-// A pass that held a change for the Policy's windows comes back when they allow
-// more, if that is before the interval. One that held nothing keeps the
-// interval.
+// A pass comes back when the Policy's windows allow more than just before, if
+// that is before the interval, whether or not it held a change.
 func TestReconcile_RequeuesWhenAWindowOpens(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Minute)
 	windowAt := func(in time.Duration, allow sustainv1alpha1.MaintenanceAllow) sustainv1alpha1.MaintenanceWindow {
@@ -328,7 +328,8 @@ func TestReconcile_RequeuesWhenAWindowOpens(t *testing.T) {
 	}{
 		{"a window opens before the interval", []sustainv1alpha1.MaintenanceWindow{windowAt(10*time.Minute, "")}, 10 * time.Minute, true},
 		{"a window opens after the interval", []sustainv1alpha1.MaintenanceWindow{windowAt(3*time.Hour, "")}, time.Hour, true},
-		{"nothing was held", []sustainv1alpha1.MaintenanceWindow{windowAt(0, "IncreaseInPlace"), windowAt(10*time.Minute, "")}, time.Hour, false},
+		{"nothing was held", []sustainv1alpha1.MaintenanceWindow{windowAt(0, "IncreaseInPlace"), windowAt(10*time.Minute, "")}, 10 * time.Minute, false},
+		{"one closes before the next opens", []sustainv1alpha1.MaintenanceWindow{{Start: now.Add(-50 * time.Minute).Format("15:04"), Duration: "55m"}, windowAt(10*time.Minute, "")}, 10 * time.Minute, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ns := "window-" + strings.ReplaceAll(tc.name, " ", "-")
@@ -352,6 +353,51 @@ func TestReconcile_RequeuesWhenAWindowOpens(t *testing.T) {
 			}
 			if ready := readyCondition(t, r, "p"); ready.Status != metav1.ConditionTrue {
 				t.Errorf("Ready = %s %q, want True: a change that waits is no failure", ready.Status, ready.Message)
+			}
+		})
+	}
+}
+
+// A pass that could not list its workloads applied nothing: it is run again
+// while the window is open, or when one opens.
+func TestReconcile_ListFailureDoesNotMissAWindow(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Minute)
+	for _, tc := range []struct {
+		name string
+		in   time.Duration
+		want time.Duration
+	}{
+		{"open", 0, ledger.BaseRetryDelay},
+		{"about to open", 10 * time.Minute, 10 * time.Minute},
+		{"opening after the interval", 3 * time.Hour, time.Hour},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			policy := ongoingDeployments("p")
+			policy.Spec.RightSizing.Update.Maintenance = &sustainv1alpha1.Maintenance{
+				Windows: []sustainv1alpha1.MaintenanceWindow{{Start: now.Add(tc.in).Format("15:04"), Duration: "30m"}},
+			}
+			scheme := testFullScheme(t)
+			c := fakeClientBuilder(scheme, policy).WithInterceptorFuncs(interceptor.Funcs{
+				List: func(ctx context.Context, cl client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+					if _, ok := list.(*appsv1.DeploymentList); ok {
+						return apierrors.NewServiceUnavailable("apiserver unavailable")
+					}
+					return cl.List(ctx, list, opts...)
+				},
+			}).Build()
+			r := reconcilerOn(c, scheme, recommendertest.NewStaticInputs(), true)
+			r.Clock = clocktesting.NewFakeClock(now)
+
+			res, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: types.NamespacedName{Name: "p"}})
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if got := readyCondition(t, r, "p").Reason; got != "ListFailed" {
+				t.Fatalf("Ready reason = %q, want ListFailed", got)
+			}
+			if res.RequeueAfter != tc.want {
+				t.Errorf("requeue after %v, want %v", res.RequeueAfter, tc.want)
 			}
 		})
 	}
