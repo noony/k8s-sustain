@@ -196,10 +196,10 @@ See the [Policy reference](../reference/policy.md#specrightsizingupdatemaintenan
 The API server refuses a pod, or a resize, that would take its namespace past a ResourceQuota. Before it changes a pod, the controller asks the same question of the namespace's quotas, for CPU and memory requests and limits, counting only the quotas whose [scopes](https://kubernetes.io/docs/concepts/policy/resource-quotas/#quota-scopes) select the pod:
 
 - **An in-place resize** needs room for what it adds. One that only lowers a pod's resources always fits. A resize without room is not submitted, and the pod is not evicted instead.
-- **An eviction** needs room for the replacement with the recommendation, once the evicted pod is gone. A Deployment or an Argo Rollout creates the replacement while the evicted pod is still terminating and still counted. So the eviction is also withheld when, at that moment, the quota has room for the pod as its template declares it but not with the recommendation: the replacement would start on its template and be evicted again.
+- **An eviction** needs room for the replacement with the recommendation, once the evicted pod is gone. The replacement can be created while the evicted pod is still counted: a Deployment or an Argo Rollout creates it while that pod is terminating, and the quota's usage is lowered a moment after a pod is gone. So the eviction is also withheld when, with the evicted pod still counted, the quota has room for the pod as its template declares it but not with the recommendation: the replacement would start on its template and be evicted again.
 - **A new pod** is given the recommendation only when the quotas have room for it. Otherwise the webhook admits it on the resources its template declares.
 
-A pod gets the whole recommendation or none of it: a CPU request that fits is not applied without the memory request that does not.
+The CPU and the memory of a pod go together: a CPU request that fits is not applied without the memory request that does not. In place, the sidecars of a pod are resized apart from its other containers, so one can be applied while the other waits.
 
 Such a change is **withheld**, not failed. The pod stays on its current resources, the workload is Drifted and not Blocked, the policy stays `Ready`, and no event is emitted. The recommendation itself is not lowered: it keeps saying what the workload needs. The change is applied by a later reconcile once the quota is raised, or once other pods leave room. Quotas that cannot be read hold nothing back.
 

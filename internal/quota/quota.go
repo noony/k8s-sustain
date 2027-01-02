@@ -37,6 +37,9 @@ func RoomIn(ctx context.Context, c client.Reader, namespace string) (Room, error
 // RoomOf is the Room quotas leave, all of one namespace.
 func RoomOf(quotas []corev1.ResourceQuota) Room { return Room{quotas: quotas} }
 
+// Unlimited reports whether no quota limits the namespace: every pod fits.
+func (r Room) Unlimited() bool { return len(r.quotas) == 0 }
+
 // ForNew asks for pod beside every pod the quotas already charge.
 func (r Room) ForNew(pod *corev1.Pod) string {
 	return r.refusing(pod, func(*corev1.ResourceQuota) (asked, freed corev1.ResourceList) {

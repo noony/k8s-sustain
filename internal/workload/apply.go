@@ -283,21 +283,13 @@ type applyRule struct {
 	// evicts has one: it is what tells a replacement that never arrives from
 	// a member that scaled down.
 	desiredPods func(obj client.Object) (int, error)
-	// overlaps kinds have a pod's replacement created while the pod is still
-	// terminating, and charged to the namespace's quotas beside it.
-	overlaps bool
-}
-
-func (r applyRule) overlapping() applyRule {
-	r.overlaps = true
-	return r
 }
 
 // applyRules holds one rule per kind in SupportedKinds.
 var applyRules = map[string]applyRule{
 	"Deployment": evicting(
 		func(o *appsv1.Deployment) *metav1.LabelSelector { return o.Spec.Selector },
-		func(o *appsv1.Deployment) int32 { return ptr.Deref(o.Spec.Replicas, 1) }).overlapping(),
+		func(o *appsv1.Deployment) int32 { return ptr.Deref(o.Spec.Replicas, 1) }),
 	"StatefulSet": evicting(
 		func(o *appsv1.StatefulSet) *metav1.LabelSelector { return o.Spec.Selector },
 		func(o *appsv1.StatefulSet) int32 { return ptr.Deref(o.Spec.Replicas, 1) }),
@@ -307,7 +299,7 @@ var applyRules = map[string]applyRule{
 		func(o *appsv1.DaemonSet) int32 { return o.Status.DesiredNumberScheduled }),
 	"Rollout": evicting(
 		func(o *rolloutsv1alpha1.Rollout) *metav1.LabelSelector { return o.Spec.Selector },
-		func(o *rolloutsv1alpha1.Rollout) int32 { return ptr.Deref(o.Spec.Replicas, 1) }).overlapping(),
+		func(o *rolloutsv1alpha1.Rollout) int32 { return ptr.Deref(o.Spec.Replicas, 1) }),
 	// Evicting a job pod kills the run; a CronJob's next run gets the
 	// Recommendation from the webhook.
 	"CronJob": {inPlaceOnly: true, podsOf: cronJobPods},
