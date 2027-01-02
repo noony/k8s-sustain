@@ -9,7 +9,7 @@ import {
 } from '../lib/api'
 import { parseStepToMs, timeAgo } from '../lib/format'
 import { outcomeLabel } from '../lib/outcomes'
-import { attentionStateMetaOf } from '../lib/risk'
+import { attentionStateMetaOf, withheldReasons } from '../lib/risk'
 import {
   chartResources,
   runningLines,
@@ -61,6 +61,7 @@ const stored = computed(() => snapshot.data.value?.recommendation)
 
 const conflictedState = attentionStateMetaOf('conflicted')
 const blockedState = attentionStateMetaOf('blocked')
+const withheld = computed(() => withheldReasons(snapshot.data.value?.withheld))
 const conflicted = computed(() => snapshot.data.value?.riskState === conflictedState.state)
 
 async function load() {
@@ -333,6 +334,13 @@ function hasCoordinationFactors(cf?: CoordinationFactors): boolean {
           :tone="snapshot.data.value && snapshot.data.value.oom24h > 0 ? 'danger' : 'neutral'"
         />
       </div>
+    </div>
+
+    <div v-if="withheld.length" class="card" data-test="withheld-changes">
+      <div class="card-header"><h2>Withheld changes</h2></div>
+      <p v-for="r in withheld" :key="r.reason">
+        {{ r.pods }} {{ r.pods === 1 ? 'pod' : 'pods' }}: {{ r.detail }}
+      </p>
     </div>
 
     <div v-if="snapshot.data.value?.blocked" class="card card-danger">

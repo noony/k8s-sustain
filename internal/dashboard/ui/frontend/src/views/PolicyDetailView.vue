@@ -14,6 +14,7 @@ import { rangeQueryParams, resolveRange } from '../lib/timerange'
 import StatusBadge from '../components/StatusBadge.vue'
 import ResourceDiff from '../components/ResourceDiff.vue'
 import RiskBadge from '../components/RiskBadge.vue'
+import WithheldMark from '../components/WithheldMark.vue'
 import TrendChart from '../components/TrendChart.vue'
 import TimeRangePicker from '../components/TimeRangePicker.vue'
 import YamlPreviewModal from '../components/YamlPreviewModal.vue'
@@ -566,6 +567,7 @@ function renderYaml(p: typeof policy.value): string {
                     w.totalPods ? `${w.stalePods}/${w.totalPods}` : w.stalePods
                   }}</code
                   ><span v-else style="color: var(--text-dim)">-</span>
+                  <WithheldMark :withheld="w.withheld" />
                 </td>
                 <td style="color: var(--text-dim)">
                   {{ w.containers.map((c) => c.name).join(', ') }}

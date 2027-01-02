@@ -47,6 +47,11 @@ var (
 		Help: "Live pods of the workload identity whose resources the controller would still change (outside the downsize threshold) after the last reconcile, summed over its members.",
 	}, []string{"namespace", "owner_kind", "owner_name"})
 
+	workloadWithheldPods = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "k8s_sustain_workload_withheld_pods",
+		Help: "Live pods of the workload identity with a change the last reconcile chose not to make, by reason (last-ready, quota), summed over its members; absent for a reason that withholds nothing.",
+	}, []string{"namespace", "owner_kind", "owner_name", "reason"})
+
 	workloadRetryState = prometheus.NewGaugeVec(prometheus.GaugeOpts{
 		Name: "k8s_sustain_workload_retry_state",
 		Help: "1 while any member of the workload identity is Blocked (its last apply failed, transiently or permanently), with the failed step of the first such member as reason; absent otherwise.",
@@ -178,6 +183,7 @@ func init() {
 		templateMemoryBytes,
 		workloadPods,
 		workloadStalePods,
+		workloadWithheldPods,
 		workloadRetryState,
 		workloadRetryAttempts,
 		policyWorkloadCount,

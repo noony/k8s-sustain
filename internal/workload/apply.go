@@ -141,9 +141,9 @@ type Result struct {
 	Counted bool
 	// Resized and Evicted name the pods resized in place and evicted.
 	Resized, Evicted []string
-	// KeptLastReady names the pods still stale because evicting them would
-	// have left the member with no Ready pod. It is not a failure.
-	KeptLastReady []string
+	// Withheld names, per reason, the pods the pass chose not to change, or
+	// not in full. It is not a failure.
+	Withheld map[Withholding][]string
 	// ResizedContainers and EvictedContainers name, sorted, the containers
 	// whose resources changed on a pod resized in place and on an evicted one.
 	ResizedContainers, EvictedContainers []string
@@ -151,6 +151,18 @@ type Result struct {
 	// resource and direction.
 	Suppressed map[Suppression]int
 }
+
+// Withholding is why a pass chose not to make a change a pod calls for.
+type Withholding string
+
+const (
+	// WithheldLastReady: the eviction would have left the member with no
+	// Ready pod (docs/adr/0013).
+	WithheldLastReady Withholding = "last-ready"
+	// WithheldQuota: the namespace's ResourceQuotas have no room for the pod
+	// as it would become (docs/adr/0023).
+	WithheldQuota Withholding = "quota"
+)
 
 // Suppression is a change the Tolerance withheld from a pod: a decrease below
 // the downsize threshold, or a request increase below the upsize threshold
@@ -171,6 +183,13 @@ const (
 
 // Changed counts the pods resized in place or evicted.
 func (r Result) Changed() int { return len(r.Resized) + len(r.Evicted) }
+
+func (r *Result) withhold(pod *corev1.Pod, why Withholding) {
+	if r.Withheld == nil {
+		r.Withheld = map[Withholding][]string{}
+	}
+	r.Withheld[why] = append(r.Withheld[why], pod.Name)
+}
 
 func (r *Result) countSuppressed(resource corev1.ResourceName, direction Direction) {
 	if r.Suppressed == nil {

@@ -320,6 +320,8 @@ The webhook makes no Prometheus calls, so every admission follows the same rule:
 | Undecided | `undecided` | The object exists but no pass has recorded anything yet | Admitted unchanged; no stub |
 | No data | `nodata` | A pass recorded an outcome, but there is no Recommendation yet. Checked before staleness | Admitted unchanged |
 
+A Recommendation served by its verdict is still not injected into a pod the namespace's ResourceQuotas would then refuse: the pod is admitted on the resources its template declares, and the webhook logs the reason `over-quota` with the quota's name. See [Changes the quota has no room for](update-modes.md#changes-the-quota-has-no-room-for).
+
 A read that fails (apiserver, RBAC or cache problem) counts as `error` and admits the pod unchanged.
 
 The webhook never sees pods in the release namespace, `kube-system`, `kube-public`, or any namespace in the Helm value `excludedNamespaces`: the `MutatingWebhookConfiguration`'s `namespaceSelector` excludes them, so no annotation there has any effect at admission.

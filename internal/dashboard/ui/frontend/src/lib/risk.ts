@@ -1,4 +1,4 @@
-import type { AttentionState, RiskState } from './api'
+import type { AttentionState, RiskState, WithheldPods } from './api'
 
 export interface RiskStateMeta {
   state: RiskState
@@ -42,4 +42,36 @@ export const riskStateMeta: readonly RiskStateMeta[] = [
 
 export function riskStateMetaOf(state: string | undefined): RiskStateMeta | undefined {
   return riskStateMeta.find((m) => m.state === state)
+}
+
+export interface WithheldReason {
+  reason: string
+  /** Why the change waits, in a few words. */
+  label: string
+  /** The same, as what the pods wait for. */
+  detail: string
+  pods: number
+}
+
+const withholdings: Record<string, Pick<WithheldReason, 'label' | 'detail'>> = {
+  'last-ready': {
+    label: 'last Ready pod',
+    detail: 'evicting them would leave the workload with no Ready pod',
+  },
+  quota: {
+    label: 'no quota room',
+    detail: "the namespace's ResourceQuota has no room for their new resources",
+  },
+}
+
+/** Why pods still wait for a change the controller chose not to make. */
+export function withheldReasons(withheld: WithheldPods | undefined): WithheldReason[] {
+  return Object.entries(withheld ?? {})
+    .filter(([, pods]) => pods > 0)
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([reason, pods]) => ({
+      reason,
+      pods,
+      ...(withholdings[reason] ?? { label: reason, detail: reason }),
+    }))
 }

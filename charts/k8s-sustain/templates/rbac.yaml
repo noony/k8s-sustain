@@ -82,6 +82,12 @@ rules:
   - apiGroups: [""]
     resources: [limitranges]
     verbs: [get, list, watch]
+  # ResourceQuotas (read-only): a resize, an eviction or an injection its
+  # namespace's quotas have no room for is withheld, by the controller and the
+  # webhook alike, or the apiserver would reject the pod.
+  - apiGroups: [""]
+    resources: [resourcequotas]
+    verbs: [get, list, watch]
   # Storage (read-only): a pod can only land on a node its volumes can be used
   # from, so the node fit reads which volume each claim is bound to, each
   # volume's node affinity and each StorageClass's allowed topologies. Only

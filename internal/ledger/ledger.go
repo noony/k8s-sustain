@@ -74,6 +74,9 @@ type Result struct {
 	Kind   ResultKind
 	// Pods is the member's pod counts, set for Done.
 	Pods workload.PodCounts
+	// Withheld counts the member's pods with a change the pass withheld, by
+	// reason, set for Done.
+	Withheld map[workload.Withholding]int
 	// Step and Err are the step that failed and why, set for Failed.
 	Step workload.Step
 	Err  error
@@ -100,6 +103,9 @@ type Health struct {
 	// Measured is false when none had.
 	Pods     workload.PodCounts
 	Measured bool
+	// Withheld sums, per reason, the pods with a withheld change of the same
+	// passes.
+	Withheld map[workload.Withholding]int
 	// BlockedOn is the step its first Blocked member, in key order, keeps
 	// failing on, empty unless one is Blocked.
 	BlockedOn workload.Step
@@ -152,6 +158,7 @@ type Ledger struct {
 
 type memberEntry struct {
 	pods     workload.PodCounts
+	withheld map[workload.Withholding]int
 	measured bool
 	failure  *failure
 }
@@ -286,7 +293,7 @@ func (l *Ledger) recordLocked(res Result) (ev *Event, failed bool) {
 	e.failure = nil
 	switch res.Kind {
 	case Done:
-		e.pods, e.measured = res.Pods, true
+		e.pods, e.withheld, e.measured = res.Pods, res.Withheld, true
 	case Idle:
 		e.measured = false
 	}

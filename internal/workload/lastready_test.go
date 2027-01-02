@@ -80,8 +80,8 @@ func TestApply_LastReadyPodOnEveryWayToAnEviction(t *testing.T) {
 				if !slices.Equal(acts.evicted, wantEvicted) || !slices.Equal(out.Evicted, wantEvicted) {
 					t.Errorf("evicted %v (result %v), want %v", acts.evicted, out.Evicted, wantEvicted)
 				}
-				if !slices.Equal(out.KeptLastReady, wantKept) {
-					t.Errorf("kept as the last Ready pod = %v, want %v", out.KeptLastReady, wantKept)
+				if !slices.Equal(out.Withheld[WithheldLastReady], wantKept) {
+					t.Errorf("kept as the last Ready pod = %v, want %v", out.Withheld[WithheldLastReady], wantKept)
 				}
 				if want := (PodCounts{Total: 1, Stale: wantStale}); out.Pods != want {
 					t.Errorf("counts = %+v, want %+v", out.Pods, want)
@@ -117,8 +117,8 @@ func TestApply_PodThatIsNotReadyIsAlwaysEvicted(t *testing.T) {
 
 			out := New(c, tc.inPlace, testEvictionOpts()...).Apply(context.Background(), m, Recommendation{AllNodes: applyRecs}, ApplySettings{})
 
-			if want := []string{"p"}; out.Kind != ResultDone || !slices.Equal(acts.evicted, want) || len(out.KeptLastReady) != 0 {
-				t.Errorf("result = kind %v err %v, evicted %v, kept %v; want done with %v evicted", out.Kind, out.Err, acts.evicted, out.KeptLastReady, want)
+			if want := []string{"p"}; out.Kind != ResultDone || !slices.Equal(acts.evicted, want) || len(out.Withheld[WithheldLastReady]) != 0 {
+				t.Errorf("result = kind %v err %v, evicted %v, kept %v; want done with %v evicted", out.Kind, out.Err, acts.evicted, out.Withheld[WithheldLastReady], want)
 			}
 		})
 	}
@@ -171,8 +171,8 @@ func TestApply_WhatStandsInForTheLastReadyPod(t *testing.T) {
 			if !slices.Equal(evicted, tc.wantEvicted) || !slices.Equal(out.Evicted, tc.wantEvicted) {
 				t.Errorf("evicted %v (result %v), want %v", evicted, out.Evicted, tc.wantEvicted)
 			}
-			if !slices.Equal(out.KeptLastReady, tc.wantKept) {
-				t.Errorf("kept as the last Ready pod = %v, want %v", out.KeptLastReady, tc.wantKept)
+			if !slices.Equal(out.Withheld[WithheldLastReady], tc.wantKept) {
+				t.Errorf("kept as the last Ready pod = %v, want %v", out.Withheld[WithheldLastReady], tc.wantKept)
 			}
 			if out.Pods != tc.wantPods {
 				t.Errorf("counts = %+v, want %+v", out.Pods, tc.wantPods)
@@ -204,8 +204,8 @@ func TestApply_LastReadyPodIsEvictedOnceTheOthersAreReplaced(t *testing.T) {
 		if want := []string{"b", "c", "a"}; !slices.Equal(evicted, want) {
 			t.Fatalf("after pass %d evicted %v, want %v", pass, evicted, want)
 		}
-		if len(out.KeptLastReady) != 0 {
-			t.Errorf("pass %d kept %v as the last Ready pod after its eviction", pass, out.KeptLastReady)
+		if len(out.Withheld[WithheldLastReady]) != 0 {
+			t.Errorf("pass %d kept %v as the last Ready pod after its eviction", pass, out.Withheld[WithheldLastReady])
 		}
 		if want := (PodCounts{Total: 3}); out.Pods != want {
 			t.Errorf("pass %d counts = %+v, want %+v", pass, out.Pods, want)
@@ -234,8 +234,8 @@ func TestApply_LastReadyPodStaysWhileTheReplacementIsNotReady(t *testing.T) {
 	if want := []string{"b"}; !slices.Equal(evicted, want) {
 		t.Errorf("pass 1 evicted %v, want %v", evicted, want)
 	}
-	if want := []string{"a"}; !slices.Equal(out.KeptLastReady, want) {
-		t.Errorf("pass 1 kept as the last Ready pod = %v, want %v", out.KeptLastReady, want)
+	if want := []string{"a"}; !slices.Equal(out.Withheld[WithheldLastReady], want) {
+		t.Errorf("pass 1 kept as the last Ready pod = %v, want %v", out.Withheld[WithheldLastReady], want)
 	}
 
 	out = p.Apply(context.Background(), m, Recommendation{AllNodes: applyRecs}, ApplySettings{})
@@ -328,8 +328,8 @@ func TestApply_LastReadyPodIsAskedAgainAsTheWaitLeftIt(t *testing.T) {
 			if !slices.Equal(evicted, tc.wantEvicted) || !slices.Equal(out.Evicted, tc.wantEvicted) {
 				t.Errorf("evicted %v (result %v), want %v", evicted, out.Evicted, tc.wantEvicted)
 			}
-			if len(out.KeptLastReady) != 0 {
-				t.Errorf("kept %v as the last Ready pod, want none", out.KeptLastReady)
+			if len(out.Withheld[WithheldLastReady]) != 0 {
+				t.Errorf("kept %v as the last Ready pod, want none", out.Withheld[WithheldLastReady])
 			}
 			if out.Pods != tc.want {
 				t.Errorf("counts = %+v, want %+v", out.Pods, tc.want)

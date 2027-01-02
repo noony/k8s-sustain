@@ -299,8 +299,8 @@ func TestApply_EveryKindUnderEveryMode(t *testing.T) {
 				if !slices.Equal(out.Resized, mode.resized(kind)) || !slices.Equal(out.Evicted, mode.evicted(kind)) {
 					t.Errorf("result resized %v evicted %v, want what was done to the pods", out.Resized, out.Evicted)
 				}
-				if !slices.Equal(out.KeptLastReady, mode.kept(kind)) {
-					t.Errorf("result kept %v as the last Ready pod, want %v", out.KeptLastReady, mode.kept(kind))
+				if !slices.Equal(out.Withheld[WithheldLastReady], mode.kept(kind)) {
+					t.Errorf("result kept %v as the last Ready pod, want %v", out.Withheld[WithheldLastReady], mode.kept(kind))
 				}
 				changedOn := func(pods []string) []string {
 					if len(pods) == 0 {

@@ -98,6 +98,19 @@ func failGet[T client.Object]() interceptor.Funcs {
 	}
 }
 
+func cpuQuota(hard, used string) *corev1.ResourceQuota {
+	limits := corev1.ResourceList{corev1.ResourceRequestsCPU: resource.MustParse(hard)}
+	return &corev1.ResourceQuota{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "compute"},
+		Status:     corev1.ResourceQuotaStatus{Hard: limits, Used: corev1.ResourceList{corev1.ResourceRequestsCPU: resource.MustParse(used)}},
+	}
+}
+
+func requesting(pod *corev1.Pod, cpu string) *corev1.Pod {
+	pod.Spec.Containers[0].Resources.Requests = corev1.ResourceList{corev1.ResourceCPU: resource.MustParse(cpu)}
+	return pod
+}
+
 // writesOf is what an admission sets, one "container=cpuRequest[/cpuLimit]"
 // per write, init containers prefixed "init:".
 func writesOf(a admission) []string {
@@ -122,6 +135,7 @@ func TestDecide(t *testing.T) {
 		funcs         interceptor.Funcs
 		pod           *corev1.Pod
 		recommendOnly bool
+		wantQuota     string
 		excluded      []string
 		reason        reason
 		source        string
@@ -340,6 +354,56 @@ func TestDecide(t *testing.T) {
 			writes: []string{"app=100m"},
 		},
 		{
+			name: "the quota has room for the pod as injected",
+			objs: []client.Object{
+				basicPolicy("p", sustainv1alpha1.UpdateModeOnCreate), webRS(), webWLR(withSnapshot),
+				cpuQuota("200m", "100m"),
+			},
+			pod:    webPod("p"),
+			reason: reasonInjected,
+			source: RecSourceHit,
+			writes: []string{"app=100m"},
+		},
+		{
+			name: "the quota has room for the pod as declared alone",
+			objs: []client.Object{
+				basicPolicy("p", sustainv1alpha1.UpdateModeOnCreate), webRS(), webWLR(withSnapshot),
+				cpuQuota("200m", "150m"),
+			},
+			pod:       requesting(webPod("p"), "50m"),
+			reason:    reasonOverQuota,
+			source:    RecSourceHit,
+			wantQuota: "compute",
+		},
+		{
+			name: "the quota has room for the pod neither way",
+			objs: []client.Object{
+				basicPolicy("p", sustainv1alpha1.UpdateModeOnCreate), webRS(), webWLR(withSnapshot),
+				cpuQuota("200m", "200m"),
+			},
+			pod:       requesting(webPod("p"), "50m"),
+			reason:    reasonOverQuota,
+			source:    RecSourceHit,
+			wantQuota: "compute",
+		},
+		{
+			name: "quotas that cannot be read",
+			objs: []client.Object{
+				basicPolicy("p", sustainv1alpha1.UpdateModeOnCreate), webRS(), webWLR(withSnapshot),
+				cpuQuota("200m", "200m"),
+			},
+			funcs: interceptor.Funcs{List: func(ctx context.Context, cl client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+				if _, ok := list.(*corev1.ResourceQuotaList); ok {
+					return errors.New("boom")
+				}
+				return cl.List(ctx, list, opts...)
+			}},
+			pod:    webPod("p"),
+			reason: reasonInjected,
+			source: RecSourceHit,
+			writes: []string{"app=100m"},
+		},
+		{
 			name: "injected through the namespace's opt-in",
 			objs: []client.Object{
 				basicPolicy("p", sustainv1alpha1.UpdateModeOngoing), webRS(), webWLR(withSnapshot),
@@ -433,6 +497,9 @@ func TestDecide(t *testing.T) {
 			a := h.decide(context.Background(), tc.pod)
 			if a.reason != tc.reason {
 				t.Errorf("reason = %q, want %q (err %v)", a.reason, tc.reason, a.err)
+			}
+			if a.quota != tc.wantQuota {
+				t.Errorf("quota = %q, want %q", a.quota, tc.wantQuota)
 			}
 			if a.source != tc.source {
 				t.Errorf("source = %q, want %q", a.source, tc.source)

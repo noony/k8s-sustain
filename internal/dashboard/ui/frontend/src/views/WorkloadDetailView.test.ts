@@ -65,6 +65,20 @@ describe('WorkloadDetailView', () => {
     expect(w.findComponent({ name: 'RiskBadge' }).text()).toBe('Blocked')
   })
 
+  it('says how many pods wait for a change, and for what', async () => {
+    serve({ riskState: 'drifted', oom24h: 0, stalePods: 3, totalPods: 3, withheld: { quota: 3 } })
+    const w = mountDetail()
+    await flushPromises()
+    expect(w.find('[data-test="withheld-changes"]').text()).toContain(
+      "3 pods: the namespace's ResourceQuota has no room for their new resources",
+    )
+
+    serve({ riskState: 'drifted', oom24h: 0, stalePods: 3, totalPods: 3 })
+    const none = mountDetail()
+    await flushPromises()
+    expect(none.find('[data-test="withheld-changes"]').exists()).toBe(false)
+  })
+
   it('shows the stored Recommendation and its outcome without recomputing it', async () => {
     serve({
       automated: true,
